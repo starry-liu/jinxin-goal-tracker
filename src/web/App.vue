@@ -1,7 +1,12 @@
 <script setup lang="ts">
+import InstallButton from './InstallButton.vue'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSession, request, toast, messages, local, weekday } from './session'
+defineProps<{ offlineStart: boolean }>()
+function retry() {
+  window.location.reload()
+}
 const s = useSession(),
   route = useRoute(),
   router = useRouter()
@@ -46,6 +51,14 @@ function change(moduleCode: string, termId = s.termId) {
 }
 </script>
 <template>
+  <section v-if="offlineStart" class="min-h-screen grid place-items-center p-4">
+    <div class="panel w-full max-w-sm space-y-4 text-center">
+      <strong class="text-indigo-600">尽心致胜</strong>
+      <h1 class="font-bold">当前处于离线状态</h1>
+      <p class="text-sm text-slate-600">联网后将自动重新加载。离线时无法查看学员数据或提交打卡。</p>
+      <button class="primary" @click="retry">重新连接</button>
+    </div>
+  </section>
   <header v-if="main && s.user" class="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm">
     <div class="max-w-[1440px] mx-auto px-4 sm:px-6">
       <div class="flex flex-wrap items-center justify-between gap-3 py-2.5">
@@ -142,6 +155,7 @@ function change(moduleCode: string, termId = s.termId) {
             class="badge"
             >{{ m.moduleName.replace('模块', '') }}总监</span
           ><span v-if="s.user.isStudent" class="badge">学员</span>
+          <InstallButton />
           <RouterLink class="btn" :to="{ path: '/change-password', query: { redirect: route.fullPath } }"
             >修改密码</RouterLink
           ><button class="btn" @click="logout">退出登录</button>

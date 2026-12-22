@@ -5,7 +5,9 @@ import App from './App.vue'
 import Auth from './Auth.vue'
 import { useSession, api, toast } from './session'
 import './style.css'
-const app = createApp(App)
+const offlineStart = !navigator.onLine
+const app = createApp(App, { offlineStart })
+if (offlineStart) window.addEventListener('online', () => window.location.reload(), { once: true })
 app.use(createPinia())
 const session = useSession()
 const router = createRouter({
@@ -20,6 +22,8 @@ const router = createRouter({
   ],
 })
 router.beforeEach(async (to) => {
+  // A cached shell has no business data. Keep the session intact until bootstrap can reach the server.
+  if (offlineStart) return false
   if (session.token && !session.user)
     try {
       await session.refresh()

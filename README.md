@@ -15,6 +15,14 @@ Fastify 在 8080 端口提供 API、健康检查 `/api/health` 和 Vue 单页应
 
 首次构建后在同一工作目录、同一数据卷执行 `npm run setup-admin`。已启动的容器可用 `docker compose exec -u node goal-tracker npm run setup-admin`。只在本次终端显示一次随机凭据，有效期 15 分钟。未完成初始化前重新签发会撤销旧凭据和旧会话。使用 admin 登录并立即更改密码，随后在学期管理确认排期并设为当前。初始库没有演示学员。
 
+## 手机与桌面安装
+
+在登录页或登录后的顶栏点击「安装应用」。Android 和桌面 Chrome、Edge 在浏览器允许安装时会直接弹出原生提示。iPhone、iPad 请在 Safari 点「分享」→「添加到主屏幕」→「添加」。微信和企业微信先从右上角「···」选择「在默认浏览器中打开」。以独立应用模式打开时自动隐藏安装入口。
+
+建议将 NAS 站点通过受信任的 HTTPS 域名提供，并部署在域名根路径。局域网 HTTP 可按浏览器菜单创建快捷方式，无法注册 Service Worker。HTTPS 或本机 localhost 首次在线加载生产版本后会缓存界面、图标和清单。断网重开时显示离线提示，联网后重新加载。学员数据、登录、打卡等 API 一律走网络，不缓存也不排队补交。
+
+图标已包含在 `public/`。构建时 Vite 根据静态资源和工作脚本内容生成 `dist/web/sw.js`，无需在 NAS 安装浏览器。反向代理应保留静态响应头和资源缺失的 404，避免将失效的脚本路径重写到首页。
+
 ## 浏览器验收
 
 使用 Node.js 22，先执行 `npm run build`，再执行 `npm run test:e2e`。脚本优先使用 Playwright 配套的 Chromium，也可以直接使用本机 Chrome。没有浏览器时可先运行 `npx playwright install chromium`。需要保留页面截图时使用 `npm run test:e2e -- --shots`，截图写入 `output/playwright/`。

@@ -105,10 +105,108 @@ try {
     await shot(name + '-375')
     await page.setViewportSize({ width: 1440, height: 1000 })
   }
+  step('PWA 安装引导、独立模式和非安全 HTTP 访问')
+  for (const [ua, expected] of [
+    ['iPhone Safari', '添加到主屏幕'],
+    ['iPhone MicroMessenger', '在默认浏览器中打开'],
+    ['Android wxwork', '在默认浏览器中打开'],
+    ['Android Chrome', 'HTTPS'],
+    ['standalone', ''],
+  ]) {
+    const mobilePage = await browser.newPage({ userAgent: ua, viewport: { width: 375, height: 812 } })
+    mobilePage.setDefaultTimeout(5500)
+    mobilePage.on('pageerror', (e) => errors.push(e.message))
+    mobilePage.on('console', (m) => {
+      if (['error', 'warning'].includes(m.type())) errors.push(m.text())
+    })
+    // Serve the actual compiled files on a simulated LAN origin, without contacting a LAN device.
+    await mobilePage.route('http://nas.test/**', async (route) => {
+      const url = new URL(route.request().url())
+      const r = await app.inject(url.pathname + url.search)
+      await route.fulfill({
+        status: r.statusCode,
+        contentType: String(r.headers['content-type']),
+        body: r.rawPayload,
+      })
+    })
+    if (!expected)
+      await mobilePage.addInitScript(() =>
+        Object.defineProperty(navigator, 'standalone', { value: true }),
+      )
+    await mobilePage.goto('http://nas.test/login')
+    await btn('登录', mobilePage).waitFor()
+    assert.equal(await mobilePage.evaluate(() => window.isSecureContext), false)
+    if (expected) {
+      await btn('安装应用', mobilePage).click()
+      await mobilePage.getByRole('dialog').getByText(expected, { exact: false }).first().waitFor()
+      await btn('知道了', mobilePage).click()
+    } else assert.equal(await btn('安装应用', mobilePage).count(), 0)
+    await mobilePage.close()
+  }
   step('空库初始化、登录回跳、强制改密')
   await page.goto(base + '/login?redirect=' + encodeURIComponent('/reports?moduleCode=career'))
+  await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
+  const active = await page.evaluate(async () => (await navigator.serviceWorker.ready).active?.scriptURL)
+  assert.equal(active, base + '/sw.js')
+  for (const src of ['/apple-touch-icon.png', '/icons/icon-maskable-512.png']) {
+    const valid = await page.evaluate(async (path) => {
+      const image = new Image()
+      image.src = path
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      const n = image.width
+      canvas.width = canvas.height = n
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(image, 0, 0)
+      const rgba = ctx.getImageData(0, 0, n, n).data
+      let white = 0
+      for (let i = 0; i < n * n; i++) {
+        if (rgba[4 * i + 3] !== 255) return false
+        const radius = Math.hypot((i % n) + 0.5 - n / 2, Math.floor(i / n) + 0.5 - n / 2)
+        if (
+          radius > n * (path.includes('maskable') ? 0.3 : 0.5) &&
+          (rgba[4 * i] !== 79 || rgba[4 * i + 1] !== 70 || rgba[4 * i + 2] !== 229)
+        )
+          return false
+        if (rgba[4 * i] === 255 && rgba[4 * i + 1] === 255 && rgba[4 * i + 2] === 255) white++
+      }
+      return white > n * n * 0.02
+    }, src)
+    assert(valid, src + ' 品牌图标底色、透明度与安全区')
+  }
+  await btn('安装应用').waitFor()
+  await page.evaluate(() => {
+    const prompt = new Event('beforeinstallprompt', { cancelable: true })
+    Object.assign(prompt, {
+      prompt: async () => {
+        document.body.dataset.install = 'prompted'
+      },
+      userChoice: Promise.resolve({ outcome: 'dismissed' }),
+    })
+    window.dispatchEvent(prompt)
+  })
+  await click('安装应用')
+  assert.equal(await page.locator('body').getAttribute('data-install'), 'prompted')
+  assert.equal(await dialog.count(), 0)
   await login('admin', otp)
   assert.equal(new URL(page.url()).searchParams.get('moduleCode'), 'career')
+  await text(/当前尚无活跃学期/)
+  await btn('安装应用', page.locator('header')).waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')))
+  await btn('安装应用').waitFor({ state: 'hidden' })
+  step('SW 离线壳层与联网后恢复登录态')
+  await page.context().setOffline(true)
+  try {
+    const shell = await page.goto(base + '/workbench?moduleCode=career')
+    assert(shell.fromServiceWorker())
+    await text('当前处于离线状态')
+    assert.equal(await page.getByLabel('登录账号').count(), 0)
+  } finally {
+    await page.context().setOffline(false)
+  }
+  await btn('退出登录').waitFor()
+  await page.waitForURL('**/workbench?moduleCode=career')
+  await link(/总报表/)
   await text(/当前尚无活跃学期/)
   await shot('empty')
   await link(/前往系统设定后台/)
@@ -527,6 +625,22 @@ try {
   await text('未交已锁定')
   assert.deepEqual(expectedConflicts, ['TASK_CHANGE_CONFIRMATION_REQUIRED', 'VERSION_CONFLICT'])
   assert(networkConflicts.length <= expectedConflicts.length)
+  const cachePaths = await page.evaluate(async () => {
+    const keys = await caches.keys()
+    const paths = []
+    for (const key of keys) {
+      const cache = await caches.open(key)
+      for (const req of await cache.keys()) paths.push(new URL(req.url).pathname)
+    }
+    return paths
+  })
+  assert(cachePaths.includes('/index.html'))
+  assert(cachePaths.some((path) => path.startsWith('/assets/')))
+  assert.deepEqual(
+    cachePaths.filter((path) => path === '/api' || path.startsWith('/api/')),
+    [],
+  )
+  console.log('PWA cached paths:', cachePaths.length, 'API entries: 0')
   assert.equal(sent, 3)
   assert.deepEqual(errors, [])
   console.log(

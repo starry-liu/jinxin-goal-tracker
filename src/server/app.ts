@@ -150,11 +150,36 @@ export async function createApp(
   })
   const root = resolve(options.web ?? 'dist/web'),
     web = existsSync(resolve(root, 'index.html'))
-  if (web) await app.register(serve, { root, wildcard: false })
+  if (web) {
+    app.addHook('onSend', async (req, reply, payload) => {
+      const path = req.url.split('?')[0]
+      if (!/^\/api(?:\/|$)/.test(path) && (reply.statusCode === 200 || reply.statusCode === 304)) {
+        if (path.endsWith('.webmanifest')) reply.type('application/manifest+json; charset=utf-8')
+        if (path.startsWith('/assets/'))
+          reply.header('Cache-Control', 'public, max-age=31536000, immutable')
+        else if (
+          path === '/sw.js' ||
+          path === '/manifest.webmanifest' ||
+          path === '/index.html' ||
+          path === '/' ||
+          String(reply.getHeader('content-type')).startsWith('text/html')
+        )
+          reply.header('Cache-Control', 'no-cache')
+      }
+      return payload
+    })
+    await app.register(serve, { root, wildcard: false, cacheControl: false })
+  }
   app.setNotFoundHandler((req, reply) => {
     if (!web || !['GET', 'HEAD'].includes(req.method) || /^\/api(?:[/?]|$)/.test(req.url))
       return reply.code(404).send({ code: 'NOT_FOUND', message: '接口不存在' })
-    return reply.sendFile('index.html')
+    const path = req.url.split('?')[0]
+    if (
+      /^\/(assets|icons)(\/|$)/.test(path) ||
+      /\.(?:m?js|css|png|svg|ico|map|webmanifest|webp|jpe?g|woff2?|wasm)$/i.test(path)
+    )
+      return reply.code(404).send({ code: 'NOT_FOUND', message: '静态资源不存在' })
+    return reply.header('Cache-Control', 'no-cache').sendFile('index.html')
   })
   await app.ready()
   return { app, db, scheduler }

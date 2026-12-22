@@ -7,7 +7,7 @@ ARG NODE_DISTURL=https://npmmirror.com/mirrors/node
 ARG SQLITE_BINARY_MIRROR=https://registry.npmmirror.com/-/binary/better-sqlite3
 
 RUN if [ -n "$ALPINE_MIRROR" ]; then \
-        sed -Ei "s|(dl-)?cdn\.alpinelinux\.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
+        sed -Ei "s|https?://[^/]*alpinelinux\.org(/alpine)?|https://${ALPINE_MIRROR%/alpine}/alpine|g" /etc/apk/repositories; \
     fi \
     && apk add --no-cache python3 make g++
 
@@ -20,6 +20,7 @@ RUN if [ -n "$NPM_REGISTRY" ]; then export npm_config_registry="$NPM_REGISTRY"; 
     && npm ci
 
 COPY index.html vite.config.ts tsconfig*.json tailwind.config.* postcss.config.* ./
+COPY public ./public
 COPY scripts ./scripts
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
@@ -30,7 +31,7 @@ FROM node:22-alpine AS runner
 ARG ALPINE_MIRROR=mirrors.aliyun.com
 
 RUN if [ -n "$ALPINE_MIRROR" ]; then \
-        sed -Ei "s|(dl-)?cdn\.alpinelinux\.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
+        sed -Ei "s|https?://[^/]*alpinelinux\.org(/alpine)?|https://${ALPINE_MIRROR%/alpine}/alpine|g" /etc/apk/repositories; \
     fi \
     && apk add --no-cache tzdata su-exec \
     && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
@@ -51,6 +52,7 @@ COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh \
     && mkdir -p /app/data/backups \
+    && chmod -R u+rwX,go+rX /app/dist /app/package.json \
     && chown -R node:node /app
 
 EXPOSE 8080

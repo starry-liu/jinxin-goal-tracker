@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InstallButton from './InstallButton.vue'
 import { ref, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSession, problem } from './session'
@@ -46,7 +47,7 @@ async function submit() {
 }
 </script>
 <template>
-  <main class="min-h-screen grid place-items-center p-4">
+  <main class="auth-page min-h-screen flex flex-col items-center justify-center gap-4 p-4">
     <form class="panel w-full max-w-sm space-y-4 sm:p-7" @submit.prevent="submit">
       <div class="flex items-center gap-3">
         <div class="bg-indigo-600 text-white font-bold rounded-lg p-2.5 shadow-sm">尽心</div>
@@ -115,5 +116,6 @@ async function submit() {
         返回登录
       </button>
     </form>
+    <InstallButton v-if="login" />
   </main>
 </template>

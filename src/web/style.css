@@ -112,3 +112,17 @@ td {
     scrollbar-width: none;
   }
 }
+/* Keep the sticky bar, login and fixed messages clear of device cutouts. */
+#app > header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+#app {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.auth-page {
+  padding-top: calc(1rem + env(safe-area-inset-top, 0px));
+  min-height: calc(100dvh - env(safe-area-inset-bottom, 0px));
+}
+[role='status'].fixed {
+  bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+}
