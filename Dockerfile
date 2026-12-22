@@ -7,7 +7,7 @@ ARG NODE_DISTURL=https://npmmirror.com/mirrors/node
 ARG SQLITE_BINARY_MIRROR=https://registry.npmmirror.com/-/binary/better-sqlite3
 
 RUN if [ -n "$ALPINE_MIRROR" ]; then \
-        sed -i "s|dl-cdn\.alpinelinux\.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
+        sed -Ei "s|(dl-)?cdn\.alpinelinux\.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
     fi \
     && apk add --no-cache python3 make g++
 
@@ -30,7 +30,7 @@ FROM node:22-alpine AS runner
 ARG ALPINE_MIRROR=mirrors.aliyun.com
 
 RUN if [ -n "$ALPINE_MIRROR" ]; then \
-        sed -i "s|dl-cdn\.alpinelinux\.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
+        sed -Ei "s|(dl-)?cdn\.alpinelinux\.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
     fi \
     && apk add --no-cache tzdata su-exec \
     && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
