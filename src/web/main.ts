@@ -1,3 +1,69 @@
-import { createApp, h } from 'vue'
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import { createRouter, createWebHistory } from 'vue-router'
+import App from './App.vue'
+import Auth from './Auth.vue'
+import { useSession, api, toast } from './session'
 import './style.css'
-createApp({ render: () => h('h1', '尽心致胜 · 学员目标管理与数据报表系统') }).mount('#app')
+const app = createApp(App)
+app.use(createPinia())
+const session = useSession()
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/login', component: Auth },
+    { path: '/change-password', component: Auth },
+    { path: '/reports', component: () => import('./Reports.vue') },
+    { path: '/workbench', component: () => import('./Workbench.vue') },
+    { path: '/admin', component: () => import('./Admin.vue') },
+    { path: '/:pathMatch(.*)*', redirect: '/reports' },
+  ],
+})
+router.beforeEach(async (to) => {
+  if (session.token && !session.user)
+    try {
+      await session.refresh()
+    } catch {
+      session.clear()
+    }
+  if (!session.token) return to.path === '/login' || { path: '/login', query: { redirect: to.fullPath } }
+  if (session.user?.mustChangePassword)
+    return (
+      to.path === '/change-password' || {
+        path: '/change-password',
+        query: { redirect: to.path === '/login' ? to.query.redirect : to.fullPath },
+      }
+    )
+  if (to.path === '/login') return '/reports'
+  session.select(to.query)
+  if (
+    (to.path === '/admin' && !session.user?.isAdmin) ||
+    (to.path === '/workbench' && !session.canEnter)
+  ) {
+    toast('当前身份无权访问该页面', 'warn')
+    return '/reports'
+  }
+})
+api.interceptors.response.use(
+  (r) => r,
+  (e) => {
+    const code = e.response?.data?.code
+    if (
+      session.token &&
+      (code === 'ACCOUNT_DISABLED' ||
+        (e.response?.status === 401 && !/change-password|download/.test(e.config.url))) &&
+      e.config?.headers?.Authorization === 'Bearer ' + session.token
+    ) {
+      const redirect = router.currentRoute.value.fullPath
+      session.clear()
+      void router.replace({ path: '/login', query: { redirect } })
+    }
+    return Promise.reject(e)
+  },
+)
+app.use(router)
+app.config.errorHandler = (e) => {
+  console.error(e)
+  toast('页面加载失败，请刷新重试', 'error')
+}
+app.mount('#app')

@@ -1,0 +1,186 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useSession, request, toast, messages, local, weekday } from './session'
+const s = useSession(),
+  route = useRoute(),
+  router = useRouter()
+const main = computed(
+  () => s.user && !s.user.mustChangePassword && !['/login', '/change-password'].includes(route.path),
+)
+const nav = computed(() => [
+  { path: '/reports', label: '📊 总报表 (月/周全景)' },
+  ...(s.canEnter
+    ? [
+        {
+          path: '/workbench',
+          label: s.user?.isStudent
+            ? s.inspect
+              ? '🎯 个人维护与督导巡检'
+              : '🎯 我的目标维护与复盘'
+            : '👁️ 学员维护页巡检 (总监视角)',
+        },
+      ]
+    : []),
+  ...(s.user?.isAdmin ? [{ path: '/admin', label: '⚙️ 系统设定后台 (时间/成员/总监)' }] : []),
+])
+const week = computed(() => s.current?.weeks.find((w) => w.weekStart <= s.today && w.weekEnd >= s.today))
+async function logout() {
+  try {
+    await request('/auth/logout', 'POST')
+  } catch {
+    toast('服务端会话未能注销，已退出本机', 'warn')
+  }
+  s.clear()
+  await router.replace('/login')
+}
+function change(moduleCode: string, termId = s.termId) {
+  const path =
+    route.path === '/workbench' &&
+    !s.user?.isStudent &&
+    !s.user?.isAdmin &&
+    !s.user?.directorModules.includes(moduleCode)
+      ? '/reports'
+      : route.path
+  router.push({ path, query: { moduleCode, termId } })
+}
+</script>
+<template>
+  <header v-if="main && s.user" class="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 py-2.5">
+        <div class="flex items-center gap-4 flex-wrap min-w-0 max-w-full">
+          <div class="flex items-center gap-2.5">
+            <div
+              class="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shadow-sm shrink-0"
+            >
+              尽心
+            </div>
+            <div>
+              <div class="text-sm font-bold tracking-tight text-slate-900 flex items-center gap-1.5">
+                {{ s.title }}
+              </div>
+              <div class="text-[11px] text-slate-500" id="headerClockInfo">
+                <template v-if="s.current"
+                  >{{ s.current.name }} ({{ s.current.startDate }} ~ {{ s.current.endDate }} · 共{{
+                    s.current.weekCount
+                  }}周) ·
+                  {{
+                    week
+                      ? '当前第' + week.weekNo + '周'
+                      : s.today < s.current.startDate
+                        ? '待开学'
+                        : '已结束'
+                  }}
+                  · 北京时间 {{ weekday(s.today) }} {{ local(s.now).slice(11) }}</template
+                ><template v-else>当前尚无活跃学期 · 请管理员在系统设定后台确认排期</template>
+              </div>
+            </div>
+          </div>
+          <nav
+            class="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200/80 max-w-full overflow-x-auto"
+          >
+            <RouterLink
+              v-for="n in nav"
+              :key="n.path"
+              :aria-label="n.label"
+              :to="{ path: n.path, query: { moduleCode: s.code, termId: s.termId } }"
+              class="px-3 py-1.5 rounded-md text-xs font-semibold transition whitespace-nowrap"
+              :class="
+                route.path === n.path
+                  ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
+              "
+              ><span class="hidden sm:inline">{{ n.label }}</span
+              ><span class="sm:hidden">{{
+                n.path === '/reports'
+                  ? '📊 总报表'
+                  : n.path === '/admin'
+                    ? '⚙️ 系统设定'
+                    : s.user.isStudent
+                      ? '🎯 工作台'
+                      : '👁️ 巡检'
+              }}</span></RouterLink
+            >
+          </nav>
+        </div>
+        <div
+          class="flex items-center gap-1.5 bg-slate-100/90 p-1 rounded-lg border border-slate-200 max-w-full overflow-x-auto shrink-0 whitespace-nowrap modules"
+        >
+          <template v-for="m in s.modules" :key="m.moduleCode">
+            <button
+              v-if="m.isEnabled"
+              class="px-3 py-1 rounded-md text-xs font-semibold transition"
+              :class="
+                s.code === m.moduleCode
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-700 hover:bg-white'
+              "
+              @click="change(m.moduleCode)"
+            >
+              {{ m.moduleName }}
+            </button>
+            <button
+              v-else-if="m.disabledTabDisplay === 'GRAY'"
+              class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 cursor-not-allowed flex items-center gap-1"
+              @click="toast(m.moduleName + '暂未开放', 'warn')"
+            >
+              {{ m.moduleName
+              }}<span class="text-[10px] px-1 rounded bg-slate-200/70 text-slate-400">未开</span>
+            </button>
+          </template>
+        </div>
+        <div class="flex gap-2 items-center text-xs flex-wrap sm:ml-auto">
+          <span
+            :class="s.user.avatarBg"
+            class="w-8 h-8 rounded-full grid place-items-center font-bold text-white"
+            >{{ s.user.displayName[0] }}</span><strong>{{ s.user.displayName }}</strong>
+          <span v-if="s.user.isAdmin" class="badge">管理员</span
+          ><span
+            v-for="m in s.modules.filter((m) => s.user?.directorModules.includes(m.moduleCode))"
+            :key="m.moduleCode"
+            class="badge"
+            >{{ m.moduleName.replace('模块', '') }}总监</span
+          ><span v-if="s.user.isStudent" class="badge">学员</span>
+          <RouterLink class="btn" :to="{ path: '/change-password', query: { redirect: route.fullPath } }"
+            >修改密码</RouterLink
+          ><button class="btn" @click="logout">退出登录</button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main :class="main ? 'flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5' : ''">
+    <div v-if="main && s.terms.length > 1 && route.path !== '/admin'" class="text-right mb-2">
+      <select
+        class="btn"
+        aria-label="选择学期"
+        :value="s.termId"
+        @change="change(s.code, Number(($event.target as HTMLSelectElement).value))"
+      >
+        <option v-for="t in s.terms" :value="t.id" :key="t.id">
+          {{ t.name }}{{ t.isCurrent ? ' · 当前' : ' · 只读' }}
+        </option>
+      </select>
+    </div>
+    <RouterView
+      v-if="main || route.path === '/login' || route.path === '/change-password'"
+      v-slot="{ Component }"
+      ><component :is="Component" :key="route.path === '/admin' ? 'admin' : route.fullPath"
+    /></RouterView>
+  </main>
+  <Teleport to="body"
+    ><div
+      class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-[min(24rem,90vw)] pointer-events-none"
+      role="status"
+    >
+      <div
+        v-for="m in messages"
+        :key="m.id"
+        class="px-4 py-2.5 rounded-xl shadow-lg border text-white text-xs font-medium leading-relaxed fade-in"
+        :class="m.color"
+      >
+        {{ m.text }}
+      </div>
+    </div></Teleport
+  >
+</template>

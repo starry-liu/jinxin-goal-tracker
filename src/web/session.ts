@@ -1,0 +1,193 @@
+import axios from 'axios'
+import { defineStore } from 'pinia'
+import { ref, computed, onScopeDispose } from 'vue'
+import type { Actor, TermDTO } from '../shared/types'
+export interface Mod {
+  moduleCode: string
+  moduleName: string
+  isEnabled: boolean
+  disabledTabDisplay: string
+}
+export interface Term extends TermDTO {
+  weekCount: number
+  months: string[]
+  weeks: {
+    weekStart: string
+    weekEnd: string
+    weekNo: number
+    yearMonth: string
+    isCurrent: boolean
+    isFuture: boolean
+  }[]
+  currentWeek?: Term['weeks'][number]
+  hasData: boolean
+}
+type User = Actor & { mustChangePassword: boolean }
+export const api = axios.create({ baseURL: '/api/v1', timeout: 30000 })
+api.interceptors.request.use((c) => {
+  const t = useSession().token
+  if (t) c.headers.Authorization = 'Bearer ' + t
+  return c
+})
+export async function request<T = unknown>(url: string, method = 'GET', body?: unknown): Promise<T> {
+  const { data } = await api.request({
+    url,
+    method,
+    ...(method === 'GET' ? { params: body } : { data: body }),
+  })
+  return data.data
+}
+export async function download(url: string, name: string, params?: object, password?: string) {
+  const { data } = await api.get(url, {
+    responseType: 'blob',
+    params,
+    headers: password ? { 'X-Admin-Password': password } : {},
+  })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(data)
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+}
+export const messages = ref<{ id: number; text: string; color: string }[]>([])
+let serial = 0
+export function toast(text: string, kind: 'warn' | 'error' | 'ok' = 'ok') {
+  const id = ++serial
+  // Repeated inline saves must not cover the workbench on small screens.
+  messages.value = messages.value.filter((m) => m.text !== text).slice(-1)
+  messages.value.push({
+    id,
+    text,
+    color:
+      kind === 'warn'
+        ? 'bg-amber-500 border-amber-600'
+        : kind === 'error'
+          ? 'bg-rose-600 border-rose-700'
+          : 'bg-emerald-600 border-emerald-700',
+  })
+  setTimeout(() => (messages.value = messages.value.filter((m) => m.id !== id)), 3200)
+}
+export function problem(e: unknown) {
+  const err = axios.isAxiosError(e) ? e.response?.data : null
+  if (err?.code === 'VERSION_CONFLICT')
+    return 'VERSION_CONFLICT · 数据已更新，本地输入已保留，请复制后刷新核对。'
+  if (err?.code === 'PLAN_INCOMPLETE')
+    return '请补全四级目标及每日行动 ' + (err.data?.missingDates || []).join('、')
+  return err?.message || (e instanceof Error ? e.message : '操作失败，请重试')
+}
+export function warn(e: unknown) {
+  toast(problem(e), 'error')
+}
+export function local(n: number) {
+  return new Date(n + 8 * 3600000).toISOString().slice(0, 16)
+}
+export const dateTime = (n?: number | null) => (n ? local(n).replace('T', ' ') : '—')
+export const short = (d: string) => d.slice(5, 10).replace('-', '/')
+export const weekday = (d: string) => '周' + '日一二三四五六'[new Date(d).getUTCDay()]
+export const range = (d: string) =>
+  short(d) + '-' + short(new Date(Date.parse(d) + 518400000).toISOString())
+export const month = (ym: string) => Number(ym.slice(5)) + '月'
+export const yearMonth = (ym: string) => ym.slice(0, 4) + '年' + month(ym)
+export const pct = (v?: number | null) => (v == null ? '—' : v.toFixed(1) + '%')
+export const tone = (v?: number | null) =>
+  v == null
+    ? 'text-slate-400 bg-slate-100'
+    : v >= 85
+      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+      : v >= 50
+        ? 'text-indigo-700 bg-indigo-50 border-indigo-200'
+        : v > 0
+          ? 'text-amber-800 bg-amber-50 border-amber-200'
+          : 'text-rose-700 bg-rose-50 border-rose-200'
+export const dots: Record<string, string> = {
+  GREEN: 'bg-emerald-500',
+  YELLOW: 'bg-amber-500',
+  ORANGE: 'bg-orange-500',
+  RED: 'bg-rose-500',
+}
+export const useSession = defineStore('session', () => {
+  const token = ref(sessionStorage.getItem('jwt') || ''),
+    user = ref<User>(),
+    modules = ref<Mod[]>([]),
+    terms = ref<Term[]>([]),
+    title = ref('尽心致胜'),
+    code = ref(''),
+    termId = ref(0)
+  const current = computed(() => terms.value.find((t) => t.isCurrent)),
+    term = computed(() => terms.value.find((t) => t.id === termId.value))
+  const mod = computed(() => modules.value.find((m) => m.moduleCode === code.value))
+  const inspect = computed(
+    () => !!(user.value?.isAdmin || user.value?.directorModules?.includes(code.value)),
+  )
+  const canEnter = computed(() => inspect.value || user.value?.isStudent)
+  const now = ref(Date.now()),
+    today = computed(() => local(now.value).slice(0, 10))
+  let diff = 0
+  const timer = setInterval(() => (now.value = Date.now() + diff), 1000)
+  onScopeDispose(() => clearInterval(timer))
+  function select(q: Record<string, unknown>) {
+    code.value =
+      modules.value.find((m) => m.isEnabled && m.moduleCode === (q.moduleCode || code.value))
+        ?.moduleCode ||
+      modules.value.find((m) => m.isEnabled)?.moduleCode ||
+      ''
+    termId.value =
+      terms.value.find((t) => t.id === Number(q.termId || termId.value))?.id || current.value?.id || 0
+  }
+  async function refresh() {
+    const t = token.value
+    const b = await request<{
+      currentUser: User
+      modules: Mod[]
+      terms: Term[]
+      systemTitle: string
+      serverTime: number
+    }>('/auth/bootstrap')
+    if (t !== token.value) return
+    user.value = b.currentUser
+    if (b.currentUser.mustChangePassword) return
+    diff = b.serverTime - Date.now()
+    now.value = b.serverTime
+    modules.value = b.modules
+    terms.value = b.terms
+    title.value = b.systemTitle
+    document.title = title.value
+    select({})
+  }
+  function clear() {
+    messages.value = []
+    token.value = ''
+    user.value = undefined
+    sessionStorage.removeItem('jwt')
+    modules.value = []
+    terms.value = []
+    code.value = ''
+    termId.value = 0
+  }
+  async function authenticate(path: string, data: object) {
+    const result = await request<{ token: string }>('/auth' + path, 'POST', data)
+    token.value = result.token
+    sessionStorage.setItem('jwt', token.value)
+    await refresh()
+  }
+  return {
+    token,
+    user,
+    modules,
+    terms,
+    current,
+    term,
+    title,
+    code,
+    termId,
+    mod,
+    inspect,
+    canEnter,
+    now,
+    today,
+    select,
+    refresh,
+    clear,
+    authenticate,
+  }
+})

@@ -1,0 +1,300 @@
+<script setup lang="ts">
+import { ref, watch, onUnmounted } from 'vue'
+import { request, useSession, toast, warn, yearMonth, range, problem, type Term } from './session'
+import Modal from './Modal.vue'
+const s = useSession(),
+  terms = ref<Term[]>([]),
+  settings = ref({ systemTitle: '', appBaseUrl: '' })
+const draft = ref({ id: 0, name: '', startDate: '', endDate: '', hasData: false }),
+  preview = ref<Term & { affected: { weekStartDate: string; moduleCode: string }[]; warning?: string }>()
+const action = ref(''),
+  error = ref('')
+const url = '/admin/terms'
+async function load() {
+  try {
+    terms.value = await request(url)
+    settings.value = await request('/admin/settings')
+  } catch (e) {
+    warn(e)
+  }
+}
+void load()
+async function system() {
+  try {
+    await request('/admin/settings', 'PUT', settings.value)
+    await s.refresh()
+    toast('系统设定已保存')
+  } catch (e) {
+    warn(e)
+  }
+}
+function edit(a: string, t?: Term) {
+  draft.value = t
+    ? { id: t.id, name: t.name, startDate: t.startDate, endDate: t.endDate, hasData: t.hasData }
+    : { id: 0, name: '', startDate: s.today, endDate: s.today, hasData: false }
+  action.value = a
+}
+function payload() {
+  const { id, name, startDate, endDate } = draft.value
+  return {
+    id: id || undefined,
+    name: name.trim() || '排期预览',
+    startDate,
+    endDate,
+    ...(action.value === '确认排期'
+      ? { isConfirmed: true }
+      : action.value === '切换当前学期'
+        ? { isCurrent: true }
+        : action.value === '归档学期'
+          ? { isArchived: true }
+          : {}),
+  }
+}
+let version = 0
+watch(
+  [draft, action],
+  async () => {
+    const v = ++version
+    preview.value = undefined
+    error.value = ''
+    if (!action.value) return
+    try {
+      const data = await request<NonNullable<typeof preview.value>>(
+        url,
+        draft.value.id ? 'PUT' : 'POST',
+        { ...payload(), previewOnly: true },
+      )
+      if (v === version) preview.value = data
+    } catch (e) {
+      if (v === version) error.value = problem(e)
+    }
+  },
+  { deep: true, flush: 'sync' },
+)
+onUnmounted(() => version++)
+async function save() {
+  if (!draft.value.name.trim()) throw Error('请输入学期名称')
+  if (!preview.value) throw Error('请先完成排期预览')
+  await request(url, draft.value.id ? 'PUT' : 'POST', payload())
+  await s.refresh()
+  s.termId = s.current?.id || 0
+  await load()
+  toast('学期设定已保存')
+}
+</script>
+<template>
+  <div class="space-y-4">
+    <section class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">学期时间周期设定与起止日对齐</h2>
+          <p class="text-xs text-slate-500">
+            起日自动对齐所在周一，结束日自动对齐所在周日；已有计划/打卡数据的学期锁定起止日期（仅可改名称）。
+          </p>
+        </div>
+        <button
+          class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm"
+          @click="edit('新建学期时间周期')"
+        >
+          + 新建 / 试算学期时间周期
+        </button>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs min-w-[950px]">
+          <thead>
+            <tr class="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <th class="py-2.5 px-3 font-semibold">学期名称</th>
+              <th class="py-2.5 px-3 font-semibold">对齐后周一 ~ 周日</th>
+              <th class="py-2.5 px-3 font-semibold text-center">总周数</th>
+              <th class="py-2.5 px-3 font-semibold">按周一生成归属月份</th>
+              <th class="py-2.5 px-3 font-semibold">状态</th>
+              <th class="py-2.5 px-3 font-semibold text-right">周期设定操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200">
+            <tr
+              v-for="t in terms"
+              :key="t.id"
+              :class="t.isCurrent ? 'bg-emerald-50/30' : 'hover:bg-slate-50'"
+            >
+              <td class="py-3 px-3 font-bold text-slate-900">{{ t.name }}</td>
+              <td class="py-3 px-3 tabular-nums font-mono text-slate-700">
+                {{ t.startDate }} ~ {{ t.endDate }}
+              </td>
+              <td class="py-3 px-3 text-center font-bold tabular-nums">{{ t.weekCount }}周</td>
+              <td class="py-3 px-3 text-slate-600">{{ t.months.join('、') }}</td>
+              <td class="py-3 px-3">
+                <span
+                  v-if="t.isCurrent"
+                  class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px]"
+                  >当前活跃学期</span
+                ><span
+                  v-else-if="t.isArchived"
+                  class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 font-semibold text-[11px]"
+                  >已归档只读</span
+                ><span
+                  v-else-if="t.isConfirmed"
+                  class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 font-semibold text-[11px]"
+                  >已确认待切换</span
+                ><span
+                  v-else
+                  class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold text-[11px]"
+                  >候选草稿 (可改日期)</span
+                >
+              </td>
+              <td class="py-3 px-3 text-right space-x-1.5 whitespace-nowrap">
+                <span v-if="t.isArchived" class="text-slate-400">归档锁定</span
+                ><template v-else>
+                  <button
+                    class="px-2.5 py-1 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold"
+                    @click="edit('编辑学期周期', t)"
+                  >
+                    {{ t.hasData ? '✎ 修改名称 (日期已锁)' : '✎ 修改周期与对齐预览' }}
+                  </button>
+                  <button
+                    v-if="!t.isConfirmed"
+                    class="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 font-semibold"
+                    @click="edit('确认排期', t)"
+                  >
+                    ✓ 确认排期
+                  </button>
+                  <button
+                    v-else-if="!t.isCurrent"
+                    class="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 font-semibold"
+                    @click="edit('切换当前学期', t)"
+                  >
+                    切换为当前学期
+                  </button>
+                  <button v-if="t.isConfirmed" class="btn" @click="edit('归档学期', t)">
+                    归档学期
+                  </button></template
+                >
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section
+      class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4"
+      v-if="s.current"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">当前学期周序列与周一月份归属明细</h2>
+          <p class="text-xs text-slate-500">跨月周按周一归属月份 · {{ s.current.name }}</p>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+        <div
+          v-for="ym in s.current.months"
+          :key="ym"
+          class="p-3.5 rounded-xl border space-y-2"
+          :class="
+            ym > s.today.slice(0, 7)
+              ? 'border-dashed border-indigo-300 bg-indigo-50/20'
+              : 'border-slate-200 bg-slate-50/60'
+          "
+        >
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-slate-900">{{ yearMonth(ym) }}</span><span
+              class="text-[11px] text-indigo-700 font-semibold"
+              >{{ s.current.weeks.filter((w) => w.yearMonth === ym).length }}周</span
+            >
+          </div>
+          <div class="space-y-1">
+            <div
+              v-for="w in s.current.weeks.filter((w) => w.yearMonth === ym)"
+              :key="w.weekNo"
+              class="text-xs flex items-center justify-between bg-white px-2.5 py-1.5 rounded border border-slate-200/80 tabular-nums"
+            >
+              <span class="font-semibold">W{{ w.weekNo }} · {{ range(w.weekStart) }}</span
+              ><span class="text-[10px] text-slate-500">{{
+                w.isCurrent ? '本周' : w.isFuture ? '待开启' : '已结束'
+              }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <form class="panel flex flex-wrap items-end gap-4" @submit.prevent="system">
+      <label class="flex-1 min-w-48"
+        >系统名称<input
+          class="field"
+          v-model.trim="settings.systemTitle"
+          required
+          maxlength="100" /></label
+      ><label class="flex-1 min-w-48"
+        >访问地址 (app_base_url)<input
+          v-model.trim="settings.appBaseUrl"
+          type="url"
+          class="field"
+          placeholder="https://example.com" /></label
+      ><button class="primary">保存系统设置</button>
+    </form>
+    <Modal
+      v-if="action"
+      :title="action + ' · 对齐试算预览'"
+      :disabled="!preview"
+      :ok="
+        action === '新建学期时间周期'
+          ? '保存候选学期排期'
+          : action === '编辑学期周期'
+            ? '保存学期设定'
+            : action === '确认排期'
+              ? action
+              : '确认' + action
+      "
+      :save="save"
+      @close="action = ''"
+    >
+      <template v-if="action.startsWith('新建') || action.startsWith('编辑')"
+        ><p class="hint">
+          {{
+            draft.hasData
+              ? '已有业务数据，起止日期已锁定。'
+              : '起日对齐周一，结束日对齐周日，按周一生成归属月份。'
+          }}
+        </p>
+        <label class="block"
+          >学期名称<input v-model="draft.name" required class="field" maxlength="100"
+        /></label>
+        <div class="grid grid-cols-2 gap-2">
+          <label
+            >候选开始日期<input
+              class="field"
+              type="date"
+              v-model="draft.startDate"
+              :disabled="draft.hasData"
+              required /></label
+          ><label
+            >候选结束日期<input
+              type="date"
+              class="field"
+              v-model="draft.endDate"
+              :disabled="draft.hasData"
+              required
+          /></label></div
+      ></template>
+      <p v-else>
+        {{ draft.name }} ·
+        {{
+          action === '归档学期'
+            ? '归档后将永久只读，尚有执行周时不能归档。'
+            : action === '确认排期'
+              ? '确认后可切换为当前学期。'
+              : '切换后原学期停止写入。'
+        }}
+      </p>
+      <div v-if="preview" class="hint">
+        对齐后起日：{{ preview.startDate }} (周一) · 止日：{{ preview.endDate }} (周日)<br />合计
+        {{ preview.weekCount }} 周 · {{ preview.months.join('、') }}
+        <p v-if="preview.warning">{{ preview.warning }}</p>
+        <p v-for="w in preview.affected" :key="w.moduleCode + w.weekStartDate">
+          {{ s.modules.find((m) => m.moduleCode === w.moduleCode)?.moduleName }} {{ w.weekStartDate }}
+        </p>
+      </div>
+      <p v-else>{{ error || '试算中…' }}</p>
+    </Modal>
+  </div>
+</template>

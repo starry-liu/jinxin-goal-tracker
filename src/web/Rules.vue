@@ -1,0 +1,407 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { useSession, toast, request, warn, local, dateTime, type Mod } from './session'
+import type { Week } from '../shared/types'
+import Modal from './Modal.vue'
+type Rules = Mod & {
+  revision: number
+  activeWeekdays: number[]
+  requireDailyEachDay: boolean
+  planRemindDay: number
+  planRemindTime: string
+  planDeadlineDay: number
+  planDeadlineTime: string
+  dailyCutoffTime: string
+  dailyWarnLeadMinutes: number
+  weekLockDay: number
+  weekLockTime: string
+  enableRemindNotify: boolean
+  enableDeadlineNotify: boolean
+  enableDailyNotify: boolean
+  enableWeeklyNotify: boolean
+  currentWeek: Week | null
+}
+type Preview = {
+  previewVersion: string
+  deadlineAt: number | null
+  counts: { missing: number; submitted: number }
+  people: { displayName: string; submitted: boolean; status: string }[]
+  affected: { weekStart: string; termId: number }[]
+  next: Rules
+}
+const s = useSession(),
+  cfg = ref<Rules>(),
+  preview = ref<Preview>(),
+  until = ref(''),
+  code = ref(''),
+  busy = ref(false)
+const alerts = {
+  enableRemindNotify: '计划催填通知',
+  enableDeadlineNotify: '截止锁定通报',
+  enableDailyNotify: '每日检核日报',
+  enableWeeklyNotify: '周末封周战报',
+}
+const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const url = '/admin/modules/'
+let seq = 0,
+  payload: object = {}
+async function load(m: string) {
+  const id = ++seq
+  code.value = m
+  try {
+    const d = await request<Rules>(url + m)
+    if (id !== seq) return
+    cfg.value = d
+    const w = d.currentWeek
+    until.value = w
+      ? local(Math.min(w.weekLockAt - 60000, Math.max(w.deadlineAt, s.now) + 86400000))
+      : ''
+  } catch (e) {
+    warn(e)
+  }
+}
+void load(s.code || 'career')
+async function trial(extension = false) {
+  const d = cfg.value
+  if (!d || busy.value) return
+  if (
+    !extension &&
+    (!d.activeWeekdays.length ||
+      (!d.isEnabled && !s.modules.some((m) => m.isEnabled && m.moduleCode !== d.moduleCode)))
+  )
+    return toast('至少保留一个开启模块和一个有效执行日', 'warn')
+  const id = seq
+  busy.value = true
+  const { currentWeek, ...rules } = d
+  payload = extension
+    ? {
+        revision: d.revision,
+        applyToCurrentWeek: true,
+        deadlineAt: Date.parse(until.value + ':00+08:00'),
+      }
+    : { ...rules, activeWeekdays: [...rules.activeWeekdays] }
+  try {
+    const data = await request<Preview>(url + d.moduleCode + '/preview', 'POST', payload)
+    if (id === seq) preview.value = data
+  } catch (e) {
+    warn(e)
+  } finally {
+    busy.value = false
+  }
+}
+async function save() {
+  const m = cfg.value!.moduleCode
+  await request(url + m, 'PUT', { ...payload, previewVersion: preview.value!.previewVersion })
+  toast(preview.value?.deadlineAt ? '周中延期已生效' : '时间规则已保存并热更新调度')
+  await s.refresh()
+  await load(m)
+}
+</script>
+<template>
+  <div v-if="cfg" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+    <form
+      class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4"
+      @submit.prevent="trial()"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">四模块独立时间周期、执行日与打卡规则设定</h2>
+          <p class="text-xs text-slate-500 mt-0.5">
+            每个模块拥有独立的有效执行日、催填/截止/日检核/封周时间与通知开关（配置版本 v{{
+              cfg.revision
+            }}）。
+          </p>
+        </div>
+        <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-lg flex-wrap">
+          <button
+            v-for="m in s.modules"
+            :key="m.moduleCode"
+            type="button"
+            class="px-2.5 py-1 rounded-md text-xs font-semibold transition flex items-center gap-1"
+            :class="
+              code === m.moduleCode
+                ? 'bg-white text-indigo-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            "
+            @click="load(m.moduleCode)"
+          >
+            <span
+              class="w-1.5 h-1.5 rounded-full"
+              :class="m.isEnabled ? 'bg-emerald-500' : 'bg-slate-400'"
+            ></span
+            >{{ m.moduleName }}
+          </button>
+        </div>
+      </div>
+      <div
+        class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs"
+      >
+        <div class="flex items-center justify-between gap-1 flex-wrap">
+          <div>
+            <div class="font-bold text-slate-800">{{ cfg.moduleName }} 启用状态</div>
+            <div class="text-[11px] text-slate-500">开启后学员可填报打卡并启动调度</div>
+          </div>
+          <button
+            type="button"
+            class="px-3 py-1.5 rounded-lg font-semibold"
+            :class="
+              cfg.isEnabled
+                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                : 'bg-slate-800 text-white hover:bg-slate-900'
+            "
+            @click="cfg.isEnabled = !cfg.isEnabled"
+          >
+            {{ cfg.isEnabled ? '✓ 已启用 (点击关闭)' : '未启用 (点击开启)' }}
+          </button>
+        </div>
+        <div class="flex items-center justify-between sm:border-l sm:border-slate-200 sm:pl-3 flex-wrap">
+          <div>
+            <div class="font-bold text-slate-800">未启用时顶栏显示</div>
+            <div class="text-[11px] text-slate-500">控制工作台与报表页顶栏 Tab</div>
+          </div>
+          <select
+            class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-medium"
+            aria-label="未启用时顶栏显示策略"
+            v-model="cfg.disabledTabDisplay"
+          >
+            <option value="GRAY">GRAY 置灰提示未开放</option>
+            <option value="HIDDEN">HIDDEN 彻底隐藏</option>
+          </select>
+        </div>
+      </div>
+      <div class="space-y-3 text-xs">
+        <div>
+          <div class="block font-bold text-slate-800 mb-1.5">1. 每周有效执行日设定 (至少 1 天)</div>
+          <div class="flex flex-wrap gap-2">
+            <label
+              v-for="(name, i) in days"
+              :key="i"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cursor-pointer select-none transition"
+              :class="
+                cfg.activeWeekdays.includes(i + 1)
+                  ? 'border-indigo-500 bg-indigo-50 text-indigo-800 font-semibold'
+                  : 'border-slate-200 bg-white text-slate-600'
+              "
+              ><input
+                class="cfg-weekday-cb rounded text-indigo-600"
+                type="checkbox"
+                :value="i + 1"
+                v-model="cfg.activeWeekdays"
+              />{{ name }}</label
+            >
+          </div>
+        </div>
+        <div class="pt-1">
+          <label class="block font-bold text-slate-800 mb-1.5" for="strategy">2. 每日行动必填策略</label
+          ><select
+            id="strategy"
+            class="w-full sm:w-96 border border-slate-300 rounded-lg px-3 py-2 bg-white font-medium"
+            v-model="cfg.requireDailyEachDay"
+          >
+            <option :value="true">严格模式：每个有效执行日至少填报 1 条每日行动</option>
+            <option :value="false">宽松模式：全周有效执行日内合计至少填报 1 条行动</option>
+          </select>
+        </div>
+        <div class="pt-2">
+          <div class="block font-bold text-slate-800 mb-2">3. 每周四个核心时间周期</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-1.5">
+              <div class="font-bold text-slate-800">🔔 周计划催填时间 (plan_remind)</div>
+              <div class="flex items-center gap-2">
+                <select
+                  class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                  aria-label="计划催填星期"
+                  v-model="cfg.planRemindDay"
+                >
+                  <option v-for="(d, i) in days" :key="d" :value="i + 1">{{ d }}</option></select
+                ><input
+                  class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white tabular-nums"
+                  aria-label="计划催填时刻"
+                  type="time"
+                  required
+                  v-model="cfg.planRemindTime"
+                />
+              </div>
+              <div class="text-[11px] text-slate-400">
+                仅提醒本周应交未交人员，宽限期内按个人截止计算。
+              </div>
+            </div>
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-1.5">
+              <div class="font-bold text-slate-800">⏰ 周计划填报截止 (plan_deadline)</div>
+              <div class="flex items-center gap-2">
+                <select
+                  class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                  aria-label="计划截止星期"
+                  v-model="cfg.planDeadlineDay"
+                >
+                  <option v-for="(d, i) in days" :key="d" :value="i + 1">{{ d }}</option></select
+                ><input
+                  class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white tabular-nums"
+                  aria-label="计划截止时刻"
+                  type="time"
+                  required
+                  v-model="cfg.planDeadlineTime"
+                />
+              </div>
+              <div class="text-[11px] text-slate-400">
+                到期未交自动置为 LATE_LOCKED，已提交计划结构定稿。
+              </div>
+            </div>
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-1.5">
+              <div class="font-bold text-slate-800">🌙 每日打卡检核 & 黄灯提前预警</div>
+              <div class="flex flex-wrap items-center gap-2 flex-wrap">
+                <input
+                  class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white tabular-nums"
+                  type="time"
+                  aria-label="每日打卡检核截止"
+                  required
+                  v-model="cfg.dailyCutoffTime"
+                /><span class="text-slate-500">提前</span
+                ><input
+                  class="w-16 border border-slate-300 rounded-lg px-2 py-1.5 bg-white tabular-nums"
+                  aria-label="黄灯预警提前分钟数"
+                  type="number"
+                  min="0"
+                  max="360"
+                  required
+                  v-model.number="cfg.dailyWarnLeadMinutes"
+                /><span class="text-slate-500">分钟亮黄灯</span>
+              </div>
+              <div class="text-[11px] text-slate-400">过日截止亮红灯并生成日报，封周前仍可补勾。</div>
+            </div>
+            <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-1.5">
+              <div class="font-bold text-slate-800">🔒 周末终态封周快照时间</div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <select
+                  class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                  aria-label="周末封周星期"
+                  v-model="cfg.weekLockDay"
+                >
+                  <option v-for="(d, i) in days" :key="d" :value="i + 1">{{ d }}</option>
+                </select>
+                <input
+                  class="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white tabular-nums w-32"
+                  list="locks"
+                  aria-label="周末封周时刻"
+                  v-model="cfg.weekLockTime"
+                  required
+                  pattern="([01][0-9]|2[0-3]):[0-5][0-9]|24:00"
+                /><datalist id="locks">
+                  <option value="24:00">次日00:00</option>
+                  <option value="22:00" />
+                  <option value="23:00" />
+                </datalist>
+              </div>
+              <div class="text-[11px] text-slate-400">固化 weekly_snapshots，封周后不可修改或补勾。</div>
+            </div>
+          </div>
+        </div>
+        <div class="pt-2">
+          <div class="block font-bold text-slate-800 mb-1.5">4. 企微自动化推送事件开关</div>
+          <div class="flex flex-wrap gap-3">
+            <label v-for="(label, key) in alerts" :key="key" class="inline-flex items-center gap-1.5"
+              ><input type="checkbox" v-model="cfg[key]" />{{ label }}</label
+            >
+          </div>
+        </div>
+      </div>
+      <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <span class="text-[11px] text-slate-500">常规时间规则仅同步至尚未开放填报的周次。</span
+        ><button
+          class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm"
+          :disabled="busy || code !== cfg.moduleCode"
+        >
+          🔍 试算影响并保存 {{ cfg.moduleName }} 时间规则
+        </button>
+      </div>
+    </form>
+    <form
+      class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4 flex flex-col justify-between"
+      @submit.prevent="trial(true)"
+    >
+      <div class="space-y-3">
+        <div>
+          <span
+            class="text-[11px] px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold"
+            >当周应急特例 (§2.5)</span
+          >
+          <h2 class="text-sm font-bold text-slate-900 mt-1.5">{{ cfg.moduleName }} · 本周统一延期</h2>
+          <p class="text-xs text-slate-500 mt-1 leading-relaxed">
+            仅开放未交者。已提交者的原截止、定稿时间、打卡与按时/补交结论保持不变。
+          </p>
+        </div>
+        <div
+          class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2"
+          v-if="cfg.currentWeek"
+        >
+          <div class="flex justify-between">
+            <span class="text-slate-500">当前第{{ cfg.currentWeek.weekNo }}周有效截止：</span
+            ><strong class="text-slate-900">{{ dateTime(cfg.currentWeek.deadlineAt) }}</strong>
+          </div>
+          <div class="flex justify-between">
+            <span class="text-slate-500">周末终态封周边界：</span
+            ><strong class="text-slate-900">{{ dateTime(cfg.currentWeek.weekLockAt) }}</strong>
+          </div>
+        </div>
+        <p class="hint" v-else>暂无当前执行周</p>
+        <label v-if="cfg.currentWeek" class="block"
+          >推迟后的截止时间 (北京时间)<input
+            type="datetime-local"
+            class="field"
+            required
+            v-model="until"
+            :max="local(cfg.currentWeek.weekLockAt - 60000)"
+            :min="local(Math.max(cfg.currentWeek.deadlineAt, s.now) + 60000)"
+        /></label>
+      </div>
+      <button
+        class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-xs font-bold shadow-sm transition"
+        :disabled="busy || !cfg.currentWeek || !!cfg.currentWeek.sealedAt || code !== cfg.moduleCode"
+      >
+        🔍 预览并执行本周统一延期
+      </button>
+    </form>
+    <Modal
+      v-if="preview"
+      :title="preview.deadlineAt ? '周中延期影响试算预览' : '时间规则变更试算预览 · ' + cfg.moduleName"
+      :ok="preview.deadlineAt ? '确认应用周中延期并热更新调度' : '确认保存并热更新定时调度'"
+      :save="save"
+      @close="preview = undefined"
+    >
+      <template v-if="preview.deadlineAt"
+        ><p class="hint">
+          原截止 {{ dateTime(cfg.currentWeek?.deadlineAt) }} → {{ dateTime(preview.deadlineAt) }}
+        </p>
+        <p>受影响未交 {{ preview.counts.missing }} 人 · 保留入学豁免与更长的宽限</p>
+        <p v-for="u in preview.people.filter((u) => !u.submitted)" :key="u.displayName">
+          {{ u.displayName }} · {{ u.status }}
+        </p>
+        <p>不受影响已交 {{ preview.counts.submitted }} 人</p>
+        <p>
+          {{
+            preview.people
+              .filter((u) => u.submitted)
+              .map((u) => u.displayName)
+              .join('、') || '无'
+          }}
+        </p></template
+      >
+      <template v-else
+        ><p class="hint">
+          {{ cfg.isEnabled ? '启用' : '关闭' }}{{ cfg.moduleName }} · 规则 v{{ preview.next.revision }} ·
+          涉及 {{ preview.affected.length }} 个周次 {{ preview.affected[0]?.weekStart }}
+        </p>
+        <p>
+          执行日：{{ cfg.activeWeekdays.map((n) => days[n - 1]).join('、') }} ·
+          {{ cfg.requireDailyEachDay ? '每日必填' : '全周至少一条' }}
+        </p>
+        <p>
+          计划催填 → 截止：{{ days[cfg.planRemindDay - 1] }} {{ cfg.planRemindTime }} →
+          {{ days[cfg.planDeadlineDay - 1] }} {{ cfg.planDeadlineTime }}
+        </p>
+        <p>每日检核：{{ cfg.dailyCutoffTime }} · 提前 {{ cfg.dailyWarnLeadMinutes }} 分钟</p>
+        <p>封周：{{ days[cfg.weekLockDay - 1] }} {{ cfg.weekLockTime }}</p></template
+      ></Modal
+    >
+  </div>
+</template>

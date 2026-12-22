@@ -1,3 +1,114 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+body {
+  font-family:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    sans-serif;
+  background-color: #f8fafc;
+  color: #0f172a;
+  -webkit-font-smoothing: antialiased;
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+/* Custom thin scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+.matrix-sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 10;
+  background-color: #ffffff;
+}
+tr:hover .matrix-sticky-col {
+  background-color: #f8fafc;
+}
+.fade-in {
+  animation: fadeIn 0.18s ease-out;
+}
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@layer components {
+  .btn {
+    @apply px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 transition;
+  }
+  .primary {
+    @apply btn bg-indigo-600 border-indigo-600 hover:bg-indigo-700 text-white;
+  }
+  .field {
+    @apply w-full mt-1 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500;
+  }
+  .hint {
+    @apply text-xs leading-relaxed border border-indigo-100 text-indigo-800 bg-indigo-50 p-3 rounded-lg;
+  }
+  .panel {
+    @apply bg-white rounded-xl shadow-sm border border-slate-200 p-5;
+  }
+  .badge {
+    @apply inline-block text-[11px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700;
+  }
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+label {
+  font-size: 12px;
+  font-weight: 600;
+}
+input[type='checkbox'] {
+  accent-color: #4f46e5;
+}
+button,
+textarea,
+p,
+td {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .matrix-sticky-col {
+    min-width: 128px !important;
+    max-width: 135px;
+    padding-left: 6px !important;
+    padding-right: 4px !important;
+  }
+  .matrix-sticky-col .portrait {
+    display: none;
+  }
+  header .modules {
+    gap: 2px;
+  }
+  header .modules button {
+    padding-inline: 6px;
+    font-size: 11px;
+  }
+  header nav {
+    scrollbar-width: none;
+  }
+}

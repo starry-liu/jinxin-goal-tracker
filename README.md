@@ -1,4 +1,4 @@
-# 尽心致胜 · Stage 1
+# 尽心致胜 · Stage 2
 
 工程使用 Node.js 22。切换 Node 主版本后需要重新执行 `npm ci`，确保本地 SQLite 原生模块和 Node 的 ABI 对应。无需创建 `.env`。
 
@@ -11,9 +11,15 @@ npm run build
 npm start
 ```
 
-Fastify 在 8080 端口提供 API、健康检查 `/api/health` 和占位首页。开发模式可分别启动 `npm run dev:server`、`npm run dev:web`。生产编排将 11568 映射至 8080，挂载 `./data:/app/data`。
+Fastify 在 8080 端口提供 API、健康检查 `/api/health` 和 Vue 单页应用。开发模式可分别启动 `npm run dev:server`、`npm run dev:web`。生产编排将 11568 映射至 8080，挂载 `./data:/app/data`。
 
 首次构建后在同一工作目录、同一数据卷执行 `npm run setup-admin`。已启动的容器可用 `docker compose exec -u node goal-tracker npm run setup-admin`。只在本次终端显示一次随机凭据，有效期 15 分钟。未完成初始化前重新签发会撤销旧凭据和旧会话。使用 admin 登录并立即更改密码，随后在学期管理确认排期并设为当前。初始库没有演示学员。
+
+## 浏览器验收
+
+使用 Node.js 22，先执行 `npm run build`，再执行 `npm run test:e2e`。脚本优先使用 Playwright 配套的 Chromium，也可以直接使用本机 Chrome。没有浏览器时可先运行 `npx playwright install chromium`。需要保留页面截图时使用 `npm run test:e2e -- --shots`，截图写入 `output/playwright/`。
+
+脚本在系统临时目录创建独立数据库，运行编译后的初始化命令和 HTTP 服务，固定北京时间并隔离企微发送，结束时清理数据库。测试会主动触发已完成行动修改确认和并发版本冲突两次 HTTP 409，并校验错误码和页面处理结果。
 
 ## Stage 2 对接
 
