@@ -7,6 +7,7 @@ import {
   roster,
   readSub,
   deriveSubmission,
+  enterWeek,
   align,
   persist,
   whereWeek,
@@ -24,6 +25,30 @@ export function events(w: Week): [number, string][] {
     ...w.dates.map((d) => [at(d, w.dailyCutoffTime), 'DAILY_REPORT'] as [number, string]),
     [w.weekLockAt, 'WEEKLY_LOCK'],
   ]
+}
+function recordEvent(c: Ctx, w: Week, type: string, time: number) {
+  const eventKey = [...key(w), type, time].join('|')
+  return c.db.run('insert or ignore into processed_events values(?,?)', eventKey, iso(c.now)).changes
+}
+// Consume events missed while read-only before scheduler reload. New members enter via syncParticipants.
+export function resumeTerm(c: Ctx, termId: number, switchedAt: number) {
+  for (const m of c.db.all(
+    'select distinct module_code from week_rules where term_id=? and sealed_at is null',
+    termId,
+  )) {
+    for (const w of weeks(c, termId, m.moduleCode)) {
+      if (w.sealedAt || w.openAt > c.now || w.weekLockAt <= c.now) continue
+      for (const [time, type] of events(w)) {
+        if (time > switchedAt && time <= c.now) recordEvent(c, w, type, time)
+      }
+      if (w.deadlineAt <= switchedAt || w.deadlineAt > c.now) continue
+      for (const p of roster(c, w)) {
+        const s = readSub(c, w, p.userId, p)
+        if (s.status === 'DRAFT' && !s.submittedAt && !s.isLate && !s.isExempt)
+          enterWeek(c, w, p.userId, s)
+      }
+    }
+  }
 }
 export function pending(c: Ctx) {
   return c.db
@@ -57,12 +82,15 @@ export function processWeek(c: Ctx, w: Week, source: 'live' | 'startup' = 'live'
   const existing = new Map(
     db.all('select * from week_submissions where ' + whereWeek, ...key(w)).map((s) => [s.userId, s]),
   )
-  for (const p of people) align(c, w, p.userId, deriveSubmission(w, existing.get(p.userId), p))
+  for (const p of people) {
+    const s = deriveSubmission(w, existing.get(p.userId), p)
+    // Compensation runs before term edits. A read-only deadline cannot turn a draft into a real timeout.
+    if (!term.isCurrent && term.switchedAt < w.deadlineAt && s.status === 'DRAFT') continue
+    align(c, w, p.userId, s)
+  }
   for (const [time, type] of events(w).sort((a, b) => a[0] - b[0])) {
     if (time > now) break
-    const eventKey = [...key(w), type, time].join('|')
-    if (!db.run('insert or ignore into processed_events values(?,?)', eventKey, iso(now)).changes)
-      continue
+    if (!recordEvent(c, w, type, time)) continue
     const sealed = type === 'WEEKLY_LOCK'
     if (sealed) {
       for (const p of people) {

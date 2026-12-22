@@ -130,6 +130,26 @@ export function grant(c: Ctx, w: Week, u: number, s: Submission, kind: string, h
   audit(c, 'SUBMISSION_UNLOCK', 'submission', id, { kind, until, hours, reason })
   return until
 }
+// Re-evaluate only this week's remaining work, never the original participation interval.
+export function enterWeek(c: Ctx, w: Week, userId: number, s: Submission) {
+  s.requiredDates = requiredDates(w, c.now)
+  s.isExempt = !s.requiredDates.length
+  if (s.isExempt) {
+    persist(c, w, userId, s, { unlockReason: '入场时无执行日' })
+    audit(c, 'EXEMPT', 'user', userId, { week: w.weekStart, reason: '入场时无执行日' })
+    return { exempt: true }
+  }
+  if (c.now >= w.deadlineAt)
+    return { expiresAt: grant(c, w, userId, s, 'ONBOARDING'), kind: 'ONBOARDING' }
+  if (s.id)
+    persist(c, w, userId, s, {
+      status: 'DRAFT',
+      deadlineAt: w.deadlineAt,
+      unlockKind: 'NONE',
+      unlockExpiresAt: null,
+    })
+  return {}
+}
 export function syncParticipants(c: Ctx, userId?: number, moduleCode?: string) {
   const { db, now } = c,
     changes: Row[] = []
@@ -162,22 +182,7 @@ export function syncParticipants(c: Ctx, userId?: number, moduleCode?: string) {
               row.kind = 'REACTIVATION'
               continue
             }
-            s.requiredDates = requiredDates(w, now)
-            s.isExempt = !s.requiredDates.length
-            if (s.isExempt) {
-              persist(c, w, u.id, s, { unlockReason: '入场时无执行日' })
-              audit(c, 'EXEMPT', 'user', u.id, { week: w.weekStart, reason: '入场时无执行日' })
-              row.exempt = true
-            } else if (now >= w.deadlineAt) {
-              row.expiresAt = grant(c, w, u.id, s, 'ONBOARDING')
-              row.kind = 'ONBOARDING'
-            } else if (s.id)
-              persist(c, w, u.id, s, {
-                status: 'DRAFT',
-                deadlineAt: w.deadlineAt,
-                unlockKind: 'NONE',
-                unlockExpiresAt: null,
-              })
+            Object.assign(row, enterWeek(c, w, u.id, s))
           }
         } else {
           check(p!.startsAt <= now)

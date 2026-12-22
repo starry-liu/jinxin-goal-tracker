@@ -12,6 +12,7 @@ import {
   syncParticipants,
   effective,
 } from './participation.service.js'
+import { resumeTerm } from './lock.service.js'
 import { webhook } from './wecom.service.js'
 export function config(c: Ctx, m: string) {
   const cfg = found(c.db.one('select * from module_configs where module_code=?', m))
@@ -175,6 +176,7 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
       iso(now),
     )
     db.update('terms', { activatedAt: old?.activatedAt ?? now, switchedAt: null }, 'id=?', termId)
+    if (old?.switchedAt != null && !changed) resumeTerm(c, termId, old.switchedAt)
     // A term switch is not an account reactivation. Reconcile only real membership differences.
     syncParticipants(c)
   }

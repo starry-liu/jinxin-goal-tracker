@@ -36,11 +36,14 @@ export function ledger<Full extends boolean = true>(
   const cells = ws.map((w): Row => {
     const snapshot = snapshots.get(w.weekStart),
       frozen = snapshot && JSON.parse(snapshot.detailJson)
+    const raw = deriveSubmission(w, submissions.get(w.weekStart), period)
     const projection =
       !term.isCurrent &&
       !w.sealedAt &&
-      (term.isArchived || !term.activatedAt || !started(w.weekStart, asOf, w.hasPlan))
-    const raw = deriveSubmission(w, submissions.get(w.weekStart), period)
+      (term.isArchived ||
+        !term.activatedAt ||
+        !started(w.weekStart, asOf, w.hasPlan) ||
+        (asOf < w.deadlineAt && raw.status === 'DRAFT'))
     const s: Submission = frozen?.submission ?? (projection ? raw : effective(raw, now))
     const participating = w.sealedAt
       ? !!snapshot
