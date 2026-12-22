@@ -1,0 +1,1550 @@
+<!-- UI 交互原型预览文件（基于《开发方案.md》v2.2 制作，可直接双击在浏览器打开预览，非生产构建源码） -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>尽心致胜 · 学员目标管理与数据报表系统 (v2.2 交互预览)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --background: #f8fafc;
+      --sidebar: #f1f5f9;
+      --card: #ffffff;
+      --card-border: #e2e8f0;
+      --border: #cbd5e1;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #334155;
+    }
+    html.dark {
+      --background: #0b1120;
+      --sidebar: #111827;
+      --card: #1e293b;
+      --card-border: #334155;
+      --border: #334155;
+      --foreground: #f1f5f9;
+      --muted-foreground: #94a3b8;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --secondary: #0f172a;
+      --secondary-foreground: #cbd5e1;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .overlay-scroll { overscroll-behavior: contain; }
+    button, label, input[type="checkbox"] { -webkit-tap-highlight-color: transparent; }
+    @media (hover: hover) {
+      .hover-surface:hover { background-color: var(--secondary); }
+      .hover-opacity:hover { opacity: 0.88; }
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0 min-h-screen">
+
+  <!-- 顶部仿真沙盒控制栏：用于验证 v2.2 复合角色、时间状态机与企微移动端 -->
+  <div class="border-b border-[var(--border)] bg-[var(--sidebar)] px-4 py-2.5">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div class="flex items-center gap-2 flex-wrap">
+        <span class="px-2 py-0.5 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">v2.2 交互仿真沙盒</span>
+        <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+          <span>当前登录视角：</span>
+          <select id="simRoleSelect" onchange="handleRoleChange(this.value)" class="bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)] rounded-md px-2 py-1 text-xs focus:outline-none">
+            <option value="u_chen">陈明（普通学员 · 全程12周 · 已交）</option>
+            <option value="u_lin">林晓（第5周周三新加入 · 分母8周 · 入学宽限）</option>
+            <option value="u_zhao">赵敏（事业模块总监 + 兼任学员）</option>
+            <option value="u_admin">admin（系统管理员 · 不计入学员分母）</option>
+          </select>
+        </label>
+        <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+          <span>服务端时钟 (UTC+8)：</span>
+          <select id="simClockSelect" onchange="handleClockChange(this.value)" class="bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)] rounded-md px-2 py-1 text-xs focus:outline-none">
+            <option value="MON_0920">周一 09:20（催填预警窗口 · 定稿前可改结构）</option>
+            <option value="WED_1630" selected>周三 16:30（执行打卡期 · 已过周一10:00定稿锁死）</option>
+            <option value="WED_2130">周三 21:30（距22:00日截止剩30分 · 黄灯预警）</option>
+            <option value="WED_2215">周三 22:15（已过22:00日截止 · 今日未完转红灯）</option>
+            <option value="SAT_0005">周六 00:05（已过周五24:00终态封周 · 只读快照）</option>
+          </select>
+        </label>
+      </div>
+      <div class="flex items-center gap-2">
+        <button onclick="document.documentElement.classList.toggle('dark')" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] text-xs hover-surface">切换深浅主题</button>
+        <button onclick="toggleViewportMode()" id="viewportBtn" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] text-xs flex items-center gap-1.5 hover-surface">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          <span id="viewportBtnLabel">切换企微移动端 (375px)</span>
+        </button>
+        <button onclick="resetDemoState()" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] text-xs hover-surface">重置演示数据</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主体容器（支持切换宽屏桌面与 375px 移动端容器） -->
+  <div id="viewportWrapper" class="mx-auto transition-all duration-200 max-w-7xl">
+    <!-- 系统应用顶栏 -->
+    <header class="border-b border-[var(--border)] bg-[var(--card)] px-4 py-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-4 flex-wrap min-w-0">
+          <div class="flex items-center gap-2">
+            <div class="w-7 h-7 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-bold text-xs">尽</div>
+            <div>
+              <div class="font-semibold text-sm leading-tight">尽心致胜 · 目标与报表系统</div>
+              <div class="text-xs text-[var(--muted-foreground)] tabular-nums" id="headerTermText">2027春季学期 · 第 5/12 周 (2027-03-29 ~ 04-04 · 归属 2027-03)</div>
+            </div>
+          </div>
+
+          <nav id="mainNav" class="flex items-center gap-1 bg-[var(--background)] p-1 rounded-lg border border-[var(--border)] text-xs"></nav>
+        </div>
+
+        <div id="userBadgeArea" class="flex items-center gap-2 text-xs"></div>
+      </div>
+
+      <div id="moduleTabStrip" class="mt-3 pt-2.5 border-t border-[var(--card-border)] flex items-center justify-between gap-2 overflow-x-auto whitespace-nowrap"></div>
+    </header>
+
+    <div id="toastBar" class="hidden mx-4 mt-3 px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-2"></div>
+
+    <main id="appMain" class="p-4 space-y-4"></main>
+  </div>
+
+  <!-- 抽屉：个人四级目标与每日打卡时间轴明细 -->
+  <div id="detailDrawerBackdrop" class="hidden fixed inset-0 z-40 bg-black/40 flex justify-end" onclick="if(event.target===this)closeDetailDrawer()">
+    <div class="w-full max-w-xl bg-[var(--card)] text-[var(--foreground)] h-full overflow-y-auto overlay-scroll border-l border-[var(--border)] p-5 space-y-4 shadow-xl">
+      <div id="detailDrawerContent"></div>
+    </div>
+  </div>
+
+  <!-- 模态弹窗容器 -->
+  <div id="modalBackdrop" class="hidden fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4" onclick="if(event.target===this)closeModal()">
+    <div class="w-full max-w-lg bg-[var(--card)] text-[var(--foreground)] rounded-xl border border-[var(--border)] p-5 space-y-4 max-h-[88vh] overflow-y-auto overlay-scroll shadow-xl">
+      <div id="modalContent"></div>
+    </div>
+  </div>
+
+  <script>
+    const CLOCK_PRESETS = {
+      MON_0920: { label: '2027-03-29 周一 09:20', today: '2027-03-29', ms: 100, desc: '已入 09:00 催填窗口，距 10:00 截止还剩 40 分钟' },
+      WED_1630: { label: '2027-03-31 周三 16:30', today: '2027-03-31', ms: 300, desc: '本周计划已过截止定稿，距今日 22:00 打卡截止还剩 05 小时 30 分' },
+      WED_2130: { label: '2027-03-31 周三 21:30', today: '2027-03-31', ms: 350, desc: '进入每日打卡截止前 60 分钟预警窗口（今日未完项亮黄灯）' },
+      WED_2215: { label: '2027-03-31 周三 22:15', today: '2027-03-31', ms: 380, desc: '已过今日 22:00 打卡截止（今日未完项转红灯并生成22:00日报，封周前仍可补勾）' },
+      SAT_0005: { label: '2027-04-03 周六 00:05', today: '2027-04-03', ms: 600, desc: '已过周五 24:00 终态封周，全员数据已固化写入不可篡改快照' }
+    };
+
+    const WEEK_DATES = [
+      { date: '2027-03-29', label: '周一 (03-29)', weekday: 1 },
+      { date: '2027-03-30', label: '周二 (03-30)', weekday: 2 },
+      { date: '2027-03-31', label: '周三 (03-31)', weekday: 3 },
+      { date: '2027-04-01', label: '周四 (04-01)', weekday: 4 },
+      { date: '2027-04-02', label: '周五 (04-02)', weekday: 5 }
+    ];
+
+    function buildInitialState() {
+      return {
+        currentUserId: 'u_chen',
+        clockKey: 'WED_1630',
+        isMobileViewport: false,
+        activeRoute: 'workbench',
+        activeModule: 'career',
+        reportMode: 'live',
+        reportLightFilter: 'ALL',
+        reportRedReasonFilter: 'ALL',
+        reportKeyword: '',
+        adminTab: 'users',
+        weekDeadlineExtended: false,
+        term: {
+          id: 1, name: '2027春季学期', startDate: '2027-03-01', endDate: '2027-05-23',
+          totalWeeks: 12, currentWeekNumber: 5, currentWeekStart: '2027-03-29',
+          currentYearMonth: '2027-03', marchWeeks: 5, isConfirmed: true
+        },
+        modules: [
+          {
+            code: 'career', name: '事业模块', isEnabled: true, disabledTabDisplay: 'GRAY',
+            activeWeekdays: [1, 2, 3, 4, 5], requireDailyEachDay: true,
+            remindText: '周一 09:00', deadlineText: '周一 10:00', dailyCutoffText: '22:00', warnLeadMin: 60, weekLockText: '周五 24:00',
+            studentWebhookMasked: 'https://qyapi.weixin.qq.com/...?key=6a8f****c912',
+            directorWebhookMasked: 'https://qyapi.weixin.qq.com/...?key=9b21****e408', revision: 1
+          },
+          {
+            code: 'family', name: '家庭模块', isEnabled: false, disabledTabDisplay: 'GRAY',
+            activeWeekdays: [1, 2, 3, 4, 5, 6, 7], requireDailyEachDay: false,
+            remindText: '周一 09:00', deadlineText: '周一 12:00', dailyCutoffText: '22:30', warnLeadMin: 60, weekLockText: '周日 24:00',
+            studentWebhookMasked: '未配置', directorWebhookMasked: '未配置', revision: 1
+          },
+          {
+            code: 'health', name: '健康模块', isEnabled: false, disabledTabDisplay: 'GRAY',
+            activeWeekdays: [1, 2, 3, 4, 5, 6, 7], requireDailyEachDay: true,
+            remindText: '周一 08:30', deadlineText: '周一 10:00', dailyCutoffText: '22:00', warnLeadMin: 60, weekLockText: '周日 24:00',
+            studentWebhookMasked: '未配置', directorWebhookMasked: '未配置', revision: 1
+          },
+          {
+            code: 'inspiration', name: '感召模块', isEnabled: false, disabledTabDisplay: 'GRAY',
+            activeWeekdays: [1, 2, 3, 4, 5], requireDailyEachDay: false,
+            remindText: '周一 09:00', deadlineText: '周一 10:00', dailyCutoffText: '22:00', warnLeadMin: 60, weekLockText: '周五 24:00',
+            studentWebhookMasked: '未配置', directorWebhookMasked: '未配置', revision: 1
+          }
+        ],
+        users: [
+          {
+            id: 'u_chen', username: 'chenming', displayName: '陈明', mobileMasked: '138****2011',
+            status: 'ACTIVE', isStudent: true, isAdmin: false, directorModules: [], sessionVersion: 2,
+            joinNote: '全程参与（第1~12周）', termWeekCount: 12, monthWeekCount: 5,
+            pastWeeksProgressSum: 370, participatingThisWeek: true,
+            requiredDates: ['2027-03-29', '2027-03-30', '2027-03-31', '2027-04-01', '2027-04-02'],
+            termGoals: ['完成华东区 Q2 核心大客户签约突破 300 万', '建立 3 人标准化销售铁军梯队'],
+            monthGoals: ['3月完成 15 家重点客户深度拜访与方案提报', '输出行业标杆案例复盘手册 v1.0'],
+            weekGoals: ['推进 A/B 两家准签约客户商务终审', '完成本周 5 场客户高层对接与团队周训'],
+            sub: { submitted: true, isLate: false, unlockKind: 'NONE', unlockedActive: false, unlockExpiresLabel: '', revision: 4, submittedAtLabel: '周一 08:42' },
+            tasks: [
+              { id: 101, taskDate: '2027-03-29', content: '与 A 集团采购总监对齐终版报价单', isCompleted: true, completedAt: '03-29 18:20' },
+              { id: 102, taskDate: '2027-03-30', content: '拜访 B 科技总部并演示定制化交付方案', isCompleted: true, completedAt: '03-30 20:05' },
+              { id: 103, taskDate: '2027-03-31', content: '主持周三销售铁军话术演练与录音复盘', isCompleted: true, completedAt: '03-31 15:10' },
+              { id: 104, taskDate: '2027-04-01', content: '跟进 C 渠道年度框架协议法务审阅意见', isCompleted: false, completedAt: null },
+              { id: 105, taskDate: '2027-04-02', content: '汇总本周商机漏斗转化率并输出下周攻坚清单', isCompleted: false, completedAt: null }
+            ]
+          },
+          {
+            id: 'u_zhao', username: 'zhaomin', displayName: '赵敏', mobileMasked: '139****8801',
+            status: 'ACTIVE', isStudent: true, isAdmin: false, directorModules: ['career'], sessionVersion: 3,
+            joinNote: '事业总监兼学员（全程12周）', termWeekCount: 12, monthWeekCount: 5,
+            pastWeeksProgressSum: 400, participatingThisWeek: true,
+            requiredDates: ['2027-03-29', '2027-03-30', '2027-03-31', '2027-04-01', '2027-04-02'],
+            termGoals: ['实现供应链交付准时率提升至 98.5% 以上'],
+            monthGoals: ['完成核心供应商季度绩效分级评审与备选库建设'],
+            weekGoals: ['落地 ERP 排产预警看板试运行并完成 3 家核心厂审厂'],
+            sub: { submitted: true, isLate: false, unlockKind: 'NONE', unlockedActive: false, unlockExpiresLabel: '', revision: 3, submittedAtLabel: '周日 21:15' },
+            tasks: [
+              { id: 201, taskDate: '2027-03-29', content: '发布供应链排产异常红黄灯日报机制', isCompleted: true, completedAt: '03-29 19:00' },
+              { id: 202, taskDate: '2027-03-30', content: '完成昆山一号主力代工厂现场质量审厂', isCompleted: true, completedAt: '03-30 21:12' },
+              { id: 203, taskDate: '2027-03-31', content: '组织产销协同周中对齐会并锁定下月锁单量', isCompleted: true, completedAt: '03-31 16:00' },
+              { id: 204, taskDate: '2027-04-01', content: '签署二号备选物料商试产保密与质量协议', isCompleted: false, completedAt: null },
+              { id: 205, taskDate: '2027-04-02', content: '复盘首周排产偏差率并校准安全库存阈值', isCompleted: false, completedAt: null }
+            ]
+          },
+          {
+            id: 'u_zhang', username: 'zhangwei', displayName: '张伟', mobileMasked: '137****5519',
+            status: 'ACTIVE', isStudent: true, isAdmin: false, directorModules: [], sessionVersion: 1,
+            joinNote: '全程参与（第1~12周）', termWeekCount: 12, monthWeekCount: 5,
+            pastWeeksProgressSum: 320, participatingThisWeek: true,
+            requiredDates: ['2027-03-29', '2027-03-30', '2027-03-31', '2027-04-01', '2027-04-02'],
+            termGoals: ['主导新一代智能门店 SaaS 插件上线并获客 50 家'],
+            monthGoals: ['完成首批 10 家种子商户内测部署与反馈闭环'],
+            weekGoals: ['解决收银对账性能瓶颈并完成 3 家种子店驻场培训'],
+            sub: { submitted: true, isLate: false, unlockKind: 'NONE', unlockedActive: false, unlockExpiresLabel: '', revision: 2, submittedAtLabel: '周一 09:35' },
+            tasks: [
+              { id: 301, taskDate: '2027-03-29', content: '压测并修复日结对账接口慢查询问题', isCompleted: true, completedAt: '03-29 21:40' },
+              { id: 302, taskDate: '2027-03-30', content: '完成旗舰种子店收银员实操培训与验收', isCompleted: true, completedAt: '03-30 19:50' },
+              { id: 303, taskDate: '2027-03-31', content: '拜访 3 家连锁餐饮意向客户并采集需求清单', isCompleted: false, completedAt: null },
+              { id: 304, taskDate: '2027-04-01', content: '发布内测 v1.0.2 补丁包并回访稳定性', isCompleted: false, completedAt: null },
+              { id: 305, taskDate: '2027-04-02', content: '输出种子商户 ROI 实测数据对比一页纸', isCompleted: false, completedAt: null }
+            ]
+          },
+          {
+            id: 'u_li', username: 'lina', displayName: '李娜', mobileMasked: '136****3390',
+            status: 'ACTIVE', isStudent: true, isAdmin: false, directorModules: [], sessionVersion: 2,
+            joinNote: '全程参与（曾逾期获准补交）', termWeekCount: 12, monthWeekCount: 5,
+            pastWeeksProgressSum: 290, participatingThisWeek: true,
+            requiredDates: ['2027-03-29', '2027-03-30', '2027-03-31', '2027-04-01', '2027-04-02'],
+            termGoals: ['搭建私域直播获客矩阵，单季贡献有效线索 2000 条'],
+            monthGoals: ['跑通每周 3 场垂类知识直播 SOP 与社群转化链路'],
+            weekGoals: ['完成两场专题直播脚本打磨及私域企微承接话术迭代'],
+            sub: { submitted: true, isLate: true, unlockKind: 'ADMIN', unlockedActive: false, unlockExpiresLabel: '', revision: 3, submittedAtLabel: '周一 14:20 (补交)' },
+            tasks: [
+              { id: 401, taskDate: '2027-03-29', content: '拆解同业 TOP3 直播间留存钩子与投流素材', isCompleted: true, completedAt: '03-29 21:55' },
+              { id: 402, taskDate: '2027-03-30', content: '输出 Q1 渠道线索转化率复盘 PPT 初稿', isCompleted: false, completedAt: null },
+              { id: 403, taskDate: '2027-03-31', content: '执行周三晚间专场直播并跟进高意向咨询 20 人', isCompleted: false, completedAt: null },
+              { id: 404, taskDate: '2027-04-01', content: '剪辑分发 5 条直播高光切片短视频', isCompleted: false, completedAt: null },
+              { id: 405, taskDate: '2027-04-02', content: '社群分层唤醒触达与下周预约蓄水 150 人', isCompleted: false, completedAt: null }
+            ]
+          },
+          {
+            id: 'u_lin', username: 'linxiao', displayName: '林晓', mobileMasked: '135****7742',
+            status: 'ACTIVE', isStudent: true, isAdmin: false, directorModules: [], sessionVersion: 1,
+            joinNote: '第5周周三 14:00 新加入（个人分母 8 周）', termWeekCount: 8, monthWeekCount: 1,
+            pastWeeksProgressSum: 0, participatingThisWeek: true,
+            requiredDates: ['2027-03-31', '2027-04-01', '2027-04-02'],
+            termGoals: ['快速融入海外渠道拓展组，独立负责东南亚新客开发'],
+            monthGoals: ['完成产品知识通关考核并建立首批 20 家海外潜在代理名单'],
+            weekGoals: ['完成海外 CRM 建档培训并跑通首轮破冰开发信触达'],
+            sub: { submitted: false, isLate: false, unlockKind: 'ONBOARDING', unlockedActive: true, unlockExpiresLabel: '周四 14:00（24h 入学宽限）', revision: 1, submittedAtLabel: '' },
+            tasks: [
+              { id: 501, taskDate: '2027-03-31', content: '完成产品核心卖点中英双语 Pitch Deck 演练通关', isCompleted: false, completedAt: null },
+              { id: 502, taskDate: '2027-04-01', content: '筛选并建档新加坡/马来西亚 20 家目标渠道商', isCompleted: false, completedAt: null },
+              { id: 503, taskDate: '2027-04-02', content: '发出首轮定制化合作邀约邮件并跟进阅读回执', isCompleted: false, completedAt: null }
+            ]
+          },
+          {
+            id: 'u_wang', username: 'wangqiang', displayName: '王强', mobileMasked: '158****9066',
+            status: 'ACTIVE', isStudent: true, isAdmin: false, directorModules: [], sessionVersion: 1,
+            joinNote: '全程参与（第1~12周）', termWeekCount: 12, monthWeekCount: 5,
+            pastWeeksProgressSum: 260, participatingThisWeek: true,
+            requiredDates: ['2027-03-29', '2027-03-30', '2027-03-31', '2027-04-01', '2027-04-02'],
+            termGoals: ['实现华北区老客户年度续费率达 92%'],
+            monthGoals: ['完成 3 月到期客户 100% 提前面访与续约方案确认'],
+            weekGoals: ['重点攻克 2 家高流失风险客户续约谈判（草稿未提交）'],
+            sub: { submitted: false, isLate: true, unlockKind: 'NONE', unlockedActive: false, unlockExpiresLabel: '', revision: 1, submittedAtLabel: '' },
+            tasks: [
+              { id: 601, taskDate: '2027-03-29', content: '整理高风险客户近半年工单响应报告（草稿）', isCompleted: false, completedAt: null }
+            ]
+          },
+          {
+            id: 'u_sun', username: 'sunhao', displayName: '孙浩', mobileMasked: '186****1105',
+            status: 'ACTIVE', isStudent: true, isAdmin: false, directorModules: [], sessionVersion: 1,
+            joinNote: '第5周周五22:30加入（本周已无可执行日 -> 未参与）', termWeekCount: 7, monthWeekCount: 0,
+            pastWeeksProgressSum: 0, participatingThisWeek: false, requiredDates: [],
+            termGoals: [], monthGoals: [], weekGoals: [],
+            sub: { submitted: false, isLate: false, unlockKind: 'NONE', unlockedActive: false, unlockExpiresLabel: '', revision: 0, submittedAtLabel: '' },
+            tasks: []
+          },
+          {
+            id: 'u_liu', username: 'liuyang_old', displayName: '刘洋（已停用演示）', mobileMasked: '131****4022',
+            status: 'DISABLED', isStudent: true, isAdmin: false, directorModules: [], sessionVersion: 4,
+            joinNote: '原第1~3周学员，已停用全局隐藏（重开可无损恢复）', termWeekCount: 12, monthWeekCount: 5,
+            pastWeeksProgressSum: 240, participatingThisWeek: true,
+            requiredDates: ['2027-03-29', '2027-03-30', '2027-03-31', '2027-04-01', '2027-04-02'],
+            termGoals: ['拓展西南区经销网络'], monthGoals: ['完成成都/重庆渠道摸排'], weekGoals: ['拜访成都 4 家核心代理'],
+            sub: { submitted: true, isLate: false, unlockKind: 'NONE', unlockedActive: false, unlockExpiresLabel: '', revision: 2, submittedAtLabel: '周一 09:10' },
+            tasks: [
+              { id: 701, taskDate: '2027-03-29', content: '成都高新区渠道商实地洽谈', isCompleted: true, completedAt: '03-29 17:40' },
+              { id: 702, taskDate: '2027-03-30', content: '输出渠道返点测算表', isCompleted: true, completedAt: '03-30 19:20' },
+              { id: 703, taskDate: '2027-03-31', content: '重庆意向伙伴视频会议', isCompleted: false, completedAt: null },
+              { id: 704, taskDate: '2027-04-01', content: '拟定区域合作意向书', isCompleted: false, completedAt: null },
+              { id: 705, taskDate: '2027-04-02', content: '周度渠道拓展复盘', isCompleted: false, completedAt: null }
+            ]
+          },
+          {
+            id: 'u_zhou', username: 'zhoudirector', displayName: '周毅（纯督导总监）', mobileMasked: '139****0098',
+            status: 'ACTIVE', isStudent: false, isAdmin: false, directorModules: ['career'], sessionVersion: 1,
+            joinNote: '纯督导总监 (is_student=0，不计入学员报表分母)', termWeekCount: 0, monthWeekCount: 0,
+            pastWeeksProgressSum: 0, participatingThisWeek: false, requiredDates: [],
+            termGoals: [], monthGoals: [], weekGoals: [],
+            sub: { submitted: false, isLate: false, unlockKind: 'NONE', unlockedActive: false, unlockExpiresLabel: '', revision: 0, submittedAtLabel: '' },
+            tasks: []
+          },
+          {
+            id: 'u_admin', username: 'admin', displayName: '系统管理员', mobileMasked: '138****0000',
+            status: 'ACTIVE', isStudent: false, isAdmin: true, directorModules: [], sessionVersion: 2,
+            joinNote: '系统管理员 (is_student=0，拥有全局督导与后台权限)', termWeekCount: 0, monthWeekCount: 0,
+            pastWeeksProgressSum: 0, participatingThisWeek: false, requiredDates: [],
+            termGoals: [], monthGoals: [], weekGoals: [],
+            sub: { submitted: false, isLate: false, unlockKind: 'NONE', unlockedActive: false, unlockExpiresLabel: '', revision: 0, submittedAtLabel: '' },
+            tasks: []
+          }
+        ],
+        notifications: [
+          { id: 1, time: '周一 09:00:02', module: '事业模块', channel: '学员大群', kind: 'MARKDOWN (1/1)', type: '计划催填', status: 'SUCCESS', attempts: 1, note: '提醒未交 2 人，宽限名单独立标注' },
+          { id: 2, time: '周一 10:00:01', module: '事业模块', channel: '总监督导群', kind: 'MARKDOWN + @总监', type: '计划截止通报', status: 'SUCCESS', attempts: 1, note: '锁定逾期 2 人（李娜后获解锁补交，王强仍锁死）' },
+          { id: 3, time: '周二 22:00:03', module: '事业模块', channel: '学员大群', kind: 'MARKDOWN (1/1)', type: '每日检核日报', status: 'SUCCESS', attempts: 1, note: '统计时点 22:00，当日未完成 1 人（李娜）' },
+          { id: 4, time: '周二 22:00:04', module: '事业模块', channel: '学员大群', kind: 'MENTION (@手机号)', type: '每日检核提醒', status: 'UNKNOWN', attempts: 1, note: 'HTTP 8s 超时响应不明，待管理员核对防盲目重发' }
+        ],
+        auditLogs: [
+          { time: '周一 13:50', operator: 'admin', action: 'SUBMISSION_UNLOCK', detail: '临时解锁【李娜】事业模块第5周计划（授权 12h，原因：出差航班延误申请补交）' },
+          { time: '周三 14:00', operator: 'admin', action: 'USER_CREATE', detail: '新增学员【林晓】，建立参与区间并自动签发 24h 入学宽限单 (ONBOARDING)' }
+        ],
+        backups: [
+          { filename: 'goal-tracker-20270331-0300.db', size: '1.84 MB', createdAt: '2027-03-31 03:00:00', verified: true },
+          { filename: 'goal-tracker-20270330-0300.db', size: '1.79 MB', createdAt: '2027-03-30 03:00:00', verified: true }
+        ],
+        nextTaskId: 900
+      };
+    }
+
+    let state = buildInitialState();
+
+    function round1(val) { return Math.round(val * 10) / 10; }
+    function getCurrentUser() { return state.users.find(u => u.id === state.currentUserId) || state.users[0]; }
+    function getClock() { return CLOCK_PRESETS[state.clockKey]; }
+    function isBeforePlanDeadline() {
+      if (state.clockKey === 'MON_0920') return true;
+      if (state.weekDeadlineExtended && state.clockKey !== 'SAT_0005') return true;
+      return false;
+    }
+    function isWeekSealed() { return state.clockKey === 'SAT_0005'; }
+
+    function evaluateStudentState(u) {
+      const sealed = isWeekSealed();
+      const beforeDeadline = isBeforePlanDeadline();
+      if (!u.participatingThisWeek) {
+        return {
+          effectiveStatus: 'NOT_PARTICIPATING', submissionResult: 'NONE',
+          canEditStructure: false, canSubmit: false, canCheckDaily: false,
+          statusBadge: '本周未参与（免考）',
+          lockReason: '周五日截止后加入，本周已无有效执行日，从下周起纳入考核（不计未交或零分）'
+        };
+      }
+      let submitted = u.sub.submitted;
+      let isLate = u.sub.isLate;
+      if (state.clockKey === 'MON_0920' && u.id === 'u_li') { submitted = false; isLate = false; }
+
+      if (sealed) {
+        const finalRes = !submitted ? 'MISSING' : (isLate ? 'LATE_MAKEUP' : 'ON_TIME');
+        return {
+          effectiveStatus: 'FINAL_LOCKED', submissionResult: finalRes,
+          canEditStructure: false, canSubmit: false, canCheckDaily: false,
+          statusBadge: finalRes === 'ON_TIME' ? '已封存 · 按时提交' : (finalRes === 'LATE_MAKEUP' ? '已封存 · 逾期补交' : '已封存 · 未交 (0%)'),
+          lockReason: '已过周五 24:00 终态封周时刻，数据已固化写入 weekly_snapshots 只读快照'
+        };
+      }
+      if (submitted) {
+        const canEditSubmitted = (state.clockKey === 'MON_0920' && !isLate && u.sub.unlockKind === 'NONE');
+        return {
+          effectiveStatus: isLate ? 'LATE_SUBMITTED' : 'SUBMITTED',
+          submissionResult: isLate ? 'LATE_MAKEUP' : 'ON_TIME',
+          canEditStructure: canEditSubmitted, canSubmit: false, canCheckDaily: true,
+          statusBadge: isLate ? '已补交 · 已定稿' : (canEditSubmitted ? '已提交（10:00前仍可微调）' : '按时提交 · 结构已定稿'),
+          lockReason: canEditSubmitted
+            ? '当前早于周一 10:00 定稿边界，可微调计划（须保持完整性）；修改已完成任务将提示清除勾选'
+            : '已过个人定稿时刻 (structure_lock_at)，计划文本与条目数已锁定防篡改，仅开放当日及往日打卡勾选'
+        };
+      }
+      if (u.sub.unlockedActive) {
+        const isOnboarding = u.sub.unlockKind === 'ONBOARDING' && !isLate;
+        return {
+          effectiveStatus: 'UNLOCKED', submissionResult: 'MISSING',
+          canEditStructure: true, canSubmit: true, canCheckDaily: false,
+          statusBadge: isOnboarding ? '入学宽限待填（提交算按时）' : '管理员临时解锁待补交',
+          lockReason: isOnboarding
+            ? `周中新加入自动授予 24h 入学宽限（到期：${u.sub.unlockExpiresLabel}），仅需填报应做日，有效期内提交算按时且立即定稿`
+            : `管理员已临时开放补交窗口（到期：${u.sub.unlockExpiresLabel}），提交后记为逾期补交并立即定稿`
+        };
+      }
+      if (beforeDeadline) {
+        return {
+          effectiveStatus: 'DRAFT', submissionResult: 'MISSING',
+          canEditStructure: true, canSubmit: true, canCheckDaily: false,
+          statusBadge: state.weekDeadlineExtended ? '延期窗口开放填报中' : '草稿待提交',
+          lockReason: state.weekDeadlineExtended
+            ? '管理员已将本周未交人员截止推迟至周四 12:00，请尽快完成提交'
+            : '请在周一 10:00 截止前完成四级目标填写并点击【正式提交本周计划】'
+        };
+      }
+      return {
+        effectiveStatus: 'LATE_LOCKED', submissionResult: 'MISSING',
+        canEditStructure: false, canSubmit: false, canCheckDaily: false,
+        statusBadge: '超时未交 · 严格锁死',
+        lockReason: '已超过本模块周计划填报截止时间（周一 10:00），填报通道已严格关闭，请联系系统管理员后台解锁后补填'
+      };
+    }
+
+    function computeStudentProgress(u) {
+      if (!u.participatingThisWeek) {
+        return { weekProgress: null, monthProgress: null, termProgress: round1(u.pastWeeksProgressSum / Math.max(u.termWeekCount, 1)), doneCount: 0, totalCount: 0 };
+      }
+      const st = evaluateStudentState(u);
+      const totalCount = u.tasks.length;
+      const doneCount = u.tasks.filter(t => t.isCompleted).length;
+      const isFormalSubmitted = (st.submissionResult === 'ON_TIME' || st.submissionResult === 'LATE_MAKEUP');
+      const weekProgress = (isFormalSubmitted && totalCount > 0) ? round1((doneCount / totalCount) * 100) : 0.0;
+      const marchProgress = u.monthWeekCount > 0 ? round1((u.pastWeeksProgressSum + weekProgress) / u.monthWeekCount) : null;
+      const termProgress = u.termWeekCount > 0 ? round1((u.pastWeeksProgressSum + weekProgress) / u.termWeekCount) : null;
+      return { weekProgress, monthProgress: marchProgress, termProgress, doneCount, totalCount };
+    }
+
+    function computeStudentLight(u) {
+      const st = evaluateStudentState(u);
+      const clock = getClock();
+      if (!u.participatingThisWeek) return { light: 'NONE', label: '未参与', reasons: ['周五日截止后入场，本周无可执行日'], reasonCodes: [] };
+      if (isWeekSealed()) {
+        if (st.submissionResult === 'MISSING') return { light: 'RED', label: '封存：未交', reasons: ['截至封周仍未提交本周计划，周完成率固化为 0%'], reasonCodes: ['UNSUBMITTED'] };
+        const allDone = u.tasks.length > 0 && u.tasks.every(t => t.isCompleted);
+        return allDone
+          ? { light: 'GREEN', label: '封存：已全部完成', reasons: ['当周正式计划任务 100% 达成'], reasonCodes: [] }
+          : { light: 'ORANGE', label: '封存：已交未全部完成', reasons: [`当周完成 ${u.tasks.filter(t => t.isCompleted).length}/${u.tasks.length} 项任务`], reasonCodes: [] };
+      }
+      if (st.submissionResult === 'MISSING') {
+        if (st.effectiveStatus === 'UNLOCKED' && u.sub.unlockKind === 'ONBOARDING' && !u.sub.isLate) return { light: 'YELLOW', label: '入学宽限待填', reasons: [`新学员入学宽限期内（${u.sub.unlockExpiresLabel} 到期）`], reasonCodes: [] };
+        if (st.effectiveStatus === 'UNLOCKED') return { light: 'RED', label: '超时待补交', reasons: [`已逾期，管理员临时解锁待补交（${u.sub.unlockExpiresLabel} 到期）`], reasonCodes: ['UNLOCK_PENDING'] };
+        if (st.effectiveStatus === 'LATE_LOCKED') return { light: 'RED', label: '计划未交已锁', reasons: ['已过周一 10:00 填报截止仍未提交，通道已锁死'], reasonCodes: ['UNSUBMITTED'] };
+        return { light: 'YELLOW', label: '周计划待提交', reasons: ['已进入催填提醒窗口，请尽快提交本周计划'], reasonCodes: [] };
+      }
+      const todo = u.tasks.filter(t => !t.isCompleted);
+      const pastCount = todo.filter(t => t.taskDate < clock.today).length;
+      const todayCount = todo.filter(t => t.taskDate === clock.today).length;
+      const reasons = [];
+      const reasonCodes = [];
+      if (pastCount > 0) { reasons.push(`往日逾期 ${pastCount} 项`); reasonCodes.push('PAST_OVERDUE'); }
+      if (todayCount > 0 && state.clockKey === 'WED_2215') { reasons.push(`今日超时 ${todayCount} 项未打卡`); reasonCodes.push('TODAY_OVERDUE'); }
+      if (reasons.length > 0) return { light: 'RED', label: reasons[0], reasons, reasonCodes };
+      if (todayCount > 0 && state.clockKey === 'WED_2130') return { light: 'YELLOW', label: `今日剩 ${todayCount} 项临近截止`, reasons: [`距 22:00 每日打卡截止不足 60 分钟，今日仍有 ${todayCount} 项待完成`], reasonCodes: [] };
+      const label = st.submissionResult === 'LATE_MAKEUP' ? '正常推进（曾补交）' : '正常推进';
+      return { light: 'GREEN', label, reasons: [label], reasonCodes: [] };
+    }
+
+    function getVisibleActiveStudents() { return state.users.filter(u => u.status === 'ACTIVE' && u.isStudent); }
+
+    function computeModuleOnTimeStats(visibleStudents) {
+      const participating = visibleStudents.filter(u => u.participatingThisWeek);
+      const dueStudents = participating.filter(u => {
+        if (state.clockKey === 'MON_0920') return false;
+        if (u.id === 'u_lin' && state.clockKey !== 'SAT_0005') return false;
+        if (state.weekDeadlineExtended && !u.sub.submitted && !u.sub.isLate && state.clockKey !== 'SAT_0005') return false;
+        return true;
+      });
+      const onTimeCount = dueStudents.filter(u => evaluateStudentState(u).submissionResult === 'ON_TIME').length;
+      const rate = dueStudents.length > 0 ? round1((onTimeCount / dueStudents.length) * 100) : null;
+      return { onTimeCount, dueCount: dueStudents.length, rate };
+    }
+
+    let toastTimer = null;
+    function showToast(msg, tone = 'info') {
+      const el = document.getElementById('toastBar');
+      const styles = {
+        info: 'bg-[var(--secondary)] border-[var(--border)] text-[var(--foreground)]',
+        success: 'bg-emerald-500/10 border-emerald-500/30 text-[var(--foreground)]',
+        warn: 'bg-amber-500/10 border-amber-500/40 text-[var(--foreground)]',
+        error: 'bg-rose-500/10 border-rose-500/40 text-[var(--foreground)]'
+      };
+      el.className = `mx-4 mt-3 px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${styles[tone] || styles.info}`;
+      el.innerHTML = `<span>${escapeHtml(msg)}</span><button onclick="document.getElementById('toastBar').classList.add('hidden')" class="text-[var(--muted-foreground)] px-1">关闭</button>`;
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 5200);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    }
+
+    function renderLightBadge(lightObj) {
+      const map = {
+        GREEN: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+        YELLOW: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
+        ORANGE: 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30',
+        RED: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30',
+        NONE: 'bg-[var(--secondary)] text-[var(--muted-foreground)] border-[var(--border)]'
+      };
+      const dotMap = { GREEN: 'bg-emerald-500', YELLOW: 'bg-amber-500', ORANGE: 'bg-orange-500', RED: 'bg-rose-500', NONE: 'bg-gray-400' };
+      const cls = map[lightObj.light] || map.NONE;
+      const dot = dotMap[lightObj.light] || dotMap.NONE;
+      const extraCount = lightObj.reasons && lightObj.reasons.length > 1 ? ` (+${lightObj.reasons.length - 1})` : '';
+      return `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-xs font-medium ${cls}">
+        <span class="w-2 h-2 rounded-full ${dot}"></span><span>${escapeHtml(lightObj.label + extraCount)}</span>
+      </span>`;
+    }
+
+    function renderProgressBar(pct, subText = '') {
+      if (pct === null || pct === undefined) return `<div class="text-xs text-[var(--muted-foreground)]">— <span class="opacity-75">${escapeHtml(subText)}</span></div>`;
+      const barColor = pct >= 80 ? 'bg-emerald-500' : (pct >= 40 ? 'bg-[var(--primary)]' : 'bg-amber-500');
+      return `<div class="min-w-[110px]">
+        <div class="flex items-center justify-between text-xs tabular-nums mb-1">
+          <span class="font-semibold">${pct.toFixed(1)}%</span>
+          ${subText ? `<span class="text-[var(--muted-foreground)]">${escapeHtml(subText)}</span>` : ''}
+        </div>
+        <div class="w-full h-2 rounded-full bg-[var(--secondary)] overflow-hidden">
+          <div class="h-full rounded-full transition-all duration-300 ${barColor}" style="width: ${Math.min(100, Math.max(0, pct))}%"></div>
+        </div>
+      </div>`;
+    }
+
+    function renderHeaderAndNav() {
+      const user = getCurrentUser();
+      if (!user.isStudent && state.activeRoute === 'workbench') state.activeRoute = 'reports';
+      if (!user.isAdmin && state.activeRoute === 'admin') state.activeRoute = user.isStudent ? 'workbench' : 'reports';
+
+      const navItems = [];
+      if (user.isStudent) navItems.push({ key: 'workbench', label: '目标打卡工作台' });
+      navItems.push({ key: 'reports', label: '全员汇总报表' });
+      if (user.isAdmin) navItems.push({ key: 'admin', label: '系统管理后台' });
+
+      document.getElementById('mainNav').innerHTML = navItems.map(item => {
+        const active = state.activeRoute === item.key;
+        return `<button onclick="switchRoute('${item.key}')" class="px-3 py-1.5 rounded-md font-medium transition ${
+          active ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)] hover-surface'
+        }">${item.label}</button>`;
+      }).join('');
+
+      const roleTags = [];
+      if (user.isStudent) roleTags.push('学员');
+      if (user.directorModules.includes('career')) roleTags.push('事业总监');
+      if (user.isAdmin) roleTags.push('系统管理员');
+
+      document.getElementById('userBadgeArea').innerHTML = `
+        <span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">${escapeHtml(roleTags.join(' · '))}</span>
+        <span class="font-medium">${escapeHtml(user.displayName)}</span>
+        <span class="text-[var(--muted-foreground)] tabular-nums hidden sm:inline">(会话 v${user.sessionVersion})</span>
+      `;
+
+      const stripEl = document.getElementById('moduleTabStrip');
+      if (state.activeRoute === 'admin') {
+        stripEl.classList.add('hidden');
+      } else {
+        stripEl.classList.remove('hidden');
+        const tabsHtml = state.modules.filter(m => m.isEnabled || m.disabledTabDisplay === 'GRAY').map(m => {
+          const isSelected = state.activeModule === m.code;
+          if (!m.isEnabled) {
+            return `<button onclick="showToast('【${m.name}】当前暂未开放，管理员可在【系统管理后台 -> 四模块规则】中一键开启体验', 'warn')" class="px-3 py-1.5 rounded-lg border border-dashed border-[var(--border)] text-[var(--muted-foreground)] opacity-65 text-xs flex items-center gap-1.5 cursor-not-allowed">
+              <span>🔒 ${escapeHtml(m.name)}</span><span class="text-xs">(暂未开放)</span>
+            </button>`;
+          }
+          return `<button onclick="switchModule('${m.code}')" class="px-3.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition ${
+            isSelected ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent' : 'bg-[var(--background)] text-[var(--foreground)] border-[var(--border)] hover-surface'
+          }">
+            <span>${escapeHtml(m.name)}</span>
+            ${m.code === 'career' ? '<span class="px-1.5 py-0.2 rounded bg-black/15 text-xs">首期核心</span>' : '<span class="px-1.5 py-0.2 rounded bg-emerald-500/20 text-xs">已启用</span>'}
+          </button>`;
+        }).join('');
+        stripEl.innerHTML = `<div class="flex items-center gap-2">${tabsHtml}</div><div class="text-xs text-[var(--muted-foreground)] tabular-nums">校准时钟：${escapeHtml(getClock().label)}</div>`;
+      }
+    }
+
+    function renderWorkbench() {
+      const user = getCurrentUser();
+      const mod = state.modules.find(m => m.code === state.activeModule);
+      const clock = getClock();
+      const st = evaluateStudentState(user);
+      const prog = computeStudentProgress(user);
+      const light = computeStudentLight(user);
+
+      if (state.activeModule !== 'career') {
+        return `<div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-6 text-center space-y-2">
+          <div class="text-sm font-semibold">欢迎进入【${escapeHtml(mod.name)}】独立工作台</div>
+          <p class="text-xs text-[var(--muted-foreground)]">该预留模块已由管理员动态开启，与【事业模块】的数据表、时间规则（锁定：${escapeHtml(mod.weekLockText)}）及企微机器人完全独立隔离。</p>
+          <button onclick="switchModule('career')" class="mt-2 px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs">返回事业模块查看完整演示数据</button>
+        </div>`;
+      }
+
+      const bannerTone = st.effectiveStatus === 'LATE_LOCKED'
+        ? 'bg-rose-500/10 border-rose-500/40'
+        : (st.effectiveStatus === 'UNLOCKED' || state.clockKey === 'MON_0920' ? 'bg-amber-500/10 border-amber-500/40' : 'bg-[var(--card)] border-[var(--border)]');
+
+      const daysHtml = WEEK_DATES.map(d => {
+        const isRequiredDay = user.requiredDates.includes(d.date);
+        const dayTasks = user.tasks.filter(t => t.taskDate === d.date);
+        const isFutureDay = d.date > clock.today;
+        const isPastDay = d.date < clock.today;
+        const isToday = d.date === clock.today;
+
+        if (!isRequiredDay) {
+          return `<div class="p-3 rounded-lg border border-dashed border-[var(--border)] bg-[var(--background)] opacity-75 flex items-center justify-between text-xs">
+            <span class="font-medium">${escapeHtml(d.label)}</span>
+            <span class="text-[var(--muted-foreground)]">非个人应做日（加入前日期自动豁免，无需补填）</span>
+          </div>`;
+        }
+
+        const dayBadge = isToday
+          ? '<span class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-xs">今日执行</span>'
+          : (isPastDay ? '<span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)] text-xs">已过日期（封周前可补勾）</span>' : '<span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)] text-xs">未来日期（未到执行日）</span>');
+
+        const tasksRows = dayTasks.map(task => {
+          const checkDisabled = !st.canCheckDaily;
+          return `<div class="flex items-start justify-between gap-2.5 p-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)]">
+            <div class="flex items-start gap-2.5 min-w-0 flex-1">
+              <input type="checkbox" ${task.isCompleted ? 'checked' : ''}
+                onchange="handleToggleTask('${user.id}', ${task.id}, this)"
+                class="mt-0.5 w-4 h-4 rounded accent-[var(--primary)] cursor-pointer ${checkDisabled ? 'opacity-50' : ''}" />
+              <div class="min-w-0 flex-1">
+                <div class="text-xs leading-relaxed ${task.isCompleted ? 'line-through text-[var(--muted-foreground)]' : 'font-medium'}">${escapeHtml(task.content)}</div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-0.5 tabular-nums">
+                  ${task.isCompleted
+                    ? `✓ 已打卡 (${escapeHtml(task.completedAt)})`
+                    : (!st.canCheckDaily
+                      ? (st.effectiveStatus === 'FINAL_LOCKED' ? '已终态封周只读' : '提交计划后开放打卡')
+                      : (isFutureDay ? '未到执行日期，禁止提前打卡' : '待打卡勾选'))}
+                </div>
+              </div>
+            </div>
+            ${st.canEditStructure ? `
+              <div class="flex items-center gap-1 shrink-0">
+                <button onclick="openEditTaskModal('${user.id}', ${task.id})" class="px-2 py-1 rounded border border-[var(--border)] text-xs text-[var(--muted-foreground)] hover-surface">修改</button>
+                <button onclick="handleDeleteTask('${user.id}', ${task.id})" class="px-2 py-1 rounded border border-[var(--border)] text-xs text-rose-500 hover-surface">删除</button>
+              </div>
+            ` : ''}
+          </div>`;
+        }).join('');
+
+        return `<div class="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="font-semibold text-xs">${escapeHtml(d.label)}</span>
+              ${dayBadge}
+              <span class="text-xs text-[var(--muted-foreground)]">个人应做日</span>
+            </div>
+            ${st.canEditStructure ? `<button onclick="openAddTaskModal('${user.id}', '${d.date}', '${d.label}')" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] text-xs hover-surface">+ 添加当日行动</button>` : ''}
+          </div>
+          ${tasksRows || `<div class="text-xs text-rose-500 py-1">⚠ 缺少当日行动计划（正式提交前每个个人应做日至少需填 1 项）</div>`}
+        </div>`;
+      }).join('');
+
+      return `
+        <div class="rounded-xl border p-4 ${bannerTone} flex flex-wrap items-center justify-between gap-3">
+          <div class="space-y-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-md bg-[var(--secondary)] font-semibold text-xs">${escapeHtml(st.statusBadge)}</span>
+              ${renderLightBadge(light)}
+              <span class="text-xs text-[var(--muted-foreground)] tabular-nums">并发版本 revision: v${user.sub.revision}</span>
+            </div>
+            <div class="text-xs text-[var(--muted-foreground)]">${escapeHtml(st.lockReason)}</div>
+          </div>
+          <div class="flex items-center gap-2">
+            ${st.canSubmit ? `
+              <button onclick="showToast('草稿已保存（revision 已递增，草稿允许暂不完整）', 'info')" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-xs font-medium hover-surface">保存草稿</button>
+              <button onclick="handleSubmitWeekPlan('${user.id}')" class="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover-opacity">原子校验并正式提交本周计划</button>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>第一级 · 学期累计行动进度</span>
+              <span class="tabular-nums">个人分母 ${user.termWeekCount} 周 / 日历 12 周</span>
+            </div>
+            ${renderProgressBar(prog.termProgress, `${escapeHtml(user.joinNote)}`)}
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>第二级 · 当月累计进度 (2027-03)</span>
+              <span class="tabular-nums">本月个人参与 ${user.monthWeekCount} 周</span>
+            </div>
+            ${renderProgressBar(prog.monthProgress, '跨月周按周一归属3月')}
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>第三/四级 · 本周行动进度 (第5周)</span>
+              <span class="tabular-nums">已完成 ${prog.doneCount}/${prog.totalCount} 项</span>
+            </div>
+            ${renderProgressBar(prog.weekProgress, st.submissionResult === 'MISSING' ? '未正式提交记 0%' : '实时勾选重算')}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between"><span class="text-xs font-semibold">L1 学期总目标（1–5 条）</span><span class="text-xs text-[var(--muted-foreground)]">2027春季学期</span></div>
+            <ul class="space-y-1.5 text-xs list-disc pl-4">${user.termGoals.map(g => `<li>${escapeHtml(g)}</li>`).join('') || '<li class="text-rose-500">待填写学期总目标</li>'}</ul>
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between"><span class="text-xs font-semibold">L2 当月里程碑目标（1–5 条）</span><span class="text-xs text-[var(--muted-foreground)]">2027-03</span></div>
+            <ul class="space-y-1.5 text-xs list-disc pl-4">${user.monthGoals.map(g => `<li>${escapeHtml(g)}</li>`).join('') || '<li class="text-rose-500">待填写当月目标</li>'}</ul>
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2">
+            <div class="flex items-center justify-between"><span class="text-xs font-semibold">L3 本周核心目标（1–10 条）</span><span class="text-xs text-[var(--muted-foreground)]">第 5 周</span></div>
+            <ul class="space-y-1.5 text-xs list-disc pl-4">${user.weekGoals.map(g => `<li>${escapeHtml(g)}</li>`).join('') || '<li class="text-rose-500">待填写本周目标</li>'}</ul>
+          </div>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+          <div>
+            <h3 class="text-sm font-semibold">L4 本周每日行动计划与执行打卡</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">有效执行日：周一至周五（require_daily_each_day = 1）｜当日及往日漏卡可在周五 24:00 封周前补勾，未来任务严格防抢勾</p>
+          </div>
+          <div class="space-y-2.5">${daysHtml}</div>
+        </div>
+      `;
+    }
+
+    function renderReports() {
+      const currentUser = getCurrentUser();
+      const visibleStudents = getVisibleActiveStudents();
+      const participatingStudents = visibleStudents.filter(u => u.participatingThisWeek);
+      const nonParticipatingCount = visibleStudents.length - participatingStudents.length;
+
+      const rows = visibleStudents.map(u => ({
+        user: u, st: evaluateStudentState(u), prog: computeStudentProgress(u), light: computeStudentLight(u)
+      }));
+
+      const onTimeStats = computeModuleOnTimeStats(visibleStudents);
+      const avgWeekProgress = participatingStudents.length > 0
+        ? round1(rows.filter(r => r.user.participatingThisWeek).reduce((acc, r) => acc + (r.prog.weekProgress || 0), 0) / participatingStudents.length)
+        : null;
+
+      const greenCount = rows.filter(r => r.light.light === 'GREEN').length;
+      const yellowCount = rows.filter(r => r.light.light === 'YELLOW' || r.light.light === 'ORANGE').length;
+      const redCount = rows.filter(r => r.light.light === 'RED').length;
+
+      const filteredRows = rows.filter(r => {
+        if (state.reportKeyword && !r.user.displayName.includes(state.reportKeyword.trim())) return false;
+        if (state.reportLightFilter === 'RED' && r.light.light !== 'RED') return false;
+        if (state.reportLightFilter === 'YELLOW' && r.light.light !== 'YELLOW' && r.light.light !== 'ORANGE') return false;
+        if (state.reportLightFilter === 'GREEN' && r.light.light !== 'GREEN') return false;
+        if (state.reportLightFilter === 'RED' && state.reportRedReasonFilter !== 'ALL') {
+          if (!r.light.reasonCodes.includes(state.reportRedReasonFilter)) return false;
+        }
+        return true;
+      });
+
+      const isDirectorOrAdmin = currentUser.isAdmin || currentUser.directorModules.includes(state.activeModule);
+
+      if (state.reportMode === 'snapshot') {
+        return `
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div class="flex items-center gap-2">
+                  <h2 class="text-sm font-semibold">【事业模块】已封存周报快照（第 4 周 · 2027-03-22 ~ 03-28）</h2>
+                  <span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-xs">weekly_snapshots 触发器只读保护</span>
+                </div>
+                <p class="text-xs text-[var(--muted-foreground)] mt-1">封周时刻：2027-03-27 00:00 (周五24:00) ｜ 统计说明：按当前可见启用中学员汇总（已停用账号自动隐藏，恢复后重现；不导出具体任务文本与手机号）</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button onclick="openCsvPreviewModal()" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs font-medium hover-surface">导出 UTF-8 BOM CSV</button>
+                <button onclick="setReportMode('live')" class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">切回第 5 周实时监控</button>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                    <th class="py-2.5 px-3">排名 / 学员</th>
+                    <th class="py-2.5 px-3">第4周封周结论</th>
+                    <th class="py-2.5 px-3">第4周固化完成率</th>
+                    <th class="py-2.5 px-3">截至第4周月进度</th>
+                    <th class="py-2.5 px-3">截至第4周学期进度 (冻结分母)</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--card-border)]">
+                  ${visibleStudents.filter(u => u.pastWeeksProgressSum > 0).map((u, idx) => {
+                    const w4 = idx === 0 ? 100.0 : (idx === 1 ? 95.0 : (idx === 2 ? 80.0 : 75.0));
+                    const m4 = round1(u.pastWeeksProgressSum / u.monthWeekCount);
+                    const t4 = round1(u.pastWeeksProgressSum / u.termWeekCount);
+                    const badge = w4 === 100
+                      ? '<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">已全部完成 (按时)</span>'
+                      : '<span class="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30">已交未全部完成</span>';
+                    return `<tr>
+                      <td class="py-3 px-3 font-medium">#${idx + 1} ${escapeHtml(u.displayName)}</td>
+                      <td class="py-3 px-3">${badge}</td>
+                      <td class="py-3 px-3 tabular-nums font-semibold">${w4.toFixed(1)}%</td>
+                      <td class="py-3 px-3 tabular-nums">${m4.toFixed(1)}% (分母 ${u.monthWeekCount} 周)</td>
+                      <td class="py-3 px-3 tabular-nums">${t4.toFixed(1)}% (分母 ${u.termWeekCount} 周)</td>
+                    </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+            <div class="text-xs text-[var(--muted-foreground)]">当前可见启用学员</div>
+            <div class="text-lg font-bold tabular-nums mt-1">${visibleStudents.length} <span class="text-xs font-normal text-[var(--muted-foreground)]">人</span></div>
+            <div class="text-xs text-[var(--muted-foreground)] mt-0.5">应参加 ${participatingStudents.length} · 未参与 ${nonParticipatingCount}</div>
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+            <div class="text-xs text-[var(--muted-foreground)]">本周按时提交率</div>
+            <div class="text-lg font-bold tabular-nums mt-1">${onTimeStats.rate !== null ? onTimeStats.rate.toFixed(1) + '%' : '—'}</div>
+            <div class="text-xs text-[var(--muted-foreground)] mt-0.5 tabular-nums">按时 ${onTimeStats.onTimeCount} / 已到期应交 ${onTimeStats.dueCount}</div>
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5">
+            <div class="text-xs text-[var(--muted-foreground)]">模块平均周进度</div>
+            <div class="text-lg font-bold tabular-nums mt-1">${avgWeekProgress !== null ? avgWeekProgress.toFixed(1) + '%' : '—'}</div>
+            <div class="text-xs text-[var(--muted-foreground)] mt-0.5">含未交 0%，排除未参与</div>
+          </div>
+          <button onclick="setLightFilter(state.reportLightFilter==='RED'?'ALL':'RED')" class="text-left bg-[var(--card)] border ${state.reportLightFilter==='RED'?'border-rose-500':'border-[var(--border)]'} rounded-xl p-3.5 hover-surface">
+            <div class="text-xs text-rose-500 font-medium">🔴 红灯异常 (点击筛选)</div>
+            <div class="text-lg font-bold tabular-nums mt-1">${redCount} <span class="text-xs font-normal text-[var(--muted-foreground)]">人</span></div>
+            <div class="text-xs text-[var(--muted-foreground)] mt-0.5">一人多因只计一次</div>
+          </button>
+          <button onclick="setLightFilter(state.reportLightFilter==='YELLOW'?'ALL':'YELLOW')" class="text-left bg-[var(--card)] border ${state.reportLightFilter==='YELLOW'?'border-amber-500':'border-[var(--border)]'} rounded-xl p-3.5 hover-surface">
+            <div class="text-xs text-amber-500 font-medium">🟡 预警 / 🟢 正常</div>
+            <div class="text-lg font-bold tabular-nums mt-1">${yellowCount} <span class="text-xs font-normal text-[var(--muted-foreground)]">黄</span> / ${greenCount} <span class="text-xs font-normal text-[var(--muted-foreground)]">绿</span></div>
+            <div class="text-xs text-[var(--muted-foreground)] mt-0.5">点击快速过滤预警</div>
+          </button>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <input type="text" value="${escapeHtml(state.reportKeyword)}" oninput="handleSearchKeyword(this.value)" placeholder="搜索启用中学员姓名..." class="bg-[var(--background)] border border-[var(--border)] rounded-lg px-3 py-1.5 text-xs focus:outline-none" />
+              <div class="flex items-center gap-1 text-xs">
+                ${[
+                  { k: 'ALL', l: '全部' },
+                  { k: 'RED', l: `红灯 (${redCount})` },
+                  { k: 'YELLOW', l: `黄/橙 (${yellowCount})` },
+                  { k: 'GREEN', l: `绿灯 (${greenCount})` }
+                ].map(b => `<button onclick="setLightFilter('${b.k}')" class="px-2.5 py-1 rounded-md border ${state.reportLightFilter===b.k?'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent':'border-[var(--border)] hover-surface'}">${b.l}</button>`).join('')}
+              </div>
+            </div>
+            <button onclick="setReportMode('snapshot')" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs font-medium hover-surface">📜 查看已封存历史周快照 & 导出 CSV</button>
+          </div>
+
+          ${state.reportLightFilter === 'RED' ? `
+            <div class="pt-2 border-t border-[var(--card-border)] flex flex-wrap items-center gap-1.5 text-xs">
+              <span class="text-[var(--muted-foreground)]">红灯细分原因筛选 (§7.2)：</span>
+              ${[
+                { k: 'ALL', l: '全部红灯' },
+                { k: 'UNSUBMITTED', l: '计划未交已锁' },
+                { k: 'UNLOCK_PENDING', l: '超时待补交' },
+                { k: 'PAST_OVERDUE', l: '往日未完成' },
+                { k: 'TODAY_OVERDUE', l: '今日打卡超时' }
+              ].map(r => `<button onclick="setRedReasonFilter('${r.k}')" class="px-2 py-0.5 rounded border ${state.reportRedReasonFilter===r.k?'bg-rose-500 text-white border-transparent':'border-[var(--border)] text-[var(--muted-foreground)] hover-surface'}">${r.l}</button>`).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
+          <div class="px-4 py-2.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground)]">
+            <span>权限提示：全员可看汇总进度；${isDirectorOrAdmin ? '您当前具备【下钻查看全员四级明细】督导权限' : '普通学员仅限点开【本人】任务明细'}</span>
+            <span>纯督导总监（周毅）、系统管理员及已停用账号（刘洋）均已按规范排除在学员表外</span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                  <th class="py-2.5 px-3">学员与参与分母</th>
+                  <th class="py-2.5 px-3">红绿灯状态</th>
+                  <th class="py-2.5 px-3">本周填报状态</th>
+                  <th class="py-2.5 px-3">学期累计进度</th>
+                  <th class="py-2.5 px-3">当月累计 (2027-03)</th>
+                  <th class="py-2.5 px-3">本周行动进度</th>
+                  <th class="py-2.5 px-3 text-right">督导 / 操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--card-border)]">
+                ${filteredRows.map(({ user: u, st, prog, light }) => {
+                  const canViewDetail = (currentUser.id === u.id) || isDirectorOrAdmin;
+                  const canAdminUnlock = currentUser.isAdmin && st.effectiveStatus === 'LATE_LOCKED';
+                  return `<tr class="hover-surface">
+                    <td class="py-3 px-3">
+                      <div class="font-semibold flex items-center gap-1.5">
+                        <span>${escapeHtml(u.displayName)}</span>
+                        ${u.directorModules.includes('career') ? '<span class="px-1.5 py-0.2 rounded bg-[var(--secondary)] text-xs font-normal">兼总监</span>' : ''}
+                      </div>
+                      <div class="text-xs text-[var(--muted-foreground)] tabular-nums mt-0.5">${u.participatingThisWeek ? `个人参与 ${u.termWeekCount} 周 (日历第5/12周)` : '本周未参与 (下周起计)'}</div>
+                    </td>
+                    <td class="py-3 px-3">${renderLightBadge(light)}</td>
+                    <td class="py-3 px-3">
+                      <div>${escapeHtml(st.statusBadge)}</div>
+                      ${u.sub.submittedAtLabel && st.submissionResult !== 'MISSING' ? `<div class="text-xs text-[var(--muted-foreground)] tabular-nums">${escapeHtml(u.sub.submittedAtLabel)}</div>` : ''}
+                    </td>
+                    <td class="py-3 px-3">${renderProgressBar(prog.termProgress, u.participatingThisWeek ? `${u.termWeekCount}周等权` : '')}</td>
+                    <td class="py-3 px-3">${renderProgressBar(prog.monthProgress, u.monthWeekCount ? `${u.monthWeekCount}周` : '')}</td>
+                    <td class="py-3 px-3">${renderProgressBar(prog.weekProgress, u.participatingThisWeek ? `${prog.doneCount}/${prog.totalCount}项` : '')}</td>
+                    <td class="py-3 px-3 text-right space-x-1.5 whitespace-nowrap">
+                      ${canAdminUnlock ? `<button onclick="openUnlockModal('${u.id}')" class="px-2.5 py-1 rounded-md bg-amber-500 text-white font-medium">解锁补填</button>` : ''}
+                      ${canViewDetail
+                        ? `<button onclick="openDetailDrawer('${u.id}')" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] hover-surface">查看明细</button>`
+                        : `<span class="text-[var(--muted-foreground)]">仅本人/总监可见</span>`}
+                    </td>
+                  </tr>`;
+                }).join('') || `<tr><td colspan="7" class="py-8 text-center text-[var(--muted-foreground)]">当前筛选条件下无匹配学员</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdmin() {
+      const tabs = [
+        { k: 'users', l: '1. 账号、参与区间与解锁' },
+        { k: 'terms', l: '2. 学期日历管理' },
+        { k: 'modules', l: '3. 四模块规则与周中延期试算' },
+        { k: 'wecom', l: '4. 企微双通道与限频分片队列' },
+        { k: 'backups', l: '5. 在线热备与初始化安全' }
+      ];
+
+      let bodyHtml = '';
+      if (state.adminTab === 'users') {
+        const lockedList = state.users.filter(u => u.status === 'ACTIVE' && u.isStudent && evaluateStudentState(u).effectiveStatus === 'LATE_LOCKED');
+        bodyHtml = `
+          <div class="p-4 rounded-xl border border-amber-500/40 bg-amber-500/5 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-xs font-semibold">🔓 周一超时被锁死学员快捷解锁台（LATE_LOCKED）</div>
+                <div class="text-xs text-[var(--muted-foreground)]">当前共 ${lockedList.length} 人处于超时锁死状态。解锁后授予限时补交窗口（保留原截止与逾期事实，提交后记为补交）。</div>
+              </div>
+              ${lockedList.length > 0 ? `<button onclick="openUnlockModal('${lockedList[0].id}')" class="px-3 py-1.5 rounded-lg bg-amber-500 text-white text-xs font-medium">解锁 ${escapeHtml(lockedList[0].displayName)}</button>` : '<span class="text-xs text-emerald-500 font-medium">✓ 当前无锁死待解锁学员</span>'}
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs text-[var(--muted-foreground)]">仅系统管理员在此页可见已停用（DISABLED）账号；停用瞬间递增 session_version 踢出旧会话，并在报表与企微消息中全局隐藏。</div>
+            <button onclick="handleSimulateAddMidweekStudent()" class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">+ 模拟周中新增一名学员（自动签发24h入学宽限）</button>
+          </div>
+          <div class="overflow-x-auto border border-[var(--border)] rounded-xl">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                  <th class="py-2.5 px-3">姓名 / 登录账号</th>
+                  <th class="py-2.5 px-3">企微手机号 (脱敏)</th>
+                  <th class="py-2.5 px-3">复合身份组合</th>
+                  <th class="py-2.5 px-3">参与区间与分母说明</th>
+                  <th class="py-2.5 px-3">状态 / 会话版本</th>
+                  <th class="py-2.5 px-3 text-right">账号状态管控</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--card-border)]">
+                ${state.users.map(u => {
+                  const badges = [];
+                  if (u.isStudent) badges.push('<span class="px-1.5 py-0.5 rounded bg-[var(--secondary)]">学员</span>');
+                  if (u.directorModules.length) badges.push('<span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-500">事业总监</span>');
+                  if (u.isAdmin) badges.push('<span class="px-1.5 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)]">管理员</span>');
+                  const isActive = u.status === 'ACTIVE';
+                  return `<tr>
+                    <td class="py-2.5 px-3 font-medium">${escapeHtml(u.displayName)} <span class="text-[var(--muted-foreground)] font-normal">(@${escapeHtml(u.username)})</span></td>
+                    <td class="py-2.5 px-3 tabular-nums text-[var(--muted-foreground)]">${escapeHtml(u.mobileMasked)}</td>
+                    <td class="py-2.5 px-3 space-x-1">${badges.join('')}</td>
+                    <td class="py-2.5 px-3 text-[var(--muted-foreground)]">${escapeHtml(u.joinNote)}</td>
+                    <td class="py-2.5 px-3 tabular-nums">
+                      <span class="px-2 py-0.5 rounded-full text-xs ${isActive ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'}">${isActive ? '启用中' : '已停用隐藏'}</span>
+                      <span class="text-[var(--muted-foreground)] ml-1">v${u.sessionVersion}</span>
+                    </td>
+                    <td class="py-2.5 px-3 text-right">
+                      <button onclick="handleToggleUserStatus('${u.id}')" class="px-2.5 py-1 rounded-md border border-[var(--border)] hover-surface">${isActive ? '停用并全局隐藏' : '重新启用并恢复数据'}</button>
+                    </td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      } else if (state.adminTab === 'terms') {
+        bodyHtml = `
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="p-4 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold">当前活跃学期（全局唯一 is_current = 1）</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-xs">已确认排期 · 已有业务数据锁死起止日期</span>
+              </div>
+              <div class="space-y-1.5 text-xs">
+                <div>学期名称：<span class="font-semibold">${escapeHtml(state.term.name)}</span></div>
+                <div class="tabular-nums">对齐后起止：<span class="font-medium">2027-03-01 (周一) ～ 2027-05-23 (周日)</span> · 共 12 个标准自然周</div>
+                <div class="text-[var(--muted-foreground)]">保护约束 (§2.2)：已有计划、打卡或快照的学期锁定起止日期（仅可改名称）；切换学期前自动补齐已到期未封存旧周。</div>
+              </div>
+            </div>
+            <div class="p-4 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-2 text-xs">
+              <div class="font-semibold">跨月自然周按周一归属预览（从实际周键派生月份）</div>
+              <div class="space-y-1.5 text-[var(--muted-foreground)] tabular-nums">
+                <div>• <strong class="text-[var(--foreground)]">2027-03（共 5 周）</strong>：03-01、03-08、03-15、03-22、<span class="text-[var(--primary)] font-semibold">03-29（含 04-01~04-04 跨月日，整周归 3 月）</span></div>
+                <div>• <strong class="text-[var(--foreground)]">2027-04（共 4 周）</strong>：04-05、04-12、04-19、04-26</div>
+                <div>• <strong class="text-[var(--foreground)]">2027-05（共 3 周）</strong>：05-03、05-10、05-17</div>
+              </div>
+            </div>
+          </div>
+        `;
+      } else if (state.adminTab === 'modules') {
+        bodyHtml = `
+          <div class="p-4 rounded-xl border border-[var(--border)] bg-[var(--background)] flex flex-wrap items-center justify-between gap-3">
+            <div class="space-y-1 text-xs">
+              <div class="font-semibold">⚡ 本周截止时间主动延期与影响预览试算（§2.5 & §6.2D POST /modules/career/preview）</div>
+              <div class="text-[var(--muted-foreground)]">时间规则修改默认从尚未开放填报的未来周生效；本周仅支持主动推迟截止。延期只调整未交者，绝不篡改已提交者的原定稿时间与按时/补交结论。</div>
+            </div>
+            <button onclick="openExtendDeadlinePreviewModal()" class="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">
+              ${state.weekDeadlineExtended ? '✓ 本周已延期至周四 12:00（点击查看试算详情）' : '试算并预览：将本周截止推迟至周四 12:00'}
+            </button>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            ${state.modules.map(m => `
+              <div class="p-4 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-3 text-xs">
+                <div class="flex items-center justify-between">
+                  <div class="font-semibold text-sm flex items-center gap-2">
+                    <span>${escapeHtml(m.name)} (${m.code})</span>
+                    <span class="px-2 py-0.5 rounded text-xs ${m.isEnabled ? 'bg-emerald-500/15 text-emerald-500' : 'bg-[var(--secondary)] text-[var(--muted-foreground)]'}">${m.isEnabled ? '已开启' : '未启用'}</span>
+                  </div>
+                  <button onclick="toggleModuleEnable('${m.code}')" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] hover-surface">${m.isEnabled ? '关闭模块' : '一键开启模块'}</button>
+                </div>
+                <div class="grid grid-cols-2 gap-2 text-[var(--muted-foreground)] tabular-nums">
+                  <div>催填时间：<span class="text-[var(--foreground)]">${escapeHtml(m.remindText)}</span></div>
+                  <div>计划截止：<span class="text-[var(--foreground)]">${m.code==='career' && state.weekDeadlineExtended ? '本周延至周四 12:00' : escapeHtml(m.deadlineText)}</span></div>
+                  <div>每日检核：<span class="text-[var(--foreground)]">${escapeHtml(m.dailyCutoffText)} (提前${m.warnLeadMin}m预警)</span></div>
+                  <div>终态封周：<span class="text-[var(--foreground)]">${escapeHtml(m.weekLockText)}</span></div>
+                </div>
+                ${!m.isEnabled ? `
+                  <div class="pt-2 border-t border-[var(--card-border)] flex items-center justify-between">
+                    <span class="text-[var(--muted-foreground)]">未启用时顶栏策略：</span>
+                    <button onclick="toggleDisabledDisplay('${m.code}')" class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)]">当前：${m.disabledTabDisplay === 'GRAY' ? '置灰显示 (点击切为隐藏)' : '顶栏隐藏 (点击切为置灰)'}</button>
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        `;
+      } else if (state.adminTab === 'wecom') {
+        const visibleStudents = getVisibleActiveStudents();
+        const unfinishedList = visibleStudents.filter(u => {
+          const l = computeStudentLight(u);
+          return l.light === 'RED' || l.light === 'YELLOW';
+        });
+        bodyHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="p-4 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-3 text-xs">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold">企业微信群机器人双通道配置（事业模块）</span>
+                <button onclick="handleSendTestWebhook()" class="px-2.5 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)]">发送测试消息</button>
+              </div>
+              <div class="space-y-1.5 text-[var(--muted-foreground)]">
+                <div>• 学员大群 Webhook：<code class="text-[var(--foreground)]">https://qyapi.weixin.qq.com/...?key=6a8f****c912</code> (已校验官方域名白名单)</div>
+                <div>• 总监督导群 Webhook：<code class="text-[var(--foreground)]">https://qyapi.weixin.qq.com/...?key=9b21****e408</code> (独立提醒启用总监赵敏、周毅)</div>
+              </div>
+              <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--card-border)] space-y-1.5">
+                <div class="font-semibold text-xs">📨 实时构建的企微日报分片预览（停用账号自动从正文与 @ 列表剔除）：</div>
+                <div class="text-xs text-[var(--muted-foreground)] tabular-nums">分片 1 [MARKDOWN · 约 640 / 3800 UTF-8 字节预算]：</div>
+                <pre class="whitespace-pre-wrap text-xs bg-[var(--background)] p-2.5 rounded border border-[var(--border)] leading-relaxed">【事业模块】进度检核日报（${escapeHtml(getClock().label)}）
+应参加学员：${visibleStudents.filter(u=>u.participatingThisWeek).length} 人 | 正常推进：${visibleStudents.filter(u=>computeStudentLight(u).light==='GREEN').length} 人 | 待跟进：${unfinishedList.length} 人
+${unfinishedList.map(u => `- ${u.displayName}：${computeStudentLight(u).reasons.join('；')}`).join('\n') || '- 全员均按计划达成！'}</pre>
+                <div class="text-xs text-[var(--muted-foreground)] tabular-nums">分片 2 [TEXT · mentioned_mobile_list 强提醒]：</div>
+                <div class="text-xs bg-[var(--background)] p-2 rounded border border-[var(--border)]">
+                  提醒号码：${unfinishedList.map(u => u.mobileMasked).join(', ') || '无异常号码（自动跳过空提醒）'}
+                </div>
+              </div>
+            </div>
+            <div class="p-4 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-3 text-xs">
+              <div class="font-semibold">SQLite 分片投递队列与滚动限频日志（同机器人 ≤ 20 条/60秒）</div>
+              <div class="space-y-2">
+                ${state.notifications.map(n => `
+                  <div class="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+                    <div class="space-y-0.5">
+                      <div class="font-medium">${escapeHtml(n.time)} · ${escapeHtml(n.channel)} · ${escapeHtml(n.type)} <span class="text-[var(--muted-foreground)]">[${escapeHtml(n.kind)}]</span></div>
+                      <div class="text-[var(--muted-foreground)]">${escapeHtml(n.note)}</div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <span class="px-2 py-0.5 rounded text-xs ${n.status==='SUCCESS'?'bg-emerald-500/15 text-emerald-500':'bg-amber-500/15 text-amber-500'}">${n.status}</span>
+                      ${n.status === 'UNKNOWN' ? `<button onclick="handleConfirmUnknownNotification(${n.id})" class="px-2 py-1 rounded border border-[var(--border)] hover-surface">核对未送达并补发</button>` : ''}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        bodyHtml = `
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div class="p-4 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold">SQLite 在线热备份 (db.backup() · 每日 03:00 自动执行)</span>
+                <button onclick="handleCreateBackup()" class="px-2.5 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)]">立即创建在线热备</button>
+              </div>
+              <p class="text-[var(--muted-foreground)]">备份含脱敏前完整配置，下载前需二次验证管理员密码并记入审计。隔离恢复演练默认暂停待发队列防止历史消息重放。</p>
+              <div class="space-y-1.5">
+                ${state.backups.map(b => `
+                  <div class="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] flex items-center justify-between tabular-nums">
+                    <div>
+                      <div class="font-medium">${escapeHtml(b.filename)}</div>
+                      <div class="text-[var(--muted-foreground)]">${escapeHtml(b.createdAt)} · ${escapeHtml(b.size)} · 完整性校验通过</div>
+                    </div>
+                    <button onclick="showToast('已触发管理员身份二次核验并记入 audit_logs，开始受控下载 ' + '${b.filename}', 'success')" class="px-2.5 py-1 rounded border border-[var(--border)] hover-surface">验证并下载</button>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+            <div class="p-4 rounded-xl border border-[var(--border)] bg-[var(--background)] space-y-3">
+              <div class="font-semibold">首次零 .env 安全初始化与关键审计日志 (CISA 规范 §4.1)</div>
+              <div class="p-2.5 rounded-lg bg-[var(--card)] border border-[var(--card-border)] text-[var(--muted-foreground)] leading-relaxed">
+                空库首次启动不写入固定弱口令明文，管理员处于待初始化态；部署者执行 <code class="text-[var(--foreground)]">docker exec -it student-goal-tracker npm run setup-admin</code> 获取一次性限时随机凭据，首次登录原子消费并强制改密。
+              </div>
+              <div class="font-medium pt-1">最近关键业务审计记录 (audit_logs)：</div>
+              <div class="space-y-1.5">
+                ${state.auditLogs.slice(0, 4).map(a => `
+                  <div class="p-2 rounded bg-[var(--card)] border border-[var(--card-border)]">
+                    <span class="tabular-nums text-[var(--muted-foreground)]">[${escapeHtml(a.time)}]</span>
+                    <span class="font-medium ml-1">${escapeHtml(a.action)}</span>：${escapeHtml(a.detail)}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4">
+          <div class="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-2 border-b border-[var(--card-border)] text-xs">
+            ${tabs.map(t => `<button onclick="switchAdminTab('${t.k}')" class="px-3 py-1.5 rounded-lg font-medium ${
+              state.adminTab === t.k ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)] hover-surface'
+            }">${t.l}</button>`).join('')}
+          </div>
+          ${bodyHtml}
+        </div>
+      `;
+    }
+
+    function renderAll() {
+      renderHeaderAndNav();
+      const mainEl = document.getElementById('appMain');
+      if (state.activeRoute === 'workbench') mainEl.innerHTML = renderWorkbench();
+      else if (state.activeRoute === 'reports') mainEl.innerHTML = renderReports();
+      else mainEl.innerHTML = renderAdmin();
+    }
+
+    function handleRoleChange(userId) {
+      state.currentUserId = userId;
+      document.getElementById('simRoleSelect').value = userId;
+      const u = getCurrentUser();
+      if (!u.isStudent && state.activeRoute === 'workbench') state.activeRoute = 'reports';
+      if (!u.isAdmin && state.activeRoute === 'admin') state.activeRoute = u.isStudent ? 'workbench' : 'reports';
+      renderAll();
+    }
+    function handleClockChange(clockKey) {
+      state.clockKey = clockKey;
+      renderAll();
+      showToast(`服务端时钟已切换至：${CLOCK_PRESETS[clockKey].label}（${CLOCK_PRESETS[clockKey].desc}）`, 'info');
+    }
+    function toggleViewportMode() {
+      state.isMobileViewport = !state.isMobileViewport;
+      const wrap = document.getElementById('viewportWrapper');
+      const label = document.getElementById('viewportBtnLabel');
+      if (state.isMobileViewport) {
+        wrap.className = 'mx-auto my-3 max-w-[385px] border-2 border-[var(--border)] rounded-2xl overflow-hidden shadow-lg bg-[var(--background)]';
+        label.textContent = '切回桌面宽屏视图';
+      } else {
+        wrap.className = 'mx-auto transition-all duration-200 max-w-7xl';
+        label.textContent = '切换企微移动端 (375px)';
+      }
+    }
+    function resetDemoState() {
+      const keepMobile = state.isMobileViewport;
+      state = buildInitialState();
+      state.isMobileViewport = keepMobile;
+      document.getElementById('simRoleSelect').value = state.currentUserId;
+      document.getElementById('simClockSelect').value = state.clockKey;
+      renderAll();
+      showToast('演示数据已重置为初始基准状态', 'success');
+    }
+    function switchRoute(route) { state.activeRoute = route; renderAll(); }
+    function switchModule(moduleCode) { state.activeModule = moduleCode; renderAll(); }
+    function switchAdminTab(tab) { state.adminTab = tab; renderAll(); }
+    function setReportMode(mode) { state.reportMode = mode; renderAll(); }
+    function setLightFilter(filter) { state.reportLightFilter = filter; state.reportRedReasonFilter = 'ALL'; renderAll(); }
+    function setRedReasonFilter(reason) { state.reportRedReasonFilter = reason; renderAll(); }
+    function handleSearchKeyword(val) { state.reportKeyword = val; renderAll(); }
+
+    function handleToggleTask(userId, taskId, checkboxEl) {
+      const u = state.users.find(x => x.id === userId);
+      const st = evaluateStudentState(u);
+      const task = u.tasks.find(t => t.id === taskId);
+      const clock = getClock();
+      if (st.effectiveStatus === 'FINAL_LOCKED') {
+        checkboxEl.checked = task.isCompleted;
+        showToast('409 WEEK_FINAL_LOCKED：该周已到达终态封周时刻，禁止任何修改或补勾选', 'error');
+        return;
+      }
+      if (!st.canCheckDaily) {
+        checkboxEl.checked = task.isCompleted;
+        showToast('请先完成本周计划正式提交后再执行每日打卡勾选', 'warn');
+        return;
+      }
+      if (task.taskDate > clock.today) {
+        checkboxEl.checked = task.isCompleted;
+        showToast(`400 FUTURE_TASK_FORBIDDEN：任务日期 (${task.taskDate}) 晚于服务端今日 (${clock.today})，严禁提前打卡`, 'error');
+        return;
+      }
+      task.isCompleted = checkboxEl.checked;
+      task.completedAt = task.isCompleted ? clock.label.slice(5) : null;
+      u.sub.revision += 1;
+      renderAll();
+      showToast(task.isCompleted ? '打卡已保存，周/月/学期三级进度与红绿灯已实时重算' : '已撤销勾选，三级进度已实时回算', 'success');
+    }
+
+    function handleSubmitWeekPlan(userId) {
+      const u = state.users.find(x => x.id === userId);
+      const st = evaluateStudentState(u);
+      if (!st.canSubmit) { showToast('409 PLAN_LOCKED：当前不在有效提交窗口内', 'error'); return; }
+      if (!u.termGoals.length || !u.monthGoals.length || !u.weekGoals.length) {
+        showToast('400 PLAN_INCOMPLETE：学期总目标、当月目标与本周目标均至少需填写 1 条', 'error'); return;
+      }
+      const missingDates = u.requiredDates.filter(d => !u.tasks.some(t => t.taskDate === d && t.content.trim()));
+      if (missingDates.length > 0) {
+        showToast(`400 PLAN_INCOMPLETE：个人应做日 [${missingDates.join(', ')}] 缺少每日行动项`, 'error'); return;
+      }
+      const isOnboarding = (u.sub.unlockKind === 'ONBOARDING' && !u.sub.isLate);
+      const isMakeup = (u.sub.isLate && (u.sub.unlockKind === 'ADMIN' || u.sub.unlockKind === 'REACTIVATION'));
+      u.sub.submitted = true;
+      u.sub.isLate = isMakeup ? true : false;
+      u.sub.unlockedActive = false;
+      u.sub.revision += 1;
+      u.sub.submittedAtLabel = getClock().label.slice(11) + (isMakeup ? ' (补交)' : (isOnboarding ? ' (宽限内按时)' : ''));
+      state.auditLogs.unshift({
+        time: getClock().label.slice(11), operator: u.username, action: 'WEEK_PLAN_SUBMIT',
+        detail: `【${u.displayName}】提交第5周计划，结论：${isMakeup ? 'LATE_MAKEUP (补交即刻定稿)' : 'ON_TIME (按时)'}`
+      });
+      renderAll();
+      showToast(isOnboarding ? '提交成功！新学员在入学宽限内首次提交算【按时】，已立即定稿并开放打卡' : '本周计划已原子校验通过并正式提交！', 'success');
+    }
+
+    function openEditTaskModal(userId, taskId) {
+      const u = state.users.find(x => x.id === userId);
+      const task = u.tasks.find(t => t.id === taskId);
+      const warnCompleted = task.isCompleted
+        ? `<div class="p-3 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-600 dark:text-amber-400">
+             ⚠ <strong>TASK_CHANGE_CONFIRMATION_REQUIRED (§2.3)</strong>：该行动项当前为“已完成（${escapeHtml(task.completedAt)}）”。更改任务文本后将自动清除该项勾选与完成时间并写入审计日志（仅调整顺序不清除）。
+           </div>`
+        : '';
+      openModal(`
+        <h3 class="text-sm font-semibold">修改每日行动项（${escapeHtml(task.taskDate)}）</h3>
+        ${warnCompleted}
+        <div class="space-y-1.5">
+          <label class="text-xs text-[var(--muted-foreground)]">行动具体内容：</label>
+          <input id="editTaskInput" type="text" value="${escapeHtml(task.content)}" class="w-full bg-[var(--background)] border border-[var(--border)] rounded-lg px-3 py-2 text-xs" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs">取消保留原状态</button>
+          <button onclick="confirmEditTask('${userId}', ${taskId})" class="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">${task.isCompleted ? '确认修改并清除原勾选' : '保存修改'}</button>
+        </div>
+      `);
+    }
+
+    function confirmEditTask(userId, taskId) {
+      const val = document.getElementById('editTaskInput').value.trim();
+      if (!val) { showToast('任务内容不能为空', 'error'); return; }
+      const u = state.users.find(x => x.id === userId);
+      const task = u.tasks.find(t => t.id === taskId);
+      if (val !== task.content) {
+        const wasDone = task.isCompleted;
+        task.content = val;
+        if (wasDone) {
+          task.isCompleted = false;
+          task.completedAt = null;
+          state.auditLogs.unshift({ time: getClock().label.slice(11), operator: u.username, action: 'TASK_COMPLETION_RESET', detail: `【${u.displayName}】修改已完成任务文本，重置勾选状态` });
+        }
+        u.sub.revision += 1;
+      }
+      closeModal(); renderAll(); showToast('行动项已更新', 'success');
+    }
+
+    function openAddTaskModal(userId, dateStr, dateLabel) {
+      openModal(`
+        <h3 class="text-sm font-semibold">新增每日行动项 · ${escapeHtml(dateLabel)}</h3>
+        <div class="space-y-1.5">
+          <label class="text-xs text-[var(--muted-foreground)]">行动具体内容：</label>
+          <input id="newTaskInput" type="text" placeholder="请输入可量化、可勾选验收的具体行动..." class="w-full bg-[var(--background)] border border-[var(--border)] rounded-lg px-3 py-2 text-xs" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs">取消</button>
+          <button onclick="confirmAddTask('${userId}', '${dateStr}')" class="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">添加</button>
+        </div>
+      `);
+    }
+
+    function confirmAddTask(userId, dateStr) {
+      const val = document.getElementById('newTaskInput').value.trim();
+      if (!val) { showToast('请输入任务内容', 'error'); return; }
+      const u = state.users.find(x => x.id === userId);
+      u.tasks.push({ id: state.nextTaskId++, taskDate: dateStr, content: val, isCompleted: false, completedAt: null });
+      u.sub.revision += 1;
+      closeModal(); renderAll(); showToast('已添加每日行动项', 'success');
+    }
+
+    function handleDeleteTask(userId, taskId) {
+      const u = state.users.find(x => x.id === userId);
+      const task = u.tasks.find(t => t.id === taskId);
+      if (u.sub.submitted && u.tasks.filter(t => t.taskDate === task.taskDate).length <= 1) {
+        showToast('已提交的计划在定稿前修改也须满足每个应做日至少 1 项完整性约束 (§2.3)', 'warn'); return;
+      }
+      u.tasks = u.tasks.filter(t => t.id !== taskId);
+      u.sub.revision += 1; renderAll(); showToast('已删除该行动项', 'info');
+    }
+
+    function openUnlockModal(userId) {
+      const u = state.users.find(x => x.id === userId);
+      openModal(`
+        <h3 class="text-sm font-semibold">临时解锁逾期周计划 · ${escapeHtml(u.displayName)}</h3>
+        <p class="text-xs text-[var(--muted-foreground)]">按 v2.2 §2.5 规范：解锁仅开放限时补交窗口（绝不越过周五 24:00 封周），保留原截止与逾期事实；学员在窗口内提交后记为 <code class="text-[var(--foreground)]">LATE_SUBMITTED (补交)</code> 并即刻定稿。</p>
+        <div class="space-y-2 text-xs">
+          <label class="block">授权补交时长（小时）：
+            <input id="unlockHoursInput" type="number" value="12" min="1" max="48" class="mt-1 w-full bg-[var(--background)] border border-[var(--border)] rounded-lg px-3 py-1.5" />
+          </label>
+          <label class="block">解锁原因备注（记入 audit_logs）：
+            <input id="unlockReasonInput" type="text" value="学员说明客观原因，督导核实后批准补交" class="mt-1 w-full bg-[var(--background)] border border-[var(--border)] rounded-lg px-3 py-1.5" />
+          </label>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs">取消</button>
+          <button onclick="confirmAdminUnlock('${userId}')" class="px-3.5 py-1.5 rounded-lg bg-amber-500 text-white text-xs font-medium">确认临时解锁</button>
+        </div>
+      `);
+    }
+
+    function confirmAdminUnlock(userId) {
+      const hours = Number(document.getElementById('unlockHoursInput').value || 12);
+      const reason = document.getElementById('unlockReasonInput').value.trim() || '管理员手动授权解锁';
+      const u = state.users.find(x => x.id === userId);
+      u.sub.unlockKind = 'ADMIN'; u.sub.unlockedActive = true; u.sub.isLate = true;
+      u.sub.unlockExpiresLabel = `${hours} 小时后（不晚于封周）`; u.sub.revision += 1;
+      state.auditLogs.unshift({
+        time: getClock().label.slice(11), operator: 'admin', action: 'SUBMISSION_UNLOCK',
+        detail: `临时解锁【${u.displayName}】事业模块第5周计划（时长 ${hours}h，备注：${reason}）`
+      });
+      closeModal(); renderAll();
+      showToast(`已为【${u.displayName}】开放 ${hours} 小时补交窗口！`, 'success');
+    }
+
+    function handleToggleUserStatus(userId) {
+      const currentUser = getCurrentUser();
+      if (currentUser.id === userId) {
+        showToast('防自锁拦截 (§3.2)：严禁管理员停用本人账号或移除本人管理员权限！', 'error'); return;
+      }
+      const u = state.users.find(x => x.id === userId);
+      const willDisable = u.status === 'ACTIVE';
+      u.status = willDisable ? 'DISABLED' : 'ACTIVE';
+      u.sessionVersion += 1;
+      state.auditLogs.unshift({
+        time: getClock().label.slice(11), operator: 'admin', action: willDisable ? 'USER_DISABLE' : 'USER_ENABLE',
+        detail: `${willDisable ? '停用并全局隐藏' : '重新启用并恢复'}账号【${u.displayName}】，session_version 升至 v${u.sessionVersion}`
+      });
+      renderAll();
+      showToast(willDisable ? `【${u.displayName}】已停用并全局隐藏` : `【${u.displayName}】已重新启用，历史数据无损恢复`, 'success');
+    }
+
+    function handleSimulateAddMidweekStudent() {
+      const id = 'u_new_' + Date.now();
+      const name = '周新宇';
+      state.users.splice(5, 0, {
+        id, username: 'zhouxinyu', displayName: name, mobileMasked: '133****6128',
+        status: 'ACTIVE', isStudent: true, isAdmin: false, directorModules: [], sessionVersion: 1,
+        joinNote: '第5周周三刚新增（个人分母 8 周 · 24h入学宽限）', termWeekCount: 8, monthWeekCount: 1,
+        pastWeeksProgressSum: 0, participatingThisWeek: true,
+        requiredDates: ['2027-03-31', '2027-04-01', '2027-04-02'],
+        termGoals: ['完成新人业务通关'], monthGoals: ['建立首批客户跟进表'], weekGoals: ['完成入职首周跟岗实训'],
+        sub: { submitted: false, isLate: false, unlockKind: 'ONBOARDING', unlockedActive: true, unlockExpiresLabel: '24h 入学宽限内', revision: 1, submittedAtLabel: '' },
+        tasks: [{ id: state.nextTaskId++, taskDate: '2027-03-31', content: '跟岗观摩 2 场资深顾问客户沟通', isCompleted: false, completedAt: null }]
+      });
+      state.auditLogs.unshift({ time: getClock().label.slice(11), operator: 'admin', action: 'USER_CREATE', detail: `新增学员【${name}】，自动开启参与区间并授予 24h 入学宽限单 (ONBOARDING)` });
+      renderAll();
+      showToast(`已新增学员【${name}】并自动授予入学宽限窗口（亮黄灯而非红灯锁死，个人分母 8 周）`, 'success');
+    }
+
+    function openExtendDeadlinePreviewModal() {
+      openModal(`
+        <h3 class="text-sm font-semibold">周中推迟本周截止时间 · 只读影响试算预览 (POST /modules/career/preview)</h3>
+        <div class="text-xs text-[var(--muted-foreground)]">候选变更：将【事业模块】第 5 周计划截止从 <strong class="text-[var(--foreground)]">周一 10:00</strong> 推迟至 <strong class="text-[var(--foreground)]">周四 12:00</strong>（预览版本 rule_rev: v2）</div>
+        <div class="space-y-2 text-xs bg-[var(--background)] p-3.5 rounded-xl border border-[var(--border)]">
+          <div class="font-semibold">按 v2.2 §2.5 分级影响核对清单：</div>
+          <div>1. <strong class="text-emerald-500">未交已锁人员（王强）</strong>：退回 <code class="text-[var(--foreground)]">DRAFT</code> 普通开放窗口，清除本次考核逾期标志，保留已写草稿。</div>
+          <div>2. <strong class="text-amber-500">入学宽限中人员（林晓）</strong>：保留 <code class="text-[var(--foreground)]">ONBOARDING</code> 及周一/周二免填豁免，到期时间取新截止与原宽限的较晚者（只延长不缩短）。</div>
+          <div>3. <strong class="text-[var(--foreground)]">已提交人员（陈明、赵敏、张伟、李娜）</strong>：<span class="underline">不受任何影响</span>——保留原个人截止、原定稿时间（已定稿结构不重开）及原按时/补交结论！</div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs">关闭预览</button>
+          ${!state.weekDeadlineExtended ? `<button onclick="applyExtendDeadline()" class="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">确认按预览版本应用延期并热更新调度</button>` : ''}
+        </div>
+      `);
+    }
+
+    function applyExtendDeadline() {
+      state.weekDeadlineExtended = true;
+      const wang = state.users.find(u => u.id === 'u_wang');
+      if (wang && !wang.sub.submitted) { wang.sub.isLate = false; wang.sub.unlockKind = 'NONE'; wang.sub.unlockedActive = false; }
+      state.modules[0].revision += 1;
+      state.auditLogs.unshift({ time: getClock().label.slice(11), operator: 'admin', action: 'WEEK_DEADLINE_EXTEND', detail: '事业模块第5周截止推迟至周四 12:00（仅放开未交人员，已交人员定稿与结论不变）' });
+      closeModal(); renderAll();
+      showToast('本周延期已生效！王强已从红灯锁死退回可填草稿态，已交人员定稿与结论不变', 'success');
+    }
+
+    function toggleModuleEnable(code) {
+      if (code === 'career') { showToast('首期核心交付【事业模块】演示中保持开启；您可以自由开关家庭、健康、感召三个预留模块检验顶栏解耦', 'info'); return; }
+      const m = state.modules.find(x => x.code === code);
+      m.isEnabled = !m.isEnabled;
+      if (!m.isEnabled && state.activeModule === code) state.activeModule = 'career';
+      renderAll();
+      showToast(`【${m.name}】已${m.isEnabled ? '开启（顶部模块切换栏已实时激活可点击）' : '关闭'}`, 'success');
+    }
+
+    function toggleDisabledDisplay(code) {
+      const m = state.modules.find(x => x.code === code);
+      m.disabledTabDisplay = m.disabledTabDisplay === 'GRAY' ? 'HIDDEN' : 'GRAY';
+      renderAll();
+      showToast(`【${m.name}】未启用顶栏策略已切换为：${m.disabledTabDisplay === 'GRAY' ? '置灰显示' : '隐藏'}`, 'info');
+    }
+
+    function handleSendTestWebhook() {
+      state.notifications.unshift({
+        id: Date.now(), time: getClock().label.slice(11) + ':00', module: '事业模块',
+        channel: '学员大群', kind: 'MARKDOWN (TEST)', type: '连通性测试', status: 'SUCCESS', attempts: 1,
+        note: '独立 UUID 批次，已通过同一机器人 60s/20条滚动限频窗口校验并送达'
+      });
+      renderAll(); showToast('企微测试卡片已入队并通过限频校验发送成功 (errcode: 0)', 'success');
+    }
+
+    function handleConfirmUnknownNotification(id) {
+      const n = state.notifications.find(x => x.id === id);
+      if (n) { n.status = 'SUCCESS'; n.attempts += 1; n.note = '管理员人工核对群内未收到后批准单分片补发 -> 补发成功 (errcode: 0)'; }
+      renderAll(); showToast('已完成人工核对并单独补发该分片（避免整批盲目重发刷屏）', 'success');
+    }
+
+    function handleCreateBackup() {
+      const fname = `goal-tracker-manual-${Date.now().toString().slice(-4)}.db`;
+      state.backups.unshift({ filename: fname, size: '1.85 MB', createdAt: getClock().label + ':12', verified: true });
+      renderAll(); showToast(`db.backup() 在线热备完成并通过完整性校验：${fname}`, 'success');
+    }
+
+    function openDetailDrawer(userId) {
+      const u = state.users.find(x => x.id === userId);
+      if (!u || u.status !== 'ACTIVE' || !u.isStudent) { showToast('404 NOT_FOUND：目标账号已停用或非学员，不可访问明细', 'error'); return; }
+      const st = evaluateStudentState(u);
+      const prog = computeStudentProgress(u);
+      const light = computeStudentLight(u);
+      const timelineHtml = WEEK_DATES.map(d => {
+        const isReq = u.requiredDates.includes(d.date);
+        const dayTasks = u.tasks.filter(t => t.taskDate === d.date);
+        if (!isReq) return `<div class="p-2.5 rounded-lg border border-dashed border-[var(--border)] text-xs text-[var(--muted-foreground)] flex justify-between"><span>${escapeHtml(d.label)}</span><span>非个人应做日（免考）</span></div>`;
+        return `<div class="p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] space-y-1.5 text-xs">
+          <div class="font-semibold">${escapeHtml(d.label)}</div>
+          ${dayTasks.map(t => `<div class="flex items-start justify-between gap-2"><span class="${t.isCompleted ? 'text-[var(--foreground)]' : 'text-[var(--muted-foreground)]'}">${t.isCompleted ? '✅' : '⬜'} ${escapeHtml(t.content)}</span><span class="tabular-nums shrink-0 text-[var(--muted-foreground)]">${t.isCompleted ? escapeHtml(t.completedAt) : '未打卡'}</span></div>`).join('') || '<div class="text-rose-500">无行动项</div>'}
+        </div>`;
+      }).join('');
+
+      document.getElementById('detailDrawerContent').innerHTML = `
+        <div class="flex items-start justify-between gap-2 pb-3 border-b border-[var(--border)]">
+          <div>
+            <div class="text-base font-semibold flex items-center gap-2"><span>${escapeHtml(u.displayName)} · 事业模块四级明细</span>${renderLightBadge(light)}</div>
+            <div class="text-xs text-[var(--muted-foreground)] mt-1">${escapeHtml(u.joinNote)} ｜ ${escapeHtml(st.statusBadge)}</div>
+          </div>
+          <button onclick="closeDetailDrawer()" class="px-2.5 py-1 rounded-md border border-[var(--border)] text-xs hover-surface">关闭</button>
+        </div>
+        <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs space-y-1">
+          <div class="font-semibold">当前状态全部判定原因：</div>
+          <ul class="list-disc pl-4 text-[var(--muted-foreground)] space-y-0.5">${light.reasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div class="p-2.5 rounded-lg border border-[var(--border)]">${renderProgressBar(prog.termProgress, `学期(${u.termWeekCount}周)`)}</div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)]">${renderProgressBar(prog.monthProgress, `3月(${u.monthWeekCount}周)`)}</div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)]">${renderProgressBar(prog.weekProgress, '本周')}</div>
+        </div>
+        <div class="space-y-2 text-xs">
+          <div class="p-3 rounded-lg border border-[var(--border)] space-y-1"><div class="font-semibold">L1 学期总目标：</div><ul class="list-disc pl-4 text-[var(--muted-foreground)]">${u.termGoals.map(g => `<li>${escapeHtml(g)}</li>`).join('') || '<li>未填写</li>'}</ul></div>
+          <div class="p-3 rounded-lg border border-[var(--border)] space-y-1"><div class="font-semibold">L2 当月目标 (2027-03)：</div><ul class="list-disc pl-4 text-[var(--muted-foreground)]">${u.monthGoals.map(g => `<li>${escapeHtml(g)}</li>`).join('') || '<li>未填写</li>'}</ul></div>
+          <div class="p-3 rounded-lg border border-[var(--border)] space-y-1"><div class="font-semibold">L3 本周目标 (第5周)：</div><ul class="list-disc pl-4 text-[var(--muted-foreground)]">${u.weekGoals.map(g => `<li>${escapeHtml(g)}</li>`).join('') || '<li>未填写</li>'}</ul></div>
+        </div>
+        <div class="space-y-2"><div class="text-xs font-semibold">L4 每日行动与打卡时间轴（只读督导，严禁代填代勾）：</div>${timelineHtml}</div>
+      `;
+      document.getElementById('detailDrawerBackdrop').classList.remove('hidden');
+    }
+
+    function closeDetailDrawer() { document.getElementById('detailDrawerBackdrop').classList.add('hidden'); }
+
+    function openCsvPreviewModal() {
+      const visible = getVisibleActiveStudents().filter(u => u.pastWeeksProgressSum > 0);
+      const header = '学期,模块,周次,归属月,学员姓名,提交结论,当周完成率(%),当月累计进度(%),当月个人分母(周),学期累计进度(%),学期个人分母(周)';
+      const lines = visible.map((u, idx) => {
+        const w4 = idx === 0 ? 100.0 : (idx === 1 ? 95.0 : (idx === 2 ? 80.0 : 75.0));
+        const m4 = round1(u.pastWeeksProgressSum / u.monthWeekCount).toFixed(1);
+        const t4 = round1(u.pastWeeksProgressSum / u.termWeekCount).toFixed(1);
+        return `2027春季学期,事业模块,第4周(2027-03-22),2027-03,${u.displayName},ON_TIME,${w4.toFixed(1)},${m4},${u.monthWeekCount},${t4},${u.termWeekCount}`;
+      });
+      const csvText = [header, ...lines].join('\n');
+      openModal(`
+        <h3 class="text-sm font-semibold">UTF-8 BOM CSV 导出内容核验 (§6.2C 安全脱敏规范)</h3>
+        <p class="text-xs text-[var(--muted-foreground)]">仅包含当前可见启用中学员的封存统计值与统计分母；已严格剔除停用账号（刘洋）、具体任务文本、企微手机号与系统配置。</p>
+        <pre class="text-xs bg-[var(--background)] p-3 rounded-lg border border-[var(--border)] overflow-x-auto tabular-nums leading-relaxed">${escapeHtml(csvText)}</pre>
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs">关闭</button>
+          <button onclick="downloadCsvFile()" class="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">下载 .csv 文件</button>
+        </div>
+      `);
+      window.__latestCsvText = '\uFEFF' + csvText;
+    }
+
+    function downloadCsvFile() {
+      try {
+        const blob = new Blob([window.__latestCsvText || ''], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'career-week4-snapshot.csv';
+        document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+        closeModal(); showToast('已导出带 UTF-8 BOM 的快照 CSV 文件', 'success');
+      } catch (e) {
+        closeModal(); showToast('CSV 内容已生成', 'info');
+      }
+    }
+
+    function openModal(html) { document.getElementById('modalContent').innerHTML = html; document.getElementById('modalBackdrop').classList.remove('hidden'); }
+    function closeModal() { document.getElementById('modalBackdrop').classList.add('hidden'); }
+
+    renderAll();
+  </script>
+</body>
+</html>
