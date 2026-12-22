@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { useSession, toast, request, warn, local, dateTime, type Mod } from './session'
 import type { Week } from '../shared/types'
 import Modal from './Modal.vue'
@@ -19,19 +19,27 @@ type Rules = Mod & {
   enableDeadlineNotify: boolean
   enableDailyNotify: boolean
   enableWeeklyNotify: boolean
-  currentWeek: Week | null
 }
 type Preview = {
+  old: Rules
+  currentWeek?: Week
   previewVersion: string
   deadlineAt: number | null
-  counts: { missing: number; submitted: number }
-  people: { displayName: string; submitted: boolean; status: string }[]
+  counts: { missing: number; submitted: number; unlocked: number }
+  people: {
+    userId: number
+    deadlineAt: number
+    unlockExpiresAt: number | null
+    displayName: string
+    submitted: boolean
+    status: string
+  }[]
   affected: { weekStart: string; termId: number }[]
   next: Rules
 }
 const s = useSession(),
-  cfg = ref<Rules>(),
-  preview = ref<Preview>(),
+  cfg = ref<Rules & { currentWeek: Week | null }>(),
+  preview = ref<Preview & { payload: object }>(),
   until = ref(''),
   code = ref(''),
   busy = ref(false)
@@ -43,13 +51,44 @@ const alerts = {
 }
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 const url = '/admin/modules/'
-let seq = 0,
-  payload: object = {}
+function describe(r: Rules): Record<string, string> {
+  const yes = (on: boolean) => (on ? '开启' : '关闭')
+  return {
+    模块状态: yes(r.isEnabled),
+    未开顶栏: r.disabledTabDisplay === 'GRAY' ? '置灰' : '隐藏',
+    执行日: r.activeWeekdays.map((n) => days[n - 1]).join('、'),
+    填报要求: r.requireDailyEachDay ? '每日必填' : '全周至少一条',
+    计划催填: days[r.planRemindDay - 1] + ' ' + r.planRemindTime,
+    计划截止: days[r.planDeadlineDay - 1] + ' ' + r.planDeadlineTime,
+    每日检核: r.dailyCutoffTime,
+    黄灯提前量: r.dailyWarnLeadMinutes + ' 分钟',
+    封周: days[r.weekLockDay - 1] + ' ' + r.weekLockTime,
+    计划催填通知: yes(r.enableRemindNotify),
+    截止锁定通报: yes(r.enableDeadlineNotify),
+    每日检核日报: yes(r.enableDailyNotify),
+    周末封周战报: yes(r.enableWeeklyNotify),
+  }
+}
+const comparison = computed(() => {
+  const p = preview.value
+  if (!p) return []
+  if (p.deadlineAt)
+    return [
+      { label: '本周截止', before: dateTime(p.currentWeek?.deadlineAt), after: dateTime(p.deadlineAt) },
+    ]
+  const before = describe(p.old)
+  return Object.entries(describe(p.next)).map(([label, after]) => ({
+    label,
+    before: before[label],
+    after,
+  }))
+})
+let seq = 0
 async function load(m: string) {
   const id = ++seq
   code.value = m
   try {
-    const d = await request<Rules>(url + m)
+    const d = await request<NonNullable<typeof cfg.value>>(url + m)
     if (id !== seq) return
     cfg.value = d
     const w = d.currentWeek
@@ -63,7 +102,7 @@ async function load(m: string) {
 void load(s.code || 'career')
 async function trial(extension = false) {
   const d = cfg.value
-  if (!d || busy.value) return
+  if (!d || busy.value || preview.value || code.value !== d.moduleCode) return
   if (
     !extension &&
     (!d.activeWeekdays.length ||
@@ -73,7 +112,7 @@ async function trial(extension = false) {
   const id = seq
   busy.value = true
   const { currentWeek, ...rules } = d
-  payload = extension
+  const payload = extension
     ? {
         revision: d.revision,
         applyToCurrentWeek: true,
@@ -82,7 +121,7 @@ async function trial(extension = false) {
     : { ...rules, activeWeekdays: [...rules.activeWeekdays] }
   try {
     const data = await request<Preview>(url + d.moduleCode + '/preview', 'POST', payload)
-    if (id === seq) preview.value = data
+    if (id === seq) preview.value = { ...data, payload }
   } catch (e) {
     warn(e)
   } finally {
@@ -90,15 +129,20 @@ async function trial(extension = false) {
   }
 }
 async function save() {
-  const m = cfg.value!.moduleCode
-  await request(url + m, 'PUT', { ...payload, previewVersion: preview.value!.previewVersion })
+  const { next, payload, previewVersion } = preview.value!
+  const m = next.moduleCode
+  await request(url + m, 'PUT', { ...payload, previewVersion })
   toast(preview.value?.deadlineAt ? '周中延期已生效' : '时间规则已保存并热更新调度')
   await s.refresh()
   await load(m)
 }
 </script>
 <template>
-  <div v-if="cfg" class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+  <fieldset
+    v-if="cfg"
+    :disabled="busy || !!preview"
+    class="min-w-0 grid grid-cols-1 lg:grid-cols-12 gap-4"
+  >
     <form
       class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4"
       @submit.prevent="trial()"
@@ -363,20 +407,73 @@ async function save() {
     </form>
     <Modal
       v-if="preview"
-      :title="preview.deadlineAt ? '周中延期影响试算预览' : '时间规则变更试算预览 · ' + cfg.moduleName"
+      :title="
+        preview.deadlineAt ? '周中延期影响试算预览' : '时间规则变更试算预览 · ' + preview.next.moduleName
+      "
       :ok="preview.deadlineAt ? '确认应用周中延期并热更新调度' : '确认保存并热更新定时调度'"
       :save="save"
       @close="preview = undefined"
     >
-      <template v-if="preview.deadlineAt"
-        ><p class="hint">
-          原截止 {{ dateTime(cfg.currentWeek?.deadlineAt) }} → {{ dateTime(preview.deadlineAt) }}
+      <div class="hint">
+        {{ preview.next.moduleName }} · 规则 v{{ preview.old.revision }} → v{{ preview.next.revision }}
+        <p v-if="preview.deadlineAt">
+          仅延期第{{ preview.currentWeek?.weekNo }}周（周一
+          {{ preview.currentWeek?.weekStart }}），保留入学豁免与更长的宽限。
         </p>
-        <p>受影响未交 {{ preview.counts.missing }} 人 · 保留入学豁免与更长的宽限</p>
-        <p v-for="u in preview.people.filter((u) => !u.submitted)" :key="u.displayName">
-          {{ u.displayName }} · {{ u.status }}
+        <p v-else>常规规则不改写已开放周的截止时间。</p>
+      </div>
+      <table class="w-full text-xs text-left tabular-nums">
+        <thead class="bg-slate-50 text-slate-500">
+          <tr>
+            <th class="p-2">项目</th>
+            <th class="p-2">变更前</th>
+            <th class="p-2">变更后</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="row in comparison"
+            :key="row.label"
+            class="border-b border-slate-100"
+            :class="row.before !== row.after ? 'bg-indigo-50 text-indigo-800 font-semibold' : ''"
+          >
+            <th scope="row" class="p-2">{{ row.label }}</th>
+            <td class="p-2">{{ row.before }}</td>
+            <td class="p-2">{{ row.after }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="text-xs space-y-1.5">
+        <p class="font-bold">
+          {{ preview.deadlineAt ? '沿用常规规则的周次（不延期）' : '新规则适用周次' }} · 共
+          {{ preview.affected.length }} 周
         </p>
-        <p>不受影响已交 {{ preview.counts.submitted }} 人</p>
+        <div class="flex flex-wrap gap-1">
+          <span
+            class="bg-slate-100 rounded px-1.5 py-1 tabular-nums"
+            v-for="w in preview.affected"
+            :key="w.termId + '-' + w.weekStart"
+            >学期 #{{ w.termId }} · {{ w.weekStart }}</span
+          >
+          <span v-if="!preview.affected.length">无适用周次</span>
+        </div>
+      </div>
+      <section class="text-xs space-y-2">
+        <h4 class="font-bold">本周名单 · 其中已解锁 {{ preview.counts.unlocked }} 人</h4>
+        <p class="font-semibold text-amber-800">
+          {{ preview.deadlineAt ? '受影响未交' : '未交' }} {{ preview.counts.missing }} 人
+        </p>
+        <div v-for="u in preview.people.filter((u) => !u.submitted)" :key="u.userId">
+          {{ u.displayName }} ·
+          {{ u.status === 'UNLOCKED' ? '已解锁' : u.status === 'LATE_LOCKED' ? '逾期锁定' : '待提交' }} ·
+          截止 {{ dateTime(u.unlockExpiresAt ?? u.deadlineAt) }}
+          <template v-if="preview.deadlineAt">
+            → {{ dateTime(Math.max(preview.deadlineAt, u.unlockExpiresAt ?? 0)) }}</template
+          >
+        </div>
+        <p class="font-semibold text-emerald-700">
+          {{ preview.deadlineAt ? '不受影响已交' : '已交' }} {{ preview.counts.submitted }} 人
+        </p>
         <p>
           {{
             preview.people
@@ -384,24 +481,8 @@ async function save() {
               .map((u) => u.displayName)
               .join('、') || '无'
           }}
-        </p></template
-      >
-      <template v-else
-        ><p class="hint">
-          {{ cfg.isEnabled ? '启用' : '关闭' }}{{ cfg.moduleName }} · 规则 v{{ preview.next.revision }} ·
-          涉及 {{ preview.affected.length }} 个周次 {{ preview.affected[0]?.weekStart }}
         </p>
-        <p>
-          执行日：{{ cfg.activeWeekdays.map((n) => days[n - 1]).join('、') }} ·
-          {{ cfg.requireDailyEachDay ? '每日必填' : '全周至少一条' }}
-        </p>
-        <p>
-          计划催填 → 截止：{{ days[cfg.planRemindDay - 1] }} {{ cfg.planRemindTime }} →
-          {{ days[cfg.planDeadlineDay - 1] }} {{ cfg.planDeadlineTime }}
-        </p>
-        <p>每日检核：{{ cfg.dailyCutoffTime }} · 提前 {{ cfg.dailyWarnLeadMinutes }} 分钟</p>
-        <p>封周：{{ days[cfg.weekLockDay - 1] }} {{ cfg.weekLockTime }}</p></template
-      ></Modal
-    >
-  </div>
+      </section>
+    </Modal>
+  </fieldset>
 </template>

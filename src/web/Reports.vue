@@ -141,6 +141,11 @@ async function csv() {
     warn(e)
   }
 }
+function waiting(w: ReportWeekDTO, detail = false) {
+  if (w.status !== 'UNLOCKED') return detail && w.status === 'LATE_LOCKED' ? '未交已锁定' : '未交'
+  if (w.unlockKind === 'ONBOARDING') return detail ? '入学宽限待填' : '宽限待填'
+  return detail ? '已解锁待补交' : '待补交'
+}
 function switchMode(value: boolean) {
   if (single.value && !value && focus.value?.weekStart !== s.term?.currentWeek?.weekStart) void load()
   single.value = value
@@ -654,9 +659,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                                 ? '待开启'
                                 : w.submitted
                                   ? w.done + '/' + w.total + '项' + (w.isLate ? ' · 补交' : '')
-                                  : w.unlockKind === 'ONBOARDING' && w.status === 'UNLOCKED'
-                                    ? '宽限待填'
-                                    : '未交'
+                                  : waiting(w)
                           }}
                         </div>
                       </button>
@@ -744,7 +747,11 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
           <table class="w-full text-left border-collapse text-xs min-w-[1050px]">
             <thead>
               <tr class="bg-slate-50 border-b border-slate-200 text-slate-600">
-                <th class="py-3 px-4 font-semibold">学员</th>
+                <th
+                  class="py-3 px-4 font-semibold max-sm:sticky max-sm:left-0 max-sm:z-10 max-sm:bg-slate-50 max-sm:min-w-[110px]"
+                >
+                  学员
+                </th>
                 <th class="py-3 px-3 font-semibold">第{{ focus.weekNo }}周状态灯</th>
                 <th class="py-3 px-3 font-semibold">计划提交结论</th>
                 <th
@@ -763,7 +770,12 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
             </thead>
             <tbody class="divide-y divide-slate-200 bg-white">
               <tr v-for="r in rows" :key="r.user.id" class="hover:bg-slate-50 transition">
-                <td class="py-3 px-4 font-bold text-slate-900">{{ r.user.displayName }}</td>
+                <td
+                  class="py-3 px-4 font-bold text-slate-900 max-sm:sticky max-sm:left-0 max-sm:z-10 max-sm:bg-white max-sm:max-w-[120px] max-sm:shadow-sm"
+                >
+                  {{ r.user.displayName }}
+                  <div class="text-[11px] font-normal text-slate-500">{{ r.user.title }}</div>
+                </td>
                 <td class="py-3 px-3">
                   <Light :light="r.focusWeek.light" :label="r.focusWeek.label" />
                 </td>
@@ -779,16 +791,25 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                           : 'text-emerald-700'
                   "
                 >
-                  {{
-                    !r.focusWeek.participating
-                      ? '未参与该周'
-                      : r.focusWeek.submitted
-                        ? (r.focusWeek.isLate ? '补交 ' : '按时提交 ') +
-                          dateTime(r.focusWeek.submittedAt)
-                        : focus.sealedAt
-                          ? '封周未交'
-                          : '截止 ' + dateTime(r.focusWeek.deadlineAt)
-                  }}
+                  <template v-if="!r.focusWeek.participating">未参与该周</template>
+                  <template v-else-if="r.focusWeek.submitted">
+                    {{ r.focusWeek.isLate ? '逾期补交' : '按时已交' }}
+                    <div class="text-[10px] text-slate-400">{{ dateTime(r.focusWeek.submittedAt) }}</div>
+                  </template>
+                  <template v-else-if="focus.sealedAt">封周未交</template>
+                  <template v-else>
+                    <span class="font-semibold">{{ waiting(r.focusWeek, true) }}</span>
+                    <div class="text-[10px] text-slate-400">
+                      截止
+                      {{
+                        dateTime(
+                          r.focusWeek.status === 'UNLOCKED'
+                            ? (r.focusWeek.unlockExpiresAt ?? r.focusWeek.deadlineAt)
+                            : r.focusWeek.deadlineAt,
+                        )
+                      }}
+                    </div>
+                  </template>
                 </td>
                 <td
                   v-for="d in r.focusWeek.daily"

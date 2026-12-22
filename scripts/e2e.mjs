@@ -97,10 +97,11 @@ try {
     await click('确认修改密码')
     await btn('退出登录').waitFor()
   }
-  const mobile = async (name) => {
+  const mobile = async (name, verify) => {
     await page.setViewportSize({ width: 375, height: 812 })
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.waitForFunction(() => document.documentElement.scrollWidth <= 375)
+    await verify?.()
     await shot(name + '-375')
     await page.setViewportSize({ width: 1440, height: 1000 })
   }
@@ -121,9 +122,53 @@ try {
   step('规则试算、确认保存')
   await click(/模块时间规则与周中延期/)
   await fill('黄灯预警提前分钟数', '45')
+  const endpoint = '**/api/v1/admin/modules/career'
+  const trialUrl = endpoint + '/preview'
+  let release
+  const pause = new Promise((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    trialUrl,
+    async (route) => {
+      const response = await route.fetch()
+      await pause
+      await route.fulfill({ response })
+    },
+    { times: 1 },
+  )
+  const posted = page.waitForRequest(trialUrl)
+  const response = page.waitForResponse(trialUrl)
   await click(/试算影响并保存/)
+  const original = (await posted).postDataJSON()
+  const minutes = page.getByLabel('黄灯预警提前分钟数')
+  try {
+    assert(await minutes.isDisabled(), '试算期间应锁定规则输入')
+    await minutes.press('ArrowUp')
+    assert.equal(await minutes.inputValue(), '45')
+    assert(await page.getByLabel('计划截止时刻').isDisabled())
+    assert(await page.getByLabel(/推迟后的截止时间/).isDisabled())
+  } finally {
+    release()
+  }
+  const snapshot = (await (await response).json()).data
+  await dialog.waitFor()
+  assert.equal(snapshot.next.dailyWarnLeadMinutes, 45)
+  const diff = dialog.getByRole('row').filter({ hasText: '黄灯提前量' })
+  assert.deepEqual(await diff.getByRole('cell').allTextContents(), [
+    snapshot.old.dailyWarnLeadMinutes + ' 分钟',
+    '45 分钟',
+  ])
+  assert(snapshot.affected.length > 1)
+  for (const week of snapshot.affected)
+    await dialog.getByText(week.weekStart, { exact: false }).first().waitFor()
+  const put = page.waitForRequest(
+    (r) => r.method() === 'PUT' && r.url().endsWith('/admin/modules/career'),
+  )
   await confirm('确认保存并热更新定时调度')
+  assert.deepEqual((await put).postDataJSON(), { ...original, previewVersion: snapshot.previewVersion })
   await text(/配置版本 v2/)
+  assert.equal(await minutes.inputValue(), '45')
   await shot('rules')
   await btn('家庭模块', page.locator('main')).click()
   await click(/未启用 .*点击开启/)
@@ -316,6 +361,9 @@ try {
   await click('收起为月内紧凑卡 ◀')
   await btn('展开 ▶').first().click()
   await click('全月展开')
+  await text('03/29-04/04(跨月)')
+  await text('12/28-01/03(跨月)')
+  await text('01/11-01/17')
   await fill('搜索学员姓名或岗位', '客户经理')
   assert.equal(await page.locator('tbody tr').count(), 1)
   const csv = page.waitForEvent('download')
@@ -326,7 +374,32 @@ try {
   await fill('搜索学员姓名或岗位', '')
   await click(/单周每日打卡督导明细/)
   await text('1/1 ✓')
-  await mobile('reports')
+  await page
+    .locator('tbody tr')
+    .filter({ hasText: '林舒' })
+    .locator('td')
+    .first()
+    .getByText('客户经理')
+    .waitFor()
+  await mobile('reports', async () => {
+    const table = page.locator('table').filter({ hasText: '计划提交结论' })
+    const first = table.locator('tbody tr').filter({ hasText: '林舒' }).locator('td').first()
+    const heading = table.getByRole('columnheader', { name: '学员' })
+    const scroll = table.locator('..')
+    const x = async (item) => (await item.boundingBox()).x
+    const left = await x(first)
+    assert(left >= 0 && left < 80)
+    await scroll.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth
+    })
+    assert(await scroll.evaluate((el) => el.scrollLeft > 400))
+    assert(Math.abs((await x(first)) - left) < 1)
+    assert(Math.abs((await x(heading)) - left) < 1)
+    assert.match(await first.innerText(), /林舒\s*客户经理/)
+    await scroll.evaluate((el) => {
+      el.scrollLeft = 0
+    })
+  })
   await page.getByLabel('选择单周督导周次').selectOption('2027-01-04')
   const historical = page.waitForEvent('download')
   await click(/导出历史单周快照/)
@@ -359,6 +432,7 @@ try {
   await text(/全员目标任务总报表/)
   assert.equal(await page.getByRole('link', { name: /系统设定后台/ }).count(), 0)
   await click('退出登录')
+  await page.waitForURL('**/login')
   step('真实逾期解锁、周中延期，提交记录保持不变')
   now += 2 * 3600000
   await fill('登录账号', 'admin')
@@ -369,15 +443,88 @@ try {
     .click()
   await confirm('确认解锁开放补交')
   await text('待补交(1)')
+  const unlocked = page.locator('tbody tr').filter({ hasText: '超时待补交' })
+  await unlocked.getByText('待补交', { exact: true }).waitFor()
+  await click(/单周每日打卡督导明细/)
+  const detail = page.locator('tbody tr').filter({ hasText: '已解锁待补交' }).locator('td').nth(2)
+  await detail.waitFor()
+  assert.match(await detail.innerText(), /截止 2027-01-11 22:30/)
+  assert.doesNotMatch(await detail.innerText(), /10:00/)
   await link(/系统设定后台/)
   await click(/模块时间规则与周中延期/)
+  await fill('黄灯预警提前分钟数', '55')
+  await click(/试算影响并保存/)
+  await dialog.waitFor()
+  assert.deepEqual(await diff.getByRole('cell').allTextContents(), ['45 分钟', '55 分钟'])
+  async function rosterCheck() {
+    await dialog
+      .getByText(/其中已解锁 1 人/)
+      .first()
+      .waitFor()
+    for (const name of ['陈默', '林舒', '郑雅文']) assert((await dialog.innerText()).includes(name))
+    assert.match(await dialog.innerText(), /未交 2 人/)
+    assert.match(await dialog.innerText(), /已交 1 人/)
+  }
+  await rosterCheck()
+  await confirm('取消')
   await click(/预览并执行本周统一延期/)
+  await rosterCheck()
+  const extension = dialog.getByRole('row').filter({ hasText: '本周截止' })
+  assert.deepEqual(await extension.getByRole('cell').allTextContents(), [
+    '2027-01-11 10:00',
+    '2027-01-12 10:30',
+  ])
+  assert.match(await dialog.innerText(), /2027-01-11 10:00/)
+  assert.match(await dialog.innerText(), /2027-01-12 10:30/)
   await text(/不受影响已交 1 人/)
   await text(/受影响未交 2 人/)
   await confirm(/确认应用周中延期/)
   await link(/总报表/)
   await text(/本周已统一延期至/)
   assert.equal(await btn(/授权解锁补交/).count(), 0)
+  step('兼任学员打卡后巡检栏周月进度与切换一致')
+  await link(/系统设定后台/)
+  await btn('指派模块总监 →').first().click()
+  await dialog.getByText(/林舒/).click()
+  await confirm('保存总监授权')
+  await click('退出登录')
+  await fill('登录账号', 'lin')
+  await fill('密码', fresh)
+  await click('登录')
+  await link(/个人维护与督导巡检/)
+  const mine = page.locator('button[id^=student-]').filter({ hasText: '林舒' })
+  async function inspectProgress(week, month) {
+    await mine.filter({ hasText: new RegExp('本周\\s*' + week + '%.*1月\\s*' + month + '%') }).waitFor()
+    await page.keyboard.press('ArrowRight')
+    await page.locator('.bg-indigo-950.text-white').waitFor()
+    assert((await mine.innerText()).replace(/\s/g, '').includes('本周' + week + '%·1月' + month + '%'))
+    await mine.click()
+    await text(/林舒 · 个人目标/)
+  }
+  await edited.uncheck()
+  await inspectProgress('0.0', '0.0')
+  await edited.check()
+  await inspectProgress('20.0', '6.7')
+  await click('退出登录')
+  await page.waitForURL('**/login')
+  step('跨过延期截止后新加入学员宽限与逾期锁定独立展示')
+  now = Date.parse('2027-01-12T12:00:00+08:00')
+  await fill('登录账号', 'admin')
+  await fill('密码', fresh)
+  await click('登录')
+  await link(/系统设定后台/)
+  await click(/新增成员账号/)
+  await fill('姓名 (display_name)', '新学员')
+  await fill('登录用户名', 'onboard')
+  await fill('初始密码', pass)
+  await confirm('创建成员并初始化参与区间')
+  await link(/总报表/)
+  await btn('新学员 W3').getByText('宽限待填').waitFor()
+  await click(/单周每日打卡督导明细/)
+  const grace = page.locator('tbody tr').filter({ hasText: '新学员' }).locator('td').nth(2)
+  await grace.getByText('入学宽限待填').waitFor()
+  assert.match(await grace.innerText(), /截止 2027-01-13 12:00/)
+  await text('未交已锁定')
   assert.deepEqual(expectedConflicts, ['TASK_CHANGE_CONFIRMATION_REQUIRED', 'VERSION_CONFLICT'])
   assert(networkConflicts.length <= expectedConflicts.length)
   assert.equal(sent, 3)

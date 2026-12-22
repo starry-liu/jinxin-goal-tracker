@@ -92,6 +92,10 @@ async function load(userId?: number) {
     const init = !board.value
     if (target.value?.id !== userId) highlight.value = undefined
     board.value = data
+    // switcher 每次返回最新周进度，月进度则随当前学员的工作台数据更新。
+    if (s.inspect)
+      progress.value[data.targetUser.id] =
+        data.months.find((m) => m.yearMonth === current.value)?.progress ?? null
     const w = data.weeks.find((w) => w.weekStart === (route.query.weekStart || route.query.focusWeek))
     if (init) expanded.value = [w?.yearMonth || current.value]
     await nextTick()
@@ -275,13 +279,7 @@ async function save() {
             </div>
             <div class="text-[10px] text-slate-500 tabular-nums">
               本周 <strong>{{ pct(u.weekProgress) }}</strong> · {{ month(current) }}
-              {{
-                pct(
-                  u.id === target.id
-                    ? board.months.find((m) => m.yearMonth === current)?.progress
-                    : progress[u.id],
-                )
-              }}
+              {{ pct(progress[u.id]) }}
             </div>
           </div>
         </button>

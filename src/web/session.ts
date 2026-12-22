@@ -84,8 +84,10 @@ export function local(n: number) {
 export const dateTime = (n?: number | null) => (n ? local(n).replace('T', ' ') : '—')
 export const short = (d: string) => d.slice(5, 10).replace('-', '/')
 export const weekday = (d: string) => '周' + '日一二三四五六'[new Date(d).getUTCDay()]
-export const range = (d: string) =>
-  short(d) + '-' + short(new Date(Date.parse(d) + 518400000).toISOString())
+export function range(start: string) {
+  const end = new Date(Date.parse(start) + 6 * 86400000).toISOString()
+  return short(start) + '-' + short(end) + (start.slice(0, 7) === end.slice(0, 7) ? '' : '(跨月)')
+}
 export const month = (ym: string) => Number(ym.slice(5)) + '月'
 export const yearMonth = (ym: string) => ym.slice(0, 4) + '年' + month(ym)
 export const pct = (v?: number | null) => (v == null ? '—' : v.toFixed(1) + '%')

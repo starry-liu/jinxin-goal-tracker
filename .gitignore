@@ -9,5 +9,6 @@ data/
 coverage/
 playwright-report/
 test-results/
+output/
 .DS_Store
 Thumbs.db
