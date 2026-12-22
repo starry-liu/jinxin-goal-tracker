@@ -108,7 +108,14 @@ test('P1 延期后过时通报即使重新进入待发也会被拦截', async ()
   await f.scheduler.queue.drain()
   const stale = f.db.one("select * from notification_logs where status='FAILED'")!
   await f.config({ applyToCurrentWeek: true, deadlineAt: at(start, '15:00') })
-  expect(f.db.one('select status from notification_logs where id=?', stale.id)?.status).toBe('SKIPPED')
+  expect(f.db.one('select * from notification_logs where id=?', stale.id)).toMatchObject({
+    status: 'FAILED',
+    invalidatedAt: f.now,
+    responseJson: stale.responseJson,
+  })
+  expect(await f.post(admin + '/notifications/' + stale.id + '/retry', {}, f.token, 409)).toBe(
+    'NOT_RETRYABLE',
+  )
   f.db.run("update notification_logs set status='PENDING' where id=?", stale.id)
   await f.scheduler.queue.drain()
   expect(sent).toHaveLength(1)

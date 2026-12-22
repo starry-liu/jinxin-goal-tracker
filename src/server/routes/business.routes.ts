@@ -94,8 +94,8 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
     targetUser: { ...user, joinedAt, joinWeekNo, exemptDates, unlockKind, joinNote },
     term: t,
     ...data,
-    termGoals: data.months[0]?.termGoals ?? [],
-    termGoalsVersion: data.months[0]?.termGoalsVersion,
+    termGoals: batch.termGoals,
+    termGoalsVersion: batch.termGoalsVersion,
     monthGoals: Object.fromEntries(data.months.map((x) => [x.yearMonth, x.monthGoals])),
     switcher,
   } satisfies WorkbenchPanoramaDTO

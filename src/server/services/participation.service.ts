@@ -3,7 +3,12 @@ import { audit, check, found, iso, type Ctx, type Row } from '../core.js'
 import { at, add } from './calendar.service.js'
 export function weeks({ db }: Ctx, t: number, m: string): Week[] {
   return db
-    .all('select * from week_rules where term_id=? and module_code=? order by week_start_date', t, m)
+    .all(
+      `select w.*,exists(select 1 from week_submissions s where s.term_id=w.term_id and s.module_code=w.module_code and s.week_start_date=w.week_start_date) has_plan
+ from week_rules w where term_id=? and module_code=? order by week_start_date`,
+      t,
+      m,
+    )
     .map((r, i) => ({
       termId: t,
       moduleCode: m,
@@ -16,8 +21,14 @@ export function weeks({ db }: Ctx, t: number, m: string): Week[] {
       weekLockAt: r.weekLockAt,
       sealedAt: r.sealedAt,
       revision: r.revision,
+      isAssessed: r.isAssessed,
+      hasPlan: !!r.hasPlan,
       ...JSON.parse(r.ruleJson),
     }))
+}
+// Saturday opens editing. Assessment starts on Monday or when a plan is saved.
+export function started(weekStart: string, asOf: number, hasPlan: boolean) {
+  return at(weekStart) <= asOf || hasPlan
 }
 export const key = (w: Week) => [w.termId, w.moduleCode, w.weekStart] as const
 export const whereWeek = 'term_id=? and module_code=? and week_start_date=?'

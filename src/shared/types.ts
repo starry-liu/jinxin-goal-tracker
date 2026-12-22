@@ -20,6 +20,8 @@ export interface Week {
   dailyWarnLeadMinutes: number
   requireDailyEachDay: boolean
   extended?: boolean
+  hasPlan: boolean
+  isAssessed: boolean
 }
 export interface Task {
   id: number
@@ -39,7 +41,7 @@ export interface Submission {
   structureLockAt: number | null
   unlockKind: string
   unlockExpiresAt: number | null
-  unlockReason?: string
+  unlockReason?: string | null
   isLate: boolean
   requiredDates: string[]
   isExempt: boolean
@@ -134,7 +136,10 @@ export interface WorkbenchWeekDTO extends CellDTO, Partial<UpperGoalsDTO> {
   monthGoals: GoalDTO[]
   weekGoals: GoalDTO[]
   dailyTasks: (Task & { canCheck: boolean; lockReason: string | null })[]
-  submission: Submission & { submissionFinalStatus: string | null }
+  submission: Omit<Submission, 'unlockReason'> & {
+    unlockReason?: string
+    submissionFinalStatus: string | null
+  }
   permissions: {
     canEditUpperGoals: boolean
     canEditWeekStructure: boolean
@@ -244,6 +249,8 @@ export interface NotificationLogDTO {
   attempts: number[]
   retryCount: number
   errorMsg: string | null
+  invalidatedAt: number | null
+  reviewConclusion: 'DELIVERED' | 'NOT_DELIVERED' | null
   createdAt: number
   updatedAt: number
   expiresAt: number | null

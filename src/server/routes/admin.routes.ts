@@ -160,9 +160,11 @@ export function adminRoutes(r: Register) {
   })
   r('GET', a + '/notifications', (c, b) =>
     c.db
-      .all<Omit<NotificationLogDTO, 'attempts' | 'detail'> & { times: string }>(
+      .all<
+        Omit<NotificationLogDTO, 'attempts' | 'detail'> & { times: string; eventDetail: string | null }
+      >(
         `
-    select id,term_id,module_code,channel,message_kind,part_no,status,notify_type,created_at,updated_at,next_try_at,expires_at,retry_count,error_msg,
+    select id,term_id,module_code,invalidated_at,review_conclusion,event_detail,channel,message_kind,part_no,status,notify_type,created_at,updated_at,next_try_at,expires_at,retry_count,error_msg,
     json_extract(payload_json,'$.batch') batch,json_extract(payload_json,'$.total') part_total,
     (select json_group_array(started_at) from notification_attempts where notification_id=n.id) times
     from notification_logs n order by id desc`,
@@ -170,9 +172,9 @@ export function adminRoutes(r: Register) {
       .filter(
         (x) => (!b.moduleCode || x.moduleCode === b.moduleCode) && (!b.status || b.status === x.status),
       )
-      .map(({ times, ...x }): NotificationLogDTO => ({
+      .map(({ times, eventDetail, ...x }): NotificationLogDTO => ({
         ...x,
-        detail: notificationDetail(x),
+        detail: notificationDetail({ ...x, eventDetail }),
         attempts: JSON.parse(times).map(Date.parse),
       })),
   )

@@ -4,6 +4,7 @@ import type { Week, ClockProvider } from '../../shared/types.js'
 import { splitLines, webhook, type Transport, type Line } from './wecom.service.js'
 import { date, day } from './calendar.service.js'
 import { roster, readSub } from './participation.service.js'
+import { eventDetail } from './logs.service.js'
 import { lower } from './goals.service.js'
 export const switches: Record<string, string> = {
   PLAN_REMIND: 'enableRemindNotify',
@@ -57,6 +58,15 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
     skip = missed && type.startsWith('PLAN')
   const lines = test ? [{ text: '机器人连接测试' }] : missing || skip ? [] : eventLines(c, w, type, time)
   if (!test && !missed && !lines.length) return []
+  const detail = eventDetail(
+    type,
+    w.weekNo,
+    time,
+    lines.length,
+    lines.filter((x) => x.mention).length,
+    missing,
+    skip,
+  )
   const base = setting(db, 'app_base_url')
   const link =
     base && !test
@@ -142,6 +152,7 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
           partNo,
           expiresAt,
           notifyType: type,
+          eventDetail: detail,
           channel,
           dedupeKey,
           payloadJson,
@@ -169,6 +180,7 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
 }
 // Plan notices are meaningful only while their original rule and deadline still apply.
 function validEvent(c: Ctx, r: Row) {
+  if (r.invalidatedAt != null) return false
   if (r.notifyType === 'TEST') return true
   const p = JSON.parse(r.payloadJson)
   const w = c.db.one(
@@ -322,15 +334,16 @@ export class Queue {
         if (!r) break
         const item = db.tx(() => this.claim(r, now))
         if (!item) continue
-        const result = await this.transport(item.url, item.payload).catch(() => 'UNKNOWN')
-        const retry = result === 'TEMP' && r.retryCount < 3
+        const receipt = await this.transport(item.url, item.payload).catch(() => 'UNKNOWN' as const)
+        const result = typeof receipt === 'string' ? receipt : receipt.result
+        const retry = result === 'TEMP' && r.retryCount < 3 && validEvent(this.c, r)
         const status = retry ? 'PENDING' : result === 'TEMP' ? 'FAILED' : result
         const time = this.clock.now()
         db.update(
           'notification_logs',
           {
             status,
-            responseJson: JSON.stringify({ result }),
+            responseJson: JSON.stringify(typeof receipt === 'string' ? { result } : receipt),
             retryCount: r.retryCount + Number(retry),
             nextTryAt: retry ? time + [1000, 3000, 9000][r.retryCount] : null,
             errorMsg: retry
@@ -355,20 +368,22 @@ export class Queue {
 export function retry(c: Ctx, id: number, b: Row) {
   const r = found(c.db.one('select * from notification_logs where id=?', id))
   const delivered = b.conclusion === 'DELIVERED'
-  if (r.status !== 'SUCCESS' && !validEvent(c, r)) {
-    check(delivered || b.conclusion === 'NOT_DELIVERED' || r.status === 'FAILED', 'NOT_RETRYABLE', 409)
+  if (!validEvent(c, r)) {
+    check(['UNKNOWN', 'REVIEW'].includes(r.status) && !r.reviewConclusion, 'NOT_RETRYABLE', 409)
+    check(delivered || b.conclusion === 'NOT_DELIVERED')
     audit(c, 'NOTIFICATION_REVIEW', 'notification', id, {
       previous: r.status,
       delivered,
       invalidated: true,
     })
+    // A manual conclusion does not replace the original receipt or reopen a stale event.
     c.db.update(
       'notification_logs',
-      { status: 'SKIPPED', errorMsg: '原业务事件已失效，已记录核对结论', updatedAt: c.now },
+      { reviewConclusion: b.conclusion, invalidatedAt: r.invalidatedAt ?? c.now, updatedAt: c.now },
       'id=?',
       id,
     )
-    return { id, status: 'SKIPPED' }
+    return { id, status: r.status, reviewConclusion: b.conclusion, requeued: false }
   }
   check(
     ['FAILED', 'UNKNOWN', 'REVIEW'].includes(r.status) && !JSON.parse(r.payloadJson).missing,

@@ -33,8 +33,8 @@ Fastify 在 8080 端口提供 API、健康检查 `/api/health` 和占位首页�
 - `tests/boundaries.test.ts`、`tests/runtime.test.ts` 和 `tests/smoke.test.ts` 核对异常事务、定时器、热备、HTTP 路由、CSV 和周流程。测试不依赖项目数据卷，不向真实企微群发消息。
 ## Gate 1 返修后的接口约定
 
-- SQLite 迁移版本为 2。已确认的待启用学期只提供日历，首次启用才开参与区间。切走后只处理已开放的原周，归档保留周规则，按最近个人快照的参与周键冻结分母。无法还原历史分母时拒绝归档。
+- SQLite 迁移版本为 3。学期切回时补齐已启用模块日历，仅更新未开放且无计划的未来周，保留原参与区间和补交许可。切走后，已到周一或已有计划的周继续封存，周末预填期的空周免考。归档按各周封周时的历史参与资格检查快照，按最近个人快照冻结分母。
 - 封存周不能编辑上级目标。实时编辑使用工作台全景 `months[]` 中的 `canEdit`、目标数组及对应版本。成员说明见 `targetUser.joinNote`。宽松模式已提交但某日没有任务时返回 `NO_TASKS`。
-- 延期失效的通知即使人工确认未送达，也仅登记结论并返回 `SKIPPED`。同批次同渠道的正文成功后才会发手机号提醒。通知摘要和审计详情均由服务端生成，字段定义见 [共享 DTO](src/shared/types.ts)。
+- 延期仅取消待发通知。已发出的通知保留真实回执，用 `invalidatedAt` 标示失效时间，失效后仍可登记 `reviewConclusion`，不可重发。业务摘要在事件发生时保存。同批次同渠道的正文成功后才会发手机号提醒。工作台无解锁原因时省略 `unlockReason`，字段定义见 [共享 DTO](src/shared/types.ts)。
 - 备份列表返回 `type`、`verified`、`verifiedAt`。文件在校验后如大小或修改时间有变化，不再显示为已验证。旧版无验证记录的备份类型为 UNKNOWN，下载仍重新校验。
 - `tests/gateone.test.ts` 收录 A01–A14，`tests/gate-regression.test.ts` 补测多学期、延迟、重试、脱敏及 SQL 次数，`tests/restoregate.test.ts` 在隔离目录恢复八张表并核对业务记录。

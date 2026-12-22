@@ -39,7 +39,13 @@ export function splitLines(lines: Line[], budget = 3800) {
   return parts
 }
 export type Delivery = 'SUCCESS' | 'TEMP' | 'FAILED' | 'UNKNOWN'
-export type Transport = (url: string, payload: unknown) => Promise<Delivery>
+interface Receipt {
+  result: Delivery
+  httpStatus: number
+  errcode: number | null
+  errmsg: string | null
+}
+export type Transport = (url: string, payload: unknown) => Promise<Delivery | Receipt>
 export const send: Transport = async (url, payload) => {
   try {
     const response = await fetch(webhook(url), {
@@ -49,10 +55,27 @@ export const send: Transport = async (url, payload) => {
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(8000),
     })
-    const result = (await response.json()) as { errcode?: number }
-    if (typeof result.errcode !== 'number') return 'UNKNOWN'
-    if (result.errcode === 0) return response.ok ? 'SUCCESS' : 'UNKNOWN'
-    return [-1, 45009].includes(result.errcode) ? 'TEMP' : 'FAILED'
+    const body = (await response.json().catch(() => null)) as {
+      errcode?: number
+      errmsg?: string
+    } | null
+    const errcode = typeof body?.errcode === 'number' ? body.errcode : null
+    const result =
+      errcode === null
+        ? 'UNKNOWN'
+        : errcode === 0
+          ? response.ok
+            ? 'SUCCESS'
+            : 'UNKNOWN'
+          : [-1, 45009].includes(errcode)
+            ? 'TEMP'
+            : 'FAILED'
+    // Third-party errors may echo request URLs or phone numbers. Never expose raw bodies via the API.
+    const errmsg =
+      typeof body?.errmsg === 'string'
+        ? body.errmsg.replace(/https?:\/\/\S+|key=[^\s&]+|1[3-9]\d{9}/gi, '***').slice(0, 500)
+        : null
+    return { result, httpStatus: response.status, errcode, errmsg }
   } catch {
     return 'UNKNOWN'
   }

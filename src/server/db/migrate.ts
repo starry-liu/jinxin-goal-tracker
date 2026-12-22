@@ -8,13 +8,16 @@ import type { Store } from './connection.js'
 export function migrate(db: Store, now: number) {
   db.tx(() => {
     const v = db.raw.pragma('user_version', { simple: true })
-    check(v === 0 || v === 1 || v === 2)
+    check(v === 0 || v === 1 || v === 2 || v === 3)
     if (!v) {
       db.raw.exec(readFileSync(new URL('./sql/001_init.sql', import.meta.url), 'utf8'))
     }
-    if (v !== 2) {
+    if (v < 2) {
       db.raw.exec(readFileSync(new URL('./sql/002_lifecycle.sql', import.meta.url), 'utf8'))
-      db.raw.pragma('user_version=2')
+    }
+    if (v < 3) {
+      db.raw.exec(readFileSync(new URL('./sql/003_review.sql', import.meta.url), 'utf8'))
+      db.raw.pragma('user_version=3')
     }
   })
   db.tx(() => {

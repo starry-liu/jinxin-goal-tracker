@@ -1,7 +1,9 @@
 import { audit, check, flag, found, hash, id, str, iso, type Row, type Ctx } from '../core.js'
-import { calendar, schedule, monday, date, at, add } from './calendar.service.js'
+import { calendar, schedule, monday, date } from './calendar.service.js'
 import {
   readSub,
+  deriveSubmission,
+  started,
   roster,
   key,
   whereWeek,
@@ -34,7 +36,13 @@ function generate(c: Ctx, t: Row, cfg: Row) {
   for (const x of calendar(t.startDate, t.endDate, now).weeks) {
     const params = [t.id, cfg.moduleCode, x.weekStart]
     const old = db.one('select * from week_rules where ' + whereWeek, ...params)
-    if (old && (old.sealedAt || x.openAt <= now)) continue
+    if (
+      old &&
+      (old.sealedAt ||
+        x.openAt <= now ||
+        db.one('select 1 from week_submissions where ' + whereWeek, ...params))
+    )
+      continue
     const row = schedule(cfg, x.weekStart)
     if (old) db.update('week_rules', row, whereWeek, ...params)
     else db.insert('week_rules', { termId: t.id, moduleCode: cfg.moduleCode, ...row })
@@ -61,6 +69,42 @@ export function termInfo(c: Ctx, t: Row): Row {
     hasData,
   }
 }
+function verifyArchive(c: Ctx, termId: number) {
+  const { db } = c
+  const modules = db.all('select distinct module_code from week_rules where term_id=?', termId)
+  for (const { moduleCode } of modules) {
+    const calendar = weeks(c, termId, moduleCode)
+    const keys = new Set(calendar.map((w) => w.weekStart))
+    for (const w of calendar) {
+      if (!w.sealedAt || !w.isAssessed) continue
+      const actual = new Set<number>()
+      for (const snap of db.all(
+        'select user_id,term_week_count,detail_json from weekly_snapshots where ' + whereWeek,
+        ...key(w),
+      )) {
+        const frozen: string[] = JSON.parse(snap.detailJson).weekKeys
+        check(
+          Array.isArray(frozen) &&
+            new Set(frozen).size === snap.termWeekCount &&
+            frozen.includes(w.weekStart) &&
+            frozen.every((k) => keys.has(k)),
+          'TERM_READ_ONLY',
+          409,
+        )
+        actual.add(snap.userId)
+      }
+      // An earlier denominator is a projection. Use the same boundary and exemptions as sealing.
+      const plans = new Map(
+        db.all('select * from week_submissions where ' + whereWeek, ...key(w)).map((s) => [s.userId, s]),
+      )
+      for (const p of roster(c, w, w.weekLockAt)) {
+        const s = deriveSubmission(w, plans.get(p.userId), p)
+        if (!s.isExempt) check(actual.delete(p.userId), 'TERM_READ_ONLY', 409)
+      }
+      check(actual.size === 0, 'TERM_READ_ONLY', 409)
+    }
+  }
+}
 export function saveTerm(c: Ctx, b: Row, edit: boolean) {
   const { db, now } = c
   const old = edit ? found(db.one('select * from terms where id=?', id(b.id ?? b.termId))) : undefined
@@ -84,22 +128,18 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
   const current = db.one('select * from terms where is_current=1')
   const leaving =
     current && ((isCurrent && current.id !== old?.id) || (!isCurrent && current.id === old?.id))
-  const pending = (t: number) =>
-    db
-      .all(
-        'select module_code,week_start_date,week_lock_at from week_rules where term_id=? and sealed_at is null and week_lock_at>? order by week_start_date',
-        t,
-        iso(now),
-      )
-      .filter(
-        (w) =>
-          at(add(w.weekStartDate, -2)) <= now ||
-          db.one('select 1 from week_submissions where ' + whereWeek, t, w.moduleCode, w.weekStartDate),
-      )
   const outstanding = (t: Row) =>
     !t.activatedAt
       ? []
-      : pending(t.id).filter((w) => t.isCurrent || at(add(w.weekStartDate, -2)) <= t.switchedAt)
+      : db
+          .all(
+            `select w.module_code,w.week_start_date,w.week_lock_at,exists(
+        select 1 from week_submissions s where s.term_id=w.term_id and s.module_code=w.module_code and s.week_start_date=w.week_start_date
+      ) has_plan from week_rules w where w.term_id=? and w.sealed_at is null and w.week_lock_at>? order by w.week_start_date`,
+            t.id,
+            iso(now),
+          )
+          .filter((w) => started(w.weekStartDate, t.switchedAt ?? now, !!w.hasPlan))
   const affected = leaving ? outstanding(current!) : []
   if (b.previewOnly)
     return {
@@ -110,20 +150,7 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     }
   if (isArchived) {
     check(old && !changed && outstanding(old).length === 0, 'TERM_READ_ONLY', 409)
-    // A frozen key must resolve to a sealed result or to a retained projection.
-    const inconsistent = db.one(
-      `with latest as (
- select *,row_number() over(partition by user_id,module_code order by week_start_date desc) seq
- from weekly_snapshots where term_id=?)
- select 1 from latest s where seq=1 and (
- coalesce(json_array_length(s.detail_json,'$.weekKeys'),0)<>s.term_week_count or
- (select count(*) from week_rules w where w.term_id=s.term_id and w.module_code=s.module_code
- and w.week_start_date in (select value from json_each(s.detail_json,'$.weekKeys'))
- and (w.sealed_at is null or exists(select 1 from weekly_snapshots p where p.term_id=w.term_id
- and p.module_code=w.module_code and p.user_id=s.user_id and p.week_start_date=w.week_start_date)))<>s.term_week_count) limit 1`,
-      old.id,
-    )
-    check(!inconsistent, 'TERM_READ_ONLY', 409)
+    verifyArchive(c, old.id)
   }
   if (leaving) db.update('terms', { isCurrent: false, switchedAt: now }, 'id=?', current!.id)
   if (isCurrent) db.run('update terms set is_current=0 where is_current=1')
@@ -134,7 +161,7 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     db.run('delete from participation_periods where term_id=?', termId)
     db.run('delete from processed_events where event_key like ?', termId + '|%')
   }
-  if (isConfirmed && (!old?.isConfirmed || changed)) {
+  if (isConfirmed && (!old?.isConfirmed || changed || (isCurrent && !old?.isCurrent))) {
     for (const m of db.all('select module_code from module_configs where is_enabled=1'))
       generate(c, { ...changes, id: termId }, config(c, m.moduleCode))
   }
@@ -142,21 +169,13 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     // Weeks which elapsed entirely outside the active term never become obligations.
     db.update(
       'week_rules',
-      { sealedAt: now },
+      { sealedAt: now, isAssessed: false },
       'term_id=? and sealed_at is null and week_lock_at<=?',
       termId,
       iso(now),
     )
     db.update('terms', { activatedAt: old?.activatedAt ?? now, switchedAt: null }, 'id=?', termId)
-    if (old?.activatedAt == null || old?.switchedAt) {
-      db.update(
-        'participation_periods',
-        { endsAt: now },
-        'term_id=? and starts_at<? and ends_at is null',
-        termId,
-        iso(now),
-      )
-    }
+    // A term switch is not an account reactivation. Reconcile only real membership differences.
     syncParticipants(c)
   }
   if (isArchived) {
@@ -266,7 +285,17 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
   const rosterVersion = db.all(
     "select id,display_name from users where status='ACTIVE' and is_student=1 order by id",
   )
-  const previewVersion = hash([next, extension, deadline, people, affected, w, rosterVersion, terms])
+  // Automatic timeout materialization changes hasPlan, not the previewed impact.
+  const previewVersion = hash([
+    next,
+    extension,
+    deadline,
+    people,
+    affected,
+    w && { ...w, hasPlan: undefined },
+    rosterVersion,
+    terms,
+  ])
   const result = {
     old: mask(old),
     next: mask(next),
@@ -320,10 +349,16 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
       whereWeek,
       ...key(w),
     )
-    db.update(
-      'notification_logs',
-      { status: 'SKIPPED', errorMsg: '原截止已取消', updatedAt: now },
-      "term_id=? and module_code=? and json_extract(payload_json,'$.weekStart')=? and notify_type in ('PLAN_REMIND','PLAN_DEADLINE') and status in ('PENDING','REVIEW','FAILED','UNKNOWN','SENDING')",
+    // Cancel only unsent work. The sender exclusively owns in-flight delivery outcomes.
+    db.run(
+      `update notification_logs set invalidated_at=?,updated_at=?,
+       status=case when status='PENDING' then 'SKIPPED' else status end,
+       error_msg=case when status='PENDING' then '原截止已取消' else error_msg end,
+       next_try_at=case when status='PENDING' then null else next_try_at end
+       where term_id=? and module_code=? and json_extract(payload_json,'$.weekStart')=?
+       and notify_type in ('PLAN_REMIND','PLAN_DEADLINE') and invalidated_at is null`,
+      iso(now),
+      iso(now),
       ...key(w),
     )
   }

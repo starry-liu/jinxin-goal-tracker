@@ -1,7 +1,7 @@
 import { found, member, type Ctx, type Row } from '../core.js'
 import type { Week, Submission, Task } from '../../shared/types.js'
 import { date, at, add } from './calendar.service.js'
-import { effective, readSub, deriveSubmission, roster } from './participation.service.js'
+import { effective, readSub, deriveSubmission, roster, started } from './participation.service.js'
 import { loadLedger } from './ledger-data.js'
 import type { WorkbenchWeekDTO, MonthDTO, UpperGoalsDTO, DailyDTO } from '../../shared/types.js'
 import { editableDates } from './goals.service.js'
@@ -37,7 +37,9 @@ export function ledger<Full extends boolean = true>(
     const snapshot = snapshots.get(w.weekStart),
       frozen = snapshot && JSON.parse(snapshot.detailJson)
     const projection =
-      !term.isCurrent && !w.sealedAt && (term.isArchived || !term.activatedAt || w.openAt > asOf)
+      !term.isCurrent &&
+      !w.sealedAt &&
+      (term.isArchived || !term.activatedAt || !started(w.weekStart, asOf, w.hasPlan))
     const raw = deriveSubmission(w, submissions.get(w.weekStart), period)
     const s: Submission = frozen?.submission ?? (projection ? raw : effective(raw, now))
     const participating = w.sealedAt
@@ -130,10 +132,10 @@ export function ledger<Full extends boolean = true>(
       structureLockAt: s.structureLockAt,
       submissionFinalStatus: snapshot?.submissionFinalStatus ?? null,
       deadlineAt: s.deadlineAt,
-      unlockReason: s.unlockReason ?? null,
+      ...(s.unlockReason == null ? {} : { unlockReason: s.unlockReason }),
       requiredDates,
       isExempt: !participating,
-    }
+    } satisfies WorkbenchWeekDTO['submission']
     const permissions = {
       canEditUpperGoals: !!self && !isSealed && now < w.weekLockAt,
       canEditWeekStructure: edit,
@@ -187,6 +189,7 @@ export function ledger<Full extends boolean = true>(
       ...(full
         ? {
             ...(isSealed ? (frozen ?? { termGoals: [], monthGoals: [] }) : batch.upper.get(w.yearMonth)),
+            rule: frozen?.rule ? { ...w, ...frozen.rule } : w,
             submission,
             weekGoals,
             dailyTasks: dailyTasks.map((x: Task) => ({

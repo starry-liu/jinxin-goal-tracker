@@ -1,3 +1,4 @@
+import { date, zone } from './calendar.service.js'
 import type { Row } from '../core.js'
 const types: Record<string, string> = {
   PLAN_REMIND: '周计划催填',
@@ -6,14 +7,51 @@ const types: Record<string, string> = {
   WEEKLY_LOCK: '周末封存报告',
   TEST: '机器人连接测试',
 }
+const localTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: zone,
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+const timestamp = (time: number) => date(time) + ' ' + localTime.format(time)
+export function eventDetail(
+  type: string,
+  weekNo: number,
+  time: number,
+  total: number,
+  unfinished: number,
+  missing: boolean,
+  skip: boolean,
+) {
+  if (type === 'TEST') return '机器人连接测试'
+  const prefix = '第' + weekNo + '周'
+  const day = date(time).slice(5)
+  if (missing || skip)
+    return (
+      prefix + types[type] + '（' + day + ' · ' + (missing ? '缺少原时点数据' : '已过期未发送') + '）'
+    )
+  switch (type) {
+    case 'PLAN_REMIND':
+      return prefix + '计划催填提醒（' + day + ' · ' + total + '人待填）'
+    case 'PLAN_DEADLINE':
+      return prefix + '计划截止锁定通报（' + total + '人逾期锁定） · ' + day
+    case 'DAILY_REPORT':
+      return prefix + '每日检核日报（' + day + ' · ' + unfinished + '人未完成）'
+    default:
+      return (
+        prefix + '周末终态封周快照战报（' + day + ' · ' + total + '人参与，' + unfinished + '人未完成）'
+      )
+  }
+}
 export function notificationDetail(x: {
+  eventDetail: string | null
   notifyType: string
   messageKind: string
   partNo: number
   partTotal: number
 }) {
   return (
-    types[x.notifyType] +
+    (x.eventDetail ?? types[x.notifyType]) +
     ' · ' +
     (x.messageKind === 'MENTION' ? '手机号提醒' : '正文 ' + x.partNo + '/' + x.partTotal)
   )
@@ -22,6 +60,18 @@ export function notificationDetail(x: {
 export function auditDetail(action: string, d: Row) {
   switch (action) {
     case 'MODULE_CONFIG_UPDATE':
+      if (d.deadlineAt != null && d.currentWeek?.deadlineAt != null)
+        return (
+          '第' +
+          Number(d.currentWeek.weekNo) +
+          '周统一延期，原截止 ' +
+          timestamp(d.currentWeek.deadlineAt) +
+          '，新截止 ' +
+          timestamp(d.deadlineAt) +
+          '，影响 ' +
+          Number(d.counts.missing) +
+          ' 人'
+        )
       return (
         '模块规则 v' +
         Number(d.old?.revision) +

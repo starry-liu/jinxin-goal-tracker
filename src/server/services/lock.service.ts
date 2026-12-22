@@ -3,6 +3,7 @@ import { audit, found, iso, type Ctx, type Row, check, id } from '../core.js'
 import { at, date } from './calendar.service.js'
 import {
   weeks,
+  started,
   roster,
   readSub,
   deriveSubmission,
@@ -31,7 +32,7 @@ export function pending(c: Ctx) {
     )
     .flatMap((x) =>
       weeks(c, x.termId, x.moduleCode).filter(
-        (w) => !w.sealedAt && (x.isCurrent || w.openAt <= x.switchedAt),
+        (w) => !w.sealedAt && (x.isCurrent || started(w.weekStart, x.switchedAt, w.hasPlan)),
       ),
     )
     .sort((a, b) => a.weekLockAt - b.weekLockAt)
@@ -41,7 +42,17 @@ export function processWeek(c: Ctx, w: Week, source: 'live' | 'startup' = 'live'
   const current = db.one('select revision,sealed_at from week_rules where ' + whereWeek, ...key(w))
   if (!current || current.revision !== w.revision || current.sealedAt || now < w.openAt) return
   const term = found(db.one('select * from terms where id=?', w.termId))
-  if (!term.activatedAt || term.isArchived || (!term.isCurrent && w.openAt > term.switchedAt)) return
+  if (
+    !term.activatedAt ||
+    term.isArchived ||
+    (!term.isCurrent &&
+      !started(
+        w.weekStart,
+        term.switchedAt,
+        !!db.one('select 1 from week_submissions where ' + whereWeek, ...key(w)),
+      ))
+  )
+    return
   const people = roster(c, w)
   const existing = new Map(
     db.all('select * from week_submissions where ' + whereWeek, ...key(w)).map((s) => [s.userId, s]),
