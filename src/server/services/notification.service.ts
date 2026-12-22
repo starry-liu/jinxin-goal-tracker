@@ -1,0 +1,389 @@
+import { randomUUID } from 'node:crypto'
+import { found, check, iso, hash, visible, setting, audit, type Ctx, type Row } from '../core.js'
+import type { Week, ClockProvider } from '../../shared/types.js'
+import { splitLines, webhook, type Transport, type Line } from './wecom.service.js'
+import { date, day } from './calendar.service.js'
+import { roster, readSub } from './participation.service.js'
+import { lower } from './goals.service.js'
+export const switches: Record<string, string> = {
+  PLAN_REMIND: 'enableRemindNotify',
+  PLAN_DEADLINE: 'enableDeadlineNotify',
+  DAILY_REPORT: 'enableDailyNotify',
+  WEEKLY_LOCK: 'enableWeeklyNotify',
+}
+const channels = ['STUDENT_GROUP', 'DIRECTOR_GROUP']
+const hook = (cfg: Row, ch: string) =>
+  ch === channels[0] ? cfg.studentWebhookUrl : cfg.directorWebhookUrl
+export function eventLines(c: Ctx, w: Week, type: string, time: number) {
+  const lines: Line[] = []
+  for (const p of roster(c, w, time)) {
+    const u = c.db.one('select * from users where id=? and ' + visible, p.userId)
+    if (!u) continue
+    const s = readSub(c, w, u.id, p)
+    if (s.isExempt) continue
+    let label = '',
+      mention = false
+    if (type === 'PLAN_REMIND' || type === 'PLAN_DEADLINE') {
+      if (s.submittedAt || (type === 'PLAN_REMIND' ? s.deadlineAt <= time : s.deadlineAt > time))
+        continue
+      label =
+        type === 'PLAN_DEADLINE' ? '逾期未交' : s.unlockKind === 'ONBOARDING' ? '宽限待填' : '待提交'
+      mention = true
+    } else {
+      const daily = type === 'DAILY_REPORT'
+      if (daily && !s.requiredDates.includes(date(time))) continue
+      const tasks = s.submittedAt
+        ? lower(c, s).dailyTasks.filter((t) => !daily || t.taskDate === date(time))
+        : []
+      const done = tasks.filter(
+        (x) => x.isCompleted && x.completedAt != null && x.completedAt <= time,
+      ).length
+      label = s.submittedAt ? (s.isLate ? '补交 ' : '') + done + '/' + tasks.length + ' 项' : '未交'
+      mention = !s.submittedAt || done < tasks.length
+    }
+    lines.push({
+      text: u.displayName.replace(/[\r\n<>\[\]()]/g, ' ') + ' ' + label,
+      userId: u.id,
+      mention,
+    })
+  }
+  return lines
+}
+export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = false, test?: Row) {
+  const { db, now } = c,
+    cfg = found(db.one('select * from module_configs where module_code=?', w.moduleCode))
+  if (!test && (!cfg.isEnabled || !cfg[switches[type]])) return []
+  const missing = missed && type === 'DAILY_REPORT',
+    skip = missed && type.startsWith('PLAN')
+  const lines = test ? [{ text: '机器人连接测试' }] : missing || skip ? [] : eventLines(c, w, type, time)
+  if (!test && !missed && !lines.length) return []
+  const base = setting(db, 'app_base_url')
+  const link =
+    base && !test
+      ? '\n[查看报表](' +
+        base +
+        '/reports?moduleCode=' +
+        w.moduleCode +
+        '&termId=' +
+        w.termId +
+        '&focusWeek=' +
+        w.weekStart +
+        ')'
+      : ''
+  const ids: number[] = [],
+    batch = randomUUID()
+  for (const channel of channels) {
+    if (test && channel !== test.channel) continue
+    const url = test?.url || hook(cfg, channel)
+    if (!url || (!test && channel === channels[1] && url === cfg.studentWebhookUrl)) continue
+    const robotRef = hash(webhook(url))
+    const title =
+      cfg.moduleName +
+      ' ' +
+      (channel === channels[1] ? '督导 ' : '') +
+      (
+        {
+          PLAN_REMIND: '计划催填',
+          PLAN_DEADLINE: '截止通报',
+          DAILY_REPORT: '日报',
+          WEEKLY_LOCK: '周报',
+          TEST: '测试',
+        } as Row
+      )[type] +
+      ' ' +
+      date(time)
+    const pieces = splitLines(lines, Math.min(3800, 4096 - Buffer.byteLength(title + link) - 40))
+    if (!pieces.length) pieces.push([])
+    const directors = db
+      .all(
+        "select u.id from users u join module_directors d on d.user_id=u.id where u.status='ACTIVE' and d.module_code=?",
+        w.moduleCode,
+      )
+      .map((x) => x.id)
+    const expiresAt = test
+      ? now + 600000
+      : type === 'PLAN_REMIND'
+        ? w.deadlineAt
+        : type === 'PLAN_DEADLINE'
+          ? w.weekLockAt
+          : time + 7 * day
+    function add(messageKind: string, partNo: number, rows: Line[], targets: number[] = []) {
+      const dedupeKey = [
+        test ? batch : w.termId,
+        w.moduleCode,
+        type,
+        w.weekStart,
+        time,
+        channel,
+        messageKind,
+        partNo,
+      ].join('|')
+      if (db.one('select 1 from notification_logs where dedupe_key=?', dedupeKey)) return
+      const payloadJson = JSON.stringify({
+        batch,
+        title,
+        link,
+        rows,
+        targets,
+        total: pieces.length,
+        time,
+        weekStart: w.weekStart,
+        ruleRevision: w.revision,
+        deadlineAt: w.deadlineAt,
+        missing,
+        custom: !!test?.url,
+      })
+      ids.push(
+        db.insert('notification_logs', {
+          termId: test ? null : w.termId,
+          moduleCode: w.moduleCode,
+          robotRef,
+          messageKind,
+          partNo,
+          expiresAt,
+          notifyType: type,
+          channel,
+          dedupeKey,
+          payloadJson,
+          status: skip ? 'SKIPPED' : missed ? 'REVIEW' : 'PENDING',
+          errorMsg: skip
+            ? '已错过发送时间'
+            : missing
+              ? '缺少原时点数据，不可补发'
+              : missed
+                ? '停机补偿待核对'
+                : '等待投递',
+          createdAt: now,
+          updatedAt: now,
+        }),
+      )
+    }
+    pieces.forEach((part, i) => add('MARKDOWN', i + 1, part))
+    if (!test && lines.length) {
+      const targets =
+        channel === channels[1] ? directors : lines.filter((x) => x.mention).map((x) => x.userId!)
+      if (targets.length) add('MENTION', 1, [], targets)
+    }
+  }
+  return ids
+}
+// Plan notices are meaningful only while their original rule and deadline still apply.
+function validEvent(c: Ctx, r: Row) {
+  if (r.notifyType === 'TEST') return true
+  const p = JSON.parse(r.payloadJson)
+  const w = c.db.one(
+    'select w.*,t.is_current,t.activated_at from week_rules w join terms t on t.id=w.term_id where w.term_id=? and w.module_code=? and w.week_start_date=?',
+    r.termId,
+    r.moduleCode,
+    p.weekStart,
+  )
+  if (!w?.activatedAt) return false
+  if (!r.notifyType.startsWith('PLAN')) return true
+  return (
+    w.isCurrent &&
+    !w.sealedAt &&
+    w.revision === p.ruleRevision &&
+    w.deadlineAt === p.deadlineAt &&
+    p.time === (r.notifyType === 'PLAN_DEADLINE' ? w.deadlineAt : w.remindAt)
+  )
+}
+export class Queue {
+  custom = new Map<number, string>()
+  busy = false
+  constructor(
+    public c: Ctx,
+    public clock: ClockProvider,
+    public transport: Transport,
+  ) {}
+  recover() {
+    this.c.db.update(
+      'notification_logs',
+      { status: 'UNKNOWN', errorMsg: '服务重启，投递结果待核对', updatedAt: this.clock.now() },
+      "status='SENDING'",
+    )
+  }
+  test(moduleCode: string, b: Row) {
+    check(channels.includes(b.channel))
+    const cfg = found(this.c.db.one('select * from module_configs where module_code=?', moduleCode))
+    const url = b.webhookUrl || b.url
+    webhook(url || hook(cfg, b.channel))
+    const ids = enqueue(
+      { ...this.c, now: this.clock.now() },
+      { moduleCode, weekStart: '' } as Week,
+      'TEST',
+      this.clock.now(),
+      false,
+      { channel: b.channel, url },
+    )
+    if (url) for (const id of ids) this.custom.set(id, url)
+    return ids[0]
+  }
+  claim(r: Row, now: number) {
+    const db = this.c.db,
+      p = JSON.parse(r.payloadJson),
+      cfg = found(db.one('select * from module_configs where module_code=?', r.moduleCode))
+    const update = (x: Row) => db.update('notification_logs', { ...x, updatedAt: now }, 'id=?', r.id)
+    const skip = (errorMsg: string) => {
+      update({ status: 'SKIPPED', errorMsg })
+      this.custom.delete(r.id)
+    }
+    const url = p.custom ? this.custom.get(r.id) : hook(cfg, r.channel)
+    if (!validEvent(this.c, r)) return skip('原业务事件已失效')
+    if (!url || hash(url) !== r.robotRef || now >= r.expiresAt) return skip('地址已变化或已过期')
+    if (
+      r.notifyType !== 'TEST' &&
+      (!cfg.isEnabled ||
+        !cfg[switches[r.notifyType]] ||
+        (r.channel === channels[1] && url === cfg.studentWebhookUrl))
+    )
+      return skip('渠道已关闭或合并')
+    const student = (id: number) => {
+      if (
+        r.notifyType === 'PLAN_REMIND' &&
+        db.one(
+          'select 1 from week_submissions where term_id=? and module_code=? and user_id=? and week_start_date=? and (submitted_at is not null or is_exempt=1 or deadline_at<=?)',
+          r.termId,
+          r.moduleCode,
+          id,
+          p.weekStart,
+          iso(now),
+        )
+      )
+        return
+      return db.one('select mobile from users where id=? and ' + visible, id)
+    }
+    let payload
+    if (r.messageKind === 'MENTION') {
+      const bodies = db.all(
+        "select status from notification_logs where json_extract(payload_json,'$.batch')=? and channel=? and message_kind='MARKDOWN'",
+        p.batch,
+        r.channel,
+      )
+      if (!bodies.length || bodies.some((b) => b.status === 'SKIPPED')) return skip('正文已取消')
+      if (bodies.length !== p.total || bodies.some((b) => b.status !== 'SUCCESS')) return
+      const phones: string[] = []
+      for (const id of p.targets) {
+        const user =
+          r.channel === channels[0]
+            ? student(id)
+            : db.one(
+                "select mobile from users join module_directors on users.id=user_id where user_id=? and module_code=? and status='ACTIVE'",
+                id,
+                r.moduleCode,
+              )
+        if (user && /^1[3-9]\d{9}$/.test(user.mobile)) phones.push(user.mobile)
+      }
+      if (!phones.length) return skip('无有效提醒对象')
+      payload = {
+        msgtype: 'text',
+        text: { content: '请查看' + p.title, mentioned_mobile_list: [...new Set(phones)] },
+      }
+    } else {
+      const body = p.rows
+        .filter((x: Line) => !x.userId || student(x.userId))
+        .map((x: Line) => x.text)
+        .join('\n')
+      if (!body) return skip('无可见学员')
+      const content = p.title + ' (' + r.partNo + '/' + p.total + ')\n' + body + p.link
+      check(Buffer.byteLength(content) <= 4096)
+      payload = { msgtype: 'markdown', markdown: { content } }
+    }
+    const a = found(
+      db.one(
+        'select count(*) n,min(started_at) first from notification_attempts where robot_ref=? and started_at>?',
+        r.robotRef,
+        iso(now - 60000),
+      ),
+    )
+    if (a.n >= 20) {
+      update({ nextTryAt: Date.parse(a.first) + 60000, errorMsg: '机器人限频，延后发送' })
+      return
+    }
+    db.insert('notification_attempts', { notificationId: r.id, robotRef: r.robotRef, startedAt: now })
+    update({ status: 'SENDING', errorMsg: null })
+    return { url, payload }
+  }
+  async drain() {
+    if (this.busy) return
+    this.busy = true
+    const { db } = this.c
+    try {
+      for (;;) {
+        const now = this.clock.now()
+        const r = db.one(
+          `select n.* from notification_logs n where n.status='PENDING' and (n.next_try_at is null or n.next_try_at<=?)
+          and (n.message_kind='MARKDOWN' or n.expires_at<=? or not exists (
+            select 1 from notification_logs body where json_extract(body.payload_json,'$.batch')=json_extract(n.payload_json,'$.batch')
+            and body.channel=n.channel and body.message_kind='MARKDOWN' and body.status not in ('SUCCESS','SKIPPED')
+          )) order by n.id limit 1`,
+          iso(now),
+          iso(now),
+        )
+        if (!r) break
+        const item = db.tx(() => this.claim(r, now))
+        if (!item) continue
+        const result = await this.transport(item.url, item.payload).catch(() => 'UNKNOWN')
+        const retry = result === 'TEMP' && r.retryCount < 3
+        const status = retry ? 'PENDING' : result === 'TEMP' ? 'FAILED' : result
+        const time = this.clock.now()
+        db.update(
+          'notification_logs',
+          {
+            status,
+            responseJson: JSON.stringify({ result }),
+            retryCount: r.retryCount + Number(retry),
+            nextTryAt: retry ? time + [1000, 3000, 9000][r.retryCount] : null,
+            errorMsg: retry
+              ? '临时失败等待重试'
+              : status === 'UNKNOWN'
+                ? '响应不明，请人工核对'
+                : status === 'FAILED'
+                  ? '投递失败'
+                  : null,
+            updatedAt: time,
+          },
+          "id=? and status='SENDING'",
+          r.id,
+        )
+        if (!retry) this.custom.delete(r.id)
+      }
+    } finally {
+      this.busy = false
+    }
+  }
+}
+export function retry(c: Ctx, id: number, b: Row) {
+  const r = found(c.db.one('select * from notification_logs where id=?', id))
+  const delivered = b.conclusion === 'DELIVERED'
+  if (r.status !== 'SUCCESS' && !validEvent(c, r)) {
+    check(delivered || b.conclusion === 'NOT_DELIVERED' || r.status === 'FAILED', 'NOT_RETRYABLE', 409)
+    audit(c, 'NOTIFICATION_REVIEW', 'notification', id, {
+      previous: r.status,
+      delivered,
+      invalidated: true,
+    })
+    c.db.update(
+      'notification_logs',
+      { status: 'SKIPPED', errorMsg: '原业务事件已失效，已记录核对结论', updatedAt: c.now },
+      'id=?',
+      id,
+    )
+    return { id, status: 'SKIPPED' }
+  }
+  check(
+    ['FAILED', 'UNKNOWN', 'REVIEW'].includes(r.status) && !JSON.parse(r.payloadJson).missing,
+    'NOT_RETRYABLE',
+    409,
+  )
+  check(r.status === 'FAILED' || delivered || b.conclusion === 'NOT_DELIVERED')
+  check(delivered || r.expiresAt > c.now, 'NOT_RETRYABLE', 409)
+  audit(c, 'NOTIFICATION_REVIEW', 'notification', id, { previous: r.status, delivered })
+  const status = delivered ? 'SUCCESS' : 'PENDING'
+  c.db.update(
+    'notification_logs',
+    { status, nextTryAt: null, updatedAt: c.now, errorMsg: delivered ? null : '人工确认补发' },
+    'id=?',
+    id,
+  )
+  return { id, status }
+}

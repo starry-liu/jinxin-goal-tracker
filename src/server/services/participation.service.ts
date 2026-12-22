@@ -1,0 +1,196 @@
+import type { Submission, Week } from '../../shared/types.js'
+import { audit, check, found, iso, type Ctx, type Row } from '../core.js'
+import { at, add } from './calendar.service.js'
+export function weeks({ db }: Ctx, t: number, m: string): Week[] {
+  return db
+    .all('select * from week_rules where term_id=? and module_code=? order by week_start_date', t, m)
+    .map((r, i) => ({
+      termId: t,
+      moduleCode: m,
+      weekStart: r.weekStartDate,
+      weekNo: i + 1,
+      yearMonth: r.weekStartDate.slice(0, 7),
+      openAt: at(add(r.weekStartDate, -2)),
+      remindAt: r.remindAt,
+      deadlineAt: r.deadlineAt,
+      weekLockAt: r.weekLockAt,
+      sealedAt: r.sealedAt,
+      revision: r.revision,
+      ...JSON.parse(r.ruleJson),
+    }))
+}
+export const key = (w: Week) => [w.termId, w.moduleCode, w.weekStart] as const
+export const whereWeek = 'term_id=? and module_code=? and week_start_date=?'
+export function roster(c: Ctx, w: Week, time = c.now) {
+  const seal = time >= w.weekLockAt,
+    x = iso(Math.min(time, w.weekLockAt))
+  return c.db.all(
+    'select * from participation_periods where term_id=? and module_code=? and starts_at' +
+      (seal ? '<' : '<=') +
+      '? and (ends_at is null or ends_at' +
+      (seal ? '>=' : '>') +
+      '?)',
+    w.termId,
+    w.moduleCode,
+    x,
+    x,
+  )
+}
+export function requiredDates(w: Week, start: number) {
+  return w.dates.filter((d) => at(d, w.dailyCutoffTime) > start)
+}
+export function readSub(c: Ctx, w: Week, u: number, period?: Row): Submission {
+  const row = c.db.one(
+    'select * from week_submissions where ' + whereWeek + ' and user_id=?',
+    ...key(w),
+    u,
+  )
+  return deriveSubmission(w, row, period)
+}
+export function deriveSubmission(w: Week, row?: Row, period?: Row): Submission {
+  if (row) return { ...row, requiredDates: JSON.parse(row.requiredDatesJson) } as Submission
+  const dates = period ? requiredDates(w, period.startsAt) : []
+  return {
+    status: 'DRAFT',
+    deadlineAt: w.deadlineAt,
+    revision: 0,
+    submittedAt: null,
+    structureLockAt: null,
+    isLate: false,
+    isExempt: !dates.length,
+    unlockKind: 'NONE',
+    unlockExpiresAt: null,
+    requiredDates: dates,
+  }
+}
+export function persist(c: Ctx, w: Week, u: number, s: Submission, changes: Row = {}) {
+  const record = {
+    requiredDatesJson: JSON.stringify(s.requiredDates),
+    deadlineAt: s.deadlineAt,
+    isExempt: s.isExempt,
+    updatedAt: c.now,
+    revision: s.revision + 1,
+    ...changes,
+  }
+  if (s.id) c.db.update('week_submissions', record, 'id=?', s.id)
+  else
+    s.id = c.db.insert('week_submissions', {
+      termId: w.termId,
+      moduleCode: w.moduleCode,
+      userId: u,
+      yearMonth: w.yearMonth,
+      weekStartDate: w.weekStart,
+      weekNumberInTerm: w.weekNo,
+      createdAt: c.now,
+      ...record,
+    })
+  Object.assign(s, record)
+  return s.id
+}
+export function effective(s: Submission, now: number) {
+  if (
+    !s.isExempt &&
+    !s.submittedAt &&
+    ((s.status === 'DRAFT' && now >= s.deadlineAt) ||
+      (s.status === 'UNLOCKED' && now >= s.unlockExpiresAt!))
+  )
+    return { ...s, status: 'LATE_LOCKED', isLate: true }
+  return s
+}
+export function align(c: Ctx, w: Week, u: number, s: Submission) {
+  const e = effective(s, c.now)
+  if (e.status !== s.status) {
+    const id = persist(c, w, u, s, { status: e.status, isLate: true })
+    audit(c, 'TIMEOUT', 'submission', id, { previous: s.unlockKind, deadline: s.deadlineAt })
+  }
+}
+export function grant(c: Ctx, w: Week, u: number, s: Submission, kind: string, hours = 24, reason = '') {
+  const until = Math.min(w.weekLockAt, c.now + hours * 3600000),
+    late = kind !== 'ONBOARDING'
+  const id = persist(c, w, u, s, {
+    status: 'UNLOCKED',
+    unlockKind: kind,
+    isLate: late,
+    unlockExpiresAt: until,
+    deadlineAt: late ? s.deadlineAt : until,
+    unlockedBy: kind === 'ADMIN' ? c.actor.id : null,
+    unlockReason: reason,
+  })
+  audit(c, 'SUBMISSION_UNLOCK', 'submission', id, { kind, until, hours, reason })
+  return until
+}
+export function syncParticipants(c: Ctx, userId?: number, moduleCode?: string) {
+  const { db, now } = c,
+    changes: Row[] = []
+  for (const t of db.all('select * from terms where activated_at is not null and is_archived=0')) {
+    for (const m of db.all('select * from module_configs')) {
+      if (moduleCode && m.moduleCode !== moduleCode) continue
+      const scope = [t.id, m.moduleCode],
+        ws = weeks(c, t.id, m.moduleCode).filter(
+          (w) => !w.sealedAt && now < w.weekLockAt && now >= w.openAt,
+        )
+      for (const u of db.all(
+        'select id,status,is_student from users' + (userId ? ' where id=?' : ''),
+        ...(userId ? [userId] : []),
+      )) {
+        const p = db.one(
+          'select * from participation_periods where term_id=? and module_code=? and user_id=? and ends_at is null',
+          ...scope,
+          u.id,
+        )
+        const active = !!(m.isEnabled && u.status === 'ACTIVE' && u.isStudent)
+        if (active === !!p || (active && !t.isCurrent)) continue
+        const row: Row = { termId: t.id, moduleCode: m.moduleCode, userId: u.id }
+        if (active) {
+          db.insert('participation_periods', { ...row, startsAt: now })
+          for (const w of ws) {
+            const s = readSub(c, w, u.id, { startsAt: now })
+            if (s.submittedAt) continue
+            if (s.isLate) {
+              row.expiresAt = grant(c, w, u.id, s, 'REACTIVATION')
+              row.kind = 'REACTIVATION'
+              continue
+            }
+            s.requiredDates = requiredDates(w, now)
+            s.isExempt = !s.requiredDates.length
+            if (s.isExempt) {
+              persist(c, w, u.id, s, { unlockReason: '入场时无执行日' })
+              audit(c, 'EXEMPT', 'user', u.id, { week: w.weekStart, reason: '入场时无执行日' })
+              row.exempt = true
+            } else if (now >= w.deadlineAt) {
+              row.expiresAt = grant(c, w, u.id, s, 'ONBOARDING')
+              row.kind = 'ONBOARDING'
+            } else if (s.id)
+              persist(c, w, u.id, s, {
+                status: 'DRAFT',
+                deadlineAt: w.deadlineAt,
+                unlockKind: 'NONE',
+                unlockExpiresAt: null,
+              })
+          }
+        } else {
+          check(p!.startsAt <= now)
+          if (p!.startsAt === now) db.run('delete from participation_periods where id=?', p!.id)
+          else db.update('participation_periods', { endsAt: now }, 'id=?', p!.id)
+        }
+        changes.push({ ...row, active })
+      }
+    }
+  }
+  if (changes.length) audit(c, 'PARTICIPATION', 'period', userId || 'all', changes)
+  return changes
+}
+export function activeTerm(c: Ctx, id: number) {
+  const t = found(c.db.one('select * from terms where id=?', id))
+  check(t.isCurrent && !t.isArchived, 'TERM_READ_ONLY', 409)
+  return t
+}
+export function writable(c: Ctx, w: Week) {
+  activeTerm(c, w.termId)
+  check(c.now < w.weekLockAt && !w.sealedAt, 'WEEK_FINAL_LOCKED', 409)
+  const p = roster(c, w).find((r) => r.userId === c.actor.id)
+  check(p, 'NOT_PARTICIPATING', 409)
+  const s = readSub(c, w, c.actor.id, p)
+  check(!s.isExempt, 'NOT_PARTICIPATING', 409)
+  return s
+}

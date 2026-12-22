@@ -1,0 +1,161 @@
+import Fastify, { type FastifyInstance, type FastifyReply, type HTTPMethods } from 'fastify'
+import jwt from '@fastify/jwt'
+import limit from '@fastify/rate-limit'
+import serve from '@fastify/static'
+import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { Store } from './db/connection.js'
+import { migrate } from './db/migrate.js'
+import { auth } from './middlewares/auth.js'
+import { authRoutes } from './routes/auth.routes.js'
+import { adminRoutes } from './routes/admin.routes.js'
+import { businessRoutes } from './routes/business.routes.js'
+import { system, setting, check, fail, type Row, type Ctx } from './core.js'
+import type { ClockProvider } from '../shared/types.js'
+import { send, type Transport } from './services/wecom.service.js'
+import { Scheduler } from './services/scheduler.service.js'
+import { compensate } from './services/lock.service.js'
+type RequestContext = Ctx & {
+  user: Row
+  claims: Row
+  reply: FastifyReply
+  headers: Row
+  scheduler: Scheduler
+}
+export type Register = {
+  app: FastifyInstance
+  (method: HTTPMethods, path: string, fn: (c: RequestContext, b: Row, p: Row) => unknown): void
+}
+export async function createApp(
+  options: {
+    dir?: string
+    clock?: ClockProvider
+    live?: boolean
+    transport?: Transport
+    web?: string
+  } = {},
+) {
+  const db = new Store(options.dir),
+    clock = options.clock ?? Date,
+    app = Fastify({ logger: false })
+  migrate(db, clock.now())
+  await app.register(jwt, { secret: setting(db, 'jwt_secret') })
+  await app.register(limit, { global: false })
+  const scheduler = new Scheduler(db, clock, options.transport ?? send, options.live ?? false)
+  scheduler.start()
+  app.addHook('onClose', async () => {
+    scheduler.stop()
+    while (scheduler.queue.busy) await new Promise((r) => setTimeout(r, 20))
+    db.close()
+  })
+  app.setErrorHandler((e: any, req, reply) => {
+    const status = e.business
+      ? e.status
+      : e.statusCode === 429
+        ? 429
+        : (e.statusCode >= 400 && e.statusCode < 500) || e.code?.startsWith('SQLITE_CONSTRAINT')
+          ? 400
+          : 500
+    if (status === 500) console.error('请求失败', req.routeOptions.url, e.code ?? e.name)
+    return reply.code(status).send(
+      e.business
+        ? { code: e.code, message: e.message, data: e.data }
+        : {
+            code: status === 429 ? 'RATE_LIMIT' : status === 400 ? 'INVALID_INPUT' : 'INTERNAL_ERROR',
+            message:
+              status === 429 ? '登录尝试过于频繁' : status === 400 ? '请求参数有误' : '服务暂时不可用',
+          },
+    )
+  })
+  const route: Register = Object.assign(
+    (method: HTTPMethods, path: string, fn: Parameters<Register>[2]) => {
+      const login = path === '/auth/login'
+      app.route({
+        method,
+        url: '/api/v1' + path,
+        config: login ? { rateLimit: { max: 15, timeWindow: 300000 } } : {},
+        handler: async (req, reply) => {
+          const params = req.params as Row,
+            b = (method === 'GET' ? req.query : (req.body ?? {})) as Row
+          check(b && typeof b === 'object' && !Array.isArray(b))
+          const ctx: RequestContext = {
+            db,
+            now: clock.now(),
+            actor: system,
+            user: {},
+            claims: {},
+            scheduler,
+            headers: req.headers,
+            reply,
+          }
+          // Commit overdue weeks independently. A rejected edit must not undo a seal.
+          if (!path.startsWith('/auth/') && !b.previewOnly && !path.endsWith('/preview')) {
+            auth(app, req, ctx, path)
+            compensate({ ...ctx, actor: system })
+          }
+          const execute = () => {
+            ctx.now = clock.now()
+            if (b.previewOnly) check(path === '/admin/terms' && b.previewOnly === true)
+            if (!login) Object.assign(ctx, auth(app, req, ctx, path))
+            // Recheck the boundary if the compensation itself crossed a deadline.
+            if (
+              !path.startsWith('/auth/') &&
+              !b.previewOnly &&
+              !path.endsWith('/preview') &&
+              db.one(
+                'select 1 from week_rules where sealed_at is null and week_lock_at<=?',
+                new Date(ctx.now).toISOString(),
+              )
+            )
+              compensate({ ...ctx, actor: system })
+            return fn(ctx, b, params)
+          }
+          // Async backups run after the synchronous authorization transaction.
+          const result = db.tx(() => ({ data: execute() }))
+          const data = await result.data
+          if (
+            method !== 'GET' &&
+            path.startsWith('/admin/') &&
+            !b.previewOnly &&
+            !path.endsWith('/preview')
+          ) {
+            try {
+              scheduler.reload()
+            } catch {
+              setTimeout(() => {
+                try {
+                  scheduler.reload()
+                } catch {
+                  console.error('调度恢复失败')
+                }
+              }, 1000).unref()
+              fail('SCHEDULE_FAILED', 500)
+            }
+          }
+          if (reply.sent || reply.hasHeader('content-disposition')) return data
+          return { code: 0, message: 'ok', data: data ?? null }
+        },
+      })
+    },
+    { app },
+  )
+  authRoutes(route)
+  businessRoutes(route)
+  adminRoutes(route)
+  app.get('/api/health', async (_, reply) => {
+    try {
+      if (db.one('select 1 from system_settings limit 1')) return { status: 'ok' }
+    } catch {}
+    return reply.code(503).send({ status: 'unavailable' })
+  })
+  const root = resolve(options.web ?? 'dist/web'),
+    web = existsSync(resolve(root, 'index.html'))
+  if (web) await app.register(serve, { root, wildcard: false })
+  app.setNotFoundHandler((req, reply) => {
+    if (!web || !['GET', 'HEAD'].includes(req.method) || /^\/api(?:[/?]|$)/.test(req.url))
+      return reply.code(404).send({ code: 'NOT_FOUND', message: '接口不存在' })
+    return reply.sendFile('index.html')
+  })
+  await app.ready()
+  return { app, db, scheduler }
+}

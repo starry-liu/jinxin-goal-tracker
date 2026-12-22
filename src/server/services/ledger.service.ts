@@ -1,0 +1,304 @@
+import { found, member, type Ctx, type Row } from '../core.js'
+import type { Week, Submission, Task } from '../../shared/types.js'
+import { date, at, add } from './calendar.service.js'
+import { effective, readSub, deriveSubmission, roster } from './participation.service.js'
+import { loadLedger } from './ledger-data.js'
+import type { WorkbenchWeekDTO, MonthDTO, UpperGoalsDTO, DailyDTO } from '../../shared/types.js'
+import { editableDates } from './goals.service.js'
+import { planWindow } from './window.js'
+import { computeTrafficLight, periodProgress } from './progress.service.js'
+
+type Batch = ReturnType<typeof loadLedger>
+export function ledger<Full extends boolean = true>(
+  c: Ctx,
+  t: number,
+  m: string,
+  u: number,
+  full: Full = true as Full,
+  batch: Batch = loadLedger(c, t, m, u, false),
+  focusOnly = false,
+) {
+  const { term, enabled } = batch
+  const self = term.isCurrent && c.actor.id === u && c.actor.isStudent && enabled
+  const { now } = c
+  const asOf = term.switchedAt ?? now,
+    today = date(asOf)
+  const ws = focusOnly ? batch.ws.filter((w) => w.weekStart <= today).slice(-1) : batch.ws
+  const saved = batch.snapshots.get(u) ?? []
+  const snapshots = new Map(saved.map((x) => [x.weekStartDate, x]))
+  const periods = batch.periods.get(u) ?? []
+  const submissions = new Map((batch.submissions.get(u) ?? []).map((x) => [x.weekStartDate, x]))
+  const period = periods.find((p) => p.startsAt <= now && (!p.endsAt || p.endsAt > now))
+  // Calendar membership frozen at the most recent seal includes projected weeks.
+  const frozenKeys = new Set<string>(
+    term.isArchived && saved.length ? JSON.parse(saved.at(-1)!.detailJson).weekKeys : [],
+  )
+  const cells = ws.map((w): Row => {
+    const snapshot = snapshots.get(w.weekStart),
+      frozen = snapshot && JSON.parse(snapshot.detailJson)
+    const projection =
+      !term.isCurrent && !w.sealedAt && (term.isArchived || !term.activatedAt || w.openAt > asOf)
+    const raw = deriveSubmission(w, submissions.get(w.weekStart), period)
+    const s: Submission = frozen?.submission ?? (projection ? raw : effective(raw, now))
+    const participating = w.sealedAt
+      ? !!snapshot
+      : term.isArchived
+        ? frozenKeys.has(w.weekStart)
+        : !!term.activatedAt && !!period && !s.isExempt
+    const submitted = participating && !!s.submittedAt
+    const weekGoals = frozen?.weekGoals ?? (participating && full ? (batch.goals.get(s.id!) ?? []) : [])
+    const dailyTasks =
+      frozen?.dailyTasks ?? (participating && (full || submitted) ? (batch.tasks.get(s.id!) ?? []) : [])
+    const valid: Task[] = submitted ? dailyTasks : []
+    const total = snapshot?.weekTotalTasks ?? valid.length,
+      done = snapshot?.weekDoneTasks ?? valid.filter((x) => x.isCompleted).length
+    const weekProgress = participating
+      ? (snapshot?.weekProgress ?? (total ? Math.round((done / total) * 1000) / 10 : 0))
+      : null
+    const isFuture = !w.sealedAt && (projection || w.weekStart > today),
+      isSealed = !!w.sealedAt,
+      mode = planWindow(now, w, s)
+    const edit = !!self && participating && !isSealed && !mode.endsWith('LOCKED')
+    const canCheckDaily = !!self && submitted && !isSealed && now < w.weekLockAt
+    const todayCutoffAt = at(today, w.dailyCutoffTime),
+      todayWarnAt = todayCutoffAt - w.dailyWarnLeadMinutes * 60000
+    const deadlines = {
+      remindAt: w.remindAt,
+      deadlineAt: s.deadlineAt,
+      todayCutoffAt,
+      todayWarnAt,
+      weekLockAt: w.weekLockAt,
+    }
+    const trafficLight =
+      isFuture && participating
+        ? { light: 'FUTURE', label: '待开启', reasons: ['待开启'] }
+        : computeTrafficLight(
+            now,
+            {
+              ...deadlines,
+              participating,
+              today,
+              dailyCutoffAt: todayCutoffAt,
+              dailyWarnAt: todayWarnAt,
+              snapshot,
+            },
+            s,
+            valid,
+          )
+    const reasonCode =
+      trafficLight.light !== 'RED'
+        ? null
+        : !submitted
+          ? s.status === 'UNLOCKED'
+            ? 'MAKEUP_WAIT'
+            : 'PLAN_MISSING'
+          : trafficLight.label.startsWith('往日')
+            ? 'PAST_OVERDUE'
+            : 'TODAY_OVERDUE'
+    const requiredDates = participating ? s.requiredDates : []
+    const daily = w.dates.map((taskDate): DailyDTO => {
+      const items = valid.filter((x) => x.taskDate === taskDate),
+        done = items.filter((x) => x.isCompleted).length
+      const exempt = !requiredDates.includes(taskDate),
+        overdue = done < items.length && now >= at(taskDate, w.dailyCutoffTime)
+      return {
+        taskDate,
+        done,
+        total: items.length,
+        exempt,
+        overdue,
+        status: exempt
+          ? 'EXEMPT'
+          : !submitted
+            ? 'MISSING'
+            : overdue
+              ? 'OVERDUE'
+              : !items.length
+                ? 'NO_TASKS'
+                : done === items.length
+                  ? 'DONE'
+                  : 'PENDING',
+      }
+    })
+    const submission = {
+      revision: s.revision,
+      status: isSealed ? 'FINAL_LOCKED' : s.status,
+      submittedAt: participating ? s.submittedAt : null,
+      isLate: s.isLate,
+      unlockKind: s.unlockKind,
+      unlockExpiresAt: s.unlockExpiresAt,
+      structureLockAt: s.structureLockAt,
+      submissionFinalStatus: snapshot?.submissionFinalStatus ?? null,
+      deadlineAt: s.deadlineAt,
+      unlockReason: s.unlockReason ?? null,
+      requiredDates,
+      isExempt: !participating,
+    }
+    const permissions = {
+      canEditUpperGoals: !!self && !isSealed && now < w.weekLockAt,
+      canEditWeekStructure: edit,
+      canSubmitWeek: edit && !submitted,
+      canCheckDaily,
+      canUnlock:
+        !!c.actor.isAdmin &&
+        !!term.isCurrent &&
+        participating &&
+        !isSealed &&
+        s.status === 'LATE_LOCKED',
+      lockReason: edit
+        ? null
+        : !participating
+          ? 'NOT_PARTICIPATING'
+          : isSealed
+            ? 'WEEK_FINAL_LOCKED'
+            : !self
+              ? 'READ_ONLY'
+              : mode,
+    }
+    return {
+      weekNo: w.weekNo,
+      weekStart: w.weekStart,
+      weekEnd: add(w.weekStart, 6),
+      yearMonth: w.yearMonth,
+      isFuture,
+      isSealed,
+      isCurrent: term.isCurrent && w.weekStart <= today && today <= add(w.weekStart, 6),
+      rule: w,
+      submitted,
+      participating,
+      weekProgress,
+      done,
+      total,
+      daily,
+      reasonCode,
+      ...trafficLight,
+      trafficLight,
+      deadlines,
+      permissions,
+      submission,
+      revision: s.revision,
+      participation: {
+        participating,
+        requiredDates,
+        editableDates: participating ? editableDates(w, s, now) : [],
+        exemptReason: participating ? null : s.unlockReason || '未参与',
+        calendarWeekNumber: w.weekNo,
+      },
+      ...(full
+        ? {
+            ...(isSealed ? (frozen ?? { termGoals: [], monthGoals: [] }) : batch.upper.get(w.yearMonth)),
+            submission,
+            weekGoals,
+            dailyTasks: dailyTasks.map((x: Task) => ({
+              ...x,
+              canCheck: canCheckDaily && x.taskDate <= today,
+              lockReason:
+                x.taskDate > today
+                  ? 'FUTURE_TASK_FORBIDDEN'
+                  : canCheckDaily
+                    ? null
+                    : isSealed
+                      ? 'WEEK_FINAL_LOCKED'
+                      : 'PLAN_LOCKED',
+            })),
+          }
+        : {}),
+      snapshot,
+    }
+  })
+  for (const x of cells) {
+    const included = cells.filter((y) => y.participating),
+      month = included.filter((y) => y.yearMonth === x.yearMonth)
+    const through = (a: Row[]) =>
+      periodProgress(
+        a.map((y) => ({ participating: true, weekProgress: y.weekNo <= x.weekNo ? y.weekProgress : 0 })),
+      )
+    const snap = x.snapshot
+    x.participation.monthWeekCount = snap?.monthWeekCount ?? month.length
+    x.participation.termWeekCount = snap?.termWeekCount ?? included.length
+    x.progress = {
+      weekProgress: x.weekProgress,
+      monthProgress: snap?.monthProgress ?? through(month),
+      termProgress: snap?.termProgress ?? through(included),
+      weekDoneCount: x.done,
+      weekTotalCount: x.total,
+    }
+    delete x.snapshot
+  }
+  const stats = (a: Row[]) => {
+    const included = a.filter((y) => y.participating),
+      active = included.filter((y) => !y.isFuture)
+    const avg = (rows: Row[]) =>
+      periodProgress(rows.map((y) => ({ participating: true, weekProgress: y.weekProgress })))
+    return {
+      totalWeeks: included.length,
+      activeWeeks: active.length,
+      progress: avg(included),
+      activeAvg: avg(active),
+    }
+  }
+  const months = [...new Set(ws.map((w) => w.yearMonth))].map((yearMonth) => {
+    const a = cells.filter((y) => y.yearMonth === yearMonth),
+      sealed = a.every((x) => x.isSealed)
+    return {
+      yearMonth,
+      weeks: a.map((x) => x.weekNo),
+      isSealed: sealed,
+      isFuture: a.every((x) => x.isFuture),
+      canEdit: !!self && !sealed,
+      ...stats(a),
+      ...(full ? batch.upper.get(yearMonth) : {}),
+    }
+  })
+  return {
+    weeks: cells as (Full extends true
+      ? WorkbenchWeekDTO
+      : Omit<WorkbenchWeekDTO, 'weekGoals' | 'dailyTasks' | 'termGoals' | 'monthGoals'>)[],
+    months: months as (Full extends true ? MonthDTO & UpperGoalsDTO : MonthDTO)[],
+    termStat: stats(cells),
+  }
+}
+export function snapshotWeek(c: Ctx, w: Week) {
+  const { db } = c
+  const term = found(db.one('select id,name,start_date,end_date from terms where id=?', w.termId))
+  for (const p of roster(c, w)) {
+    const u = p.userId,
+      s = readSub(c, w, u, p)
+    if (s.isExempt) continue
+    const data = ledger({ ...c, now: w.weekLockAt - 1 }, w.termId, w.moduleCode, u)
+    const x = data.weeks[w.weekNo - 1]
+    const user = member(found(db.one('select * from users where id=?', u)))
+    const detail = {
+      term,
+      user,
+      yearMonth: w.yearMonth,
+      rule: w,
+      submission: x.submission,
+      participation: x.participation,
+      weekKeys: data.weeks.filter((y) => y.participating).map((y) => y.weekStart),
+      termGoals: s.submittedAt ? x.termGoals : [],
+      monthGoals: s.submittedAt ? x.monthGoals : [],
+      weekGoals: s.submittedAt ? x.weekGoals : [],
+      dailyTasks: s.submittedAt ? x.dailyTasks.map(({ canCheck, lockReason, ...task }) => task) : [],
+    }
+    db.insert('weekly_snapshots', {
+      termId: w.termId,
+      moduleCode: w.moduleCode,
+      userId: u,
+      userDisplayName: user.displayName,
+      weekStartDate: w.weekStart,
+      weekNumberInTerm: w.weekNo,
+      yearMonth: w.yearMonth,
+      submissionFinalStatus: !s.submittedAt ? 'MISSING' : s.isLate ? 'LATE_MAKEUP' : 'ON_TIME',
+      weekTotalTasks: x.total,
+      weekDoneTasks: x.done,
+      weekProgress: x.weekProgress,
+      monthProgress: x.progress.monthProgress,
+      termProgress: x.progress.termProgress,
+      monthWeekCount: x.participation.monthWeekCount,
+      termWeekCount: x.participation.termWeekCount,
+      detailJson: JSON.stringify(detail),
+      snapshotAt: w.weekLockAt,
+    })
+  }
+}

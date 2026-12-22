@@ -1,0 +1,20 @@
+services:
+  goal-tracker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: student-goal-tracker
+    restart: unless-stopped
+    ports:
+      - "11568:8080"
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/app/data
+    cpus: 0.50
+    mem_limit: 512m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

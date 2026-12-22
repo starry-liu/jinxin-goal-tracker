@@ -1,0 +1,40 @@
+# 尽心致胜 · Stage 1
+
+工程使用 Node.js 22。切换 Node 主版本后需要重新执行 `npm ci`，确保本地 SQLite 原生模块和 Node 的 ABI 对应。无需创建 `.env`。
+
+## 本地开发与验证
+
+```sh
+npm ci
+npm test
+npm run build
+npm start
+```
+
+Fastify 在 8080 端口提供 API、健康检查 `/api/health` 和占位首页。开发模式可分别启动 `npm run dev:server`、`npm run dev:web`。生产编排将 11568 映射至 8080，挂载 `./data:/app/data`。
+
+首次构建后在同一工作目录、同一数据卷执行 `npm run setup-admin`。已启动的容器可用 `docker compose exec -u node goal-tracker npm run setup-admin`。只在本次终端显示一次随机凭据，有效期 15 分钟。未完成初始化前重新签发会撤销旧凭据和旧会话。使用 admin 登录并立即更改密码，随后在学期管理确认排期并设为当前。初始库没有演示学员。
+
+## Stage 2 对接
+
+路径统一加 `/api/v1`，除登录外使用 Bearer 令牌。时间戳为 Unix 毫秒，周键为北京时间周一的 YYYY-MM-DD。完整业务约束见 [开发方案](开发方案.md) §2–6。
+
+- 首次管理员改密只传 `newPassword`。其他账号改密同时传 `oldPassword`。新建学员传 `username, displayName, password`，可选 `title, avatarBg, mobile, isStudent, isAdmin, directorModules`。重置密码传 `newPassword`。
+- 学期编辑传 `id`，通过 `isConfirmed, isCurrent, isArchived` 控制状态。传 `previewOnly: true` 只试算。模块配置字段用数据库列名的 camelCase 形式。先 POST 到 `/admin/modules/:moduleCode/preview`，再将原请求体加返回的 `previewVersion` 提交到 PUT。单独延期传 `applyToCurrentWeek: true, deadlineAt`，省略机器人地址保留原值。
+- 工作台全景返回 `targetUser, term, termGoals, monthGoals, months, weeks, termStat, switcher`。单周对象有 `participation.requiredDates` 和 `editableDates`，后者用于宽限跨日填报。目标和行动的数组顺序决定显示顺序，保留已有 ID。新增周目标使用 `clientId`，任务引用 `weekGoalClientId`。结构保存只传任务 ID、内容、日期和关联，打卡走独立 PATCH。确认清除时带回错误响应里的 `data.taskIds` 作为 `confirmedTaskIds`。
+- 总报表全景返回 `kpi, rows, charts, weekRules, focusWeek`。筛选作用于表格行和全学期 CSV，顶部 KPI 与趋势图沿用原型的全体可见学员口径。具体历史周导出用 `/reports/:moduleCode/snapshots?weekStart=YYYY-MM-DD&format=csv`。
+- 通知测试传 `channel` 和可选的 `webhookUrl`。未保存的测试地址只保留在进程内，重启后未投递的临时测试需重新发起。核对单个 UNKNOWN 或 REVIEW 分片时向 retry 接口传 `conclusion`，值为 `DELIVERED` 或 `NOT_DELIVERED`。前者只登记，后者允许单片补发。缺失原始数据的日报禁止补发。
+- 备份下载使用 `X-Admin-Password` 请求头二次验密。备份包含敏感业务数据和密钥，下载请走可信 HTTPS。恢复演练须使用独立目录并隔离外发。自动化测试用 `createApp({dir, clock, live: false, transport})`，禁用定时投递并提供模拟传输。正式入口会启动调度和投递。
+
+## 验收入口
+
+- `tests/calendar.test.ts` 和 `tests/plans.test.ts` 覆盖 B01–B17。
+- `tests/integration.test.ts` 覆盖 E01–E07，重启使用关闭应用并重新打开同一个临时 SQLite 库。
+- `tests/boundaries.test.ts`、`tests/runtime.test.ts` 和 `tests/smoke.test.ts` 核对异常事务、定时器、热备、HTTP 路由、CSV 和周流程。测试不依赖项目数据卷，不向真实企微群发消息。
+## Gate 1 返修后的接口约定
+
+- SQLite 迁移版本为 2。已确认的待启用学期只提供日历，首次启用才开参与区间。切走后只处理已开放的原周，归档保留周规则，按最近个人快照的参与周键冻结分母。无法还原历史分母时拒绝归档。
+- 封存周不能编辑上级目标。实时编辑使用工作台全景 `months[]` 中的 `canEdit`、目标数组及对应版本。成员说明见 `targetUser.joinNote`。宽松模式已提交但某日没有任务时返回 `NO_TASKS`。
+- 延期失效的通知即使人工确认未送达，也仅登记结论并返回 `SKIPPED`。同批次同渠道的正文成功后才会发手机号提醒。通知摘要和审计详情均由服务端生成，字段定义见 [共享 DTO](src/shared/types.ts)。
+- 备份列表返回 `type`、`verified`、`verifiedAt`。文件在校验后如大小或修改时间有变化，不再显示为已验证。旧版无验证记录的备份类型为 UNKNOWN，下载仍重新校验。
+- `tests/gateone.test.ts` 收录 A01–A14，`tests/gate-regression.test.ts` 补测多学期、延迟、重试、脱敏及 SQL 次数，`tests/restoregate.test.ts` 在隔离目录恢复八张表并核对业务记录。
