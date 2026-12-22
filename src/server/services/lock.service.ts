@@ -41,11 +41,19 @@ export function resumeTerm(c: Ctx, termId: number, switchedAt: number) {
       for (const [time, type] of events(w)) {
         if (time > switchedAt && time <= c.now) recordEvent(c, w, type, time)
       }
-      if (w.deadlineAt <= switchedAt || w.deadlineAt > c.now) continue
+      if (w.deadlineAt <= switchedAt) continue
+      // Daily cutoffs can precede the plan deadline. Keep days due before the switch.
+      const missedDates = w.dates.filter((d) => {
+        const cutoff = at(d, w.dailyCutoffTime)
+        return switchedAt < cutoff && cutoff <= c.now
+      })
+      if (!missedDates.length && c.now < w.deadlineAt) continue
       for (const p of roster(c, w)) {
         const s = readSub(c, w, p.userId, p)
-        if (s.status === 'DRAFT' && !s.submittedAt && !s.isLate && !s.isExempt)
-          enterWeek(c, w, p.userId, s)
+        if (s.status !== 'DRAFT' || s.submittedAt || s.isLate || s.isExempt) continue
+        const dates = s.requiredDates.filter((d) => !missedDates.includes(d))
+        if (dates.length !== s.requiredDates.length || c.now >= w.deadlineAt)
+          enterWeek(c, w, p.userId, s, dates)
       }
     }
   }

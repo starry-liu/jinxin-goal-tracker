@@ -131,8 +131,8 @@ export function grant(c: Ctx, w: Week, u: number, s: Submission, kind: string, h
   return until
 }
 // Re-evaluate only this week's remaining work, never the original participation interval.
-export function enterWeek(c: Ctx, w: Week, userId: number, s: Submission) {
-  s.requiredDates = requiredDates(w, c.now)
+export function enterWeek(c: Ctx, w: Week, userId: number, s: Submission, resumedDates?: string[]) {
+  s.requiredDates = resumedDates ?? requiredDates(w, c.now)
   s.isExempt = !s.requiredDates.length
   if (s.isExempt) {
     persist(c, w, userId, s, { unlockReason: '入场时无执行日' })
@@ -141,7 +141,9 @@ export function enterWeek(c: Ctx, w: Week, userId: number, s: Submission) {
   }
   if (c.now >= w.deadlineAt)
     return { expiresAt: grant(c, w, userId, s, 'ONBOARDING'), kind: 'ONBOARDING' }
-  if (s.id)
+  // An open participation period still starts before the absence. Store the reduced
+  // dates even without a saved draft so subsequent reads cannot restore missed days.
+  if (s.id || resumedDates)
     persist(c, w, userId, s, {
       status: 'DRAFT',
       deadlineAt: w.deadlineAt,
