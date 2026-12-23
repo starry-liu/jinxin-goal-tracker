@@ -7,7 +7,7 @@ export const statuses: Record<FollowupStatus, string> = {
   FOLLOWING: '待继续跟进',
   RESOLVED: '已跟进闭环',
 }
-type WeekRef = { weekStart: string; weekLabel: string }
+type WeekRef = { participating?: boolean; weekStart: string; weekLabel: string }
 export type ReviewContext = WeekRef & {
   termId: number
   moduleCode: string
@@ -23,6 +23,7 @@ export function useReview(refresh: () => void) {
   onBeforeUnmount(() => (mounted.value = false))
   return (user: MemberDTO, w: WeekRef, valid: () => boolean, moduleCode = s.code, termId = s.termId) => {
     review.value = {
+      participating: w.participating ?? true,
       termId,
       moduleCode,
       weekStart: w.weekStart,

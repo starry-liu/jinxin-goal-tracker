@@ -351,7 +351,7 @@ async function save() {
       ok="确认移除并转为教练"
       :save="save"
       @close="dialog = ''"
-      ><p class="hint">{{ u.displayName }} 将只读巡检，不参加考核，原会话失效。</p>
+      ><p class="hint">{{ u.displayName }} 将转为独立巡检与跟进评语身份，不参加考核，原会话失效。</p>
       移除身份：{{ role.removedRoles.map(roleName).join('、') || '无' }}</Modal
     >
     <Modal
@@ -429,7 +429,7 @@ async function save() {
             v-model="u.isCoach"
             @change="clearOtherRoles"
           />
-          教练（独立只读身份，不参与考核，不含后台设置）</label
+          教练（不参与考核，可巡检并撰写跟进评语，无后台管理权限）</label
         >
         <label class="block"
           ><input type="checkbox" v-model="u.isStudent" :disabled="u.isCoach" /> 纳入考核与报表的学员

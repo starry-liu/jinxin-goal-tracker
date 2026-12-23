@@ -13,8 +13,9 @@ const s = useSession(),
 const base = '/workbench/' + moduleCode,
   week = base + '/week/' + weekStart
 const active = s.current?.id === termId
-const self = active && actor.isStudent && actor.id === target.id
-const comment = active && (actor.isCoach || actor.enabledDirectorModules?.includes(moduleCode))
+const self = c.participating && active && actor.isStudent && actor.id === target.id
+const comment =
+  c.participating && active && (actor.isCoach || actor.enabledDirectorModules?.includes(moduleCode))
 const invalid = ref(false),
   busy = ref(false),
   error = ref(''),
@@ -45,14 +46,18 @@ function edit(item?: FollowupDTO) {
   content.value = item?.content ?? ''
   status.value = item?.followupStatus ?? 'COMMENT'
 }
+// 草稿版本只随首次读取或本人成功保存的心得推进，不能取自评语回执。
+const reflectionRevision = ref(0)
+function bindReflection(r: ReviewDTO) {
+  reflectionRevision.value = r.reflection?.revision ?? 0
+  summary.value = r.reflection?.summary ?? ''
+  blockers.value = r.reflection?.blockers ?? ''
+  nextAdjustments.value = r.reflection?.nextAdjustments ?? ''
+}
 async function read() {
   const r = await request<ReviewDTO>(week + '/review', 'GET', { termId, userId: target.id })
   data.value = r
-  if (!conflict.value) {
-    summary.value = r.reflection?.summary ?? ''
-    blockers.value = r.reflection?.blockers ?? ''
-    nextAdjustments.value = r.reflection?.nextAdjustments ?? ''
-  }
+  if (!conflict.value) bindReflection(r)
 }
 async function run(action: 'read' | 'reflect' | 'comment') {
   if (action !== 'read' && blocked.value) return
@@ -66,18 +71,20 @@ async function run(action: 'read' | 'reflect' | 'comment') {
         summary: summary.value,
         blockers: blockers.value,
         nextAdjustments: nextAdjustments.value,
-        revision: data.value?.reflection?.revision ?? 0,
+        revision: reflectionRevision.value,
       })
+      bindReflection(data.value)
       toast('本周心得复盘已保存')
     } else {
       const item = editing.value
       const payload = { termId, content: content.value, followupStatus: status.value }
-      data.value = item
+      const response = item
         ? await request<ReviewDTO>(base + '/followups/' + item.id, 'PATCH', {
             ...payload,
             revision: item.revision,
           })
         : await request<ReviewDTO>(week + '/followups', 'POST', { ...payload, userId: target.id })
+      data.value!.followups = response.followups
       edit()
       toast('评语已留档（仅系统内可见，不推送企微群）')
     }
@@ -116,6 +123,7 @@ void run('read')
       {{ s.modules.find((m) => m.moduleCode === moduleCode)?.moduleName }} · {{ weekStart }}
     </p>
     <p v-if="error" class="hint text-rose-700" role="alert">{{ error }}</p>
+    <p class="hint" v-if="!c.participating">未参与周 · 历史复盘与评语仅供查看</p>
     <template v-if="data">
       <section class="space-y-2">
         <h4 class="font-bold">
@@ -166,6 +174,7 @@ void run('read')
           v-if="!self || conflict"
           class="bg-slate-50 rounded-lg p-3 space-y-2 text-xs whitespace-pre-wrap"
         >
+          <strong v-if="conflict">服务器最新保存的心得 · 请与上方草稿对比</strong>
           <template v-if="data.reflection">
             <p>本周收获与心得 · {{ data.reflection.summary }}</p>
             <p>卡点与未完成原因 · {{ data.reflection.blockers || '—' }}</p>

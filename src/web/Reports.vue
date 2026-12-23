@@ -138,21 +138,29 @@ watch(
   () => s.syncKey,
   () => load(focus.value?.weekStart),
 )
+// 零点后当天欠项转为往日欠项，包括次日为非执行日的情况。
+const transitions = computed(() => {
+  const times = new Set<number>()
+  for (const w of data.value?.weekRules ?? []) {
+    if (w.sealedAt) continue
+    const monday = Date.parse(w.weekStart + 'T00:00+08:00')
+    times.add(w.deadlineAt).add(w.weekLockAt)
+    for (let i = 0; i < 7; i++) times.add(monday + i * 86400000)
+    for (const d of w.dates) {
+      const cutoff = Date.parse(d + 'T' + w.dailyCutoffTime + '+08:00')
+      times.add(cutoff).add(cutoff - w.dailyWarnLeadMinutes * 60000)
+    }
+  }
+  for (const r of data.value?.rows ?? []) {
+    const end = r.focusWeek.unlockExpiresAt
+    if (end != null) times.add(end).add(end - 4 * 3600000)
+  }
+  return [...times]
+})
 watch(
   () => s.now,
   (now, old) => {
-    if (
-      data.value?.weekRules.some((w) =>
-        [w.deadlineAt, w.weekLockAt, Date.parse(w.weekStart + 'T00:00+08:00')].some(
-          (t) => t > old && t <= now,
-        ),
-      ) ||
-      data.value?.rows.some((r) => {
-        const t = r.focusWeek.unlockExpiresAt
-        return t && t > old && t <= now
-      })
-    )
-      void s.calibrate()
+    if (transitions.value.some((t) => t > old && t <= now)) void load(focus.value?.weekStart)
   },
 )
 void load(String(route.query.focusWeek || route.query.weekStart || '') || undefined)
@@ -202,20 +210,23 @@ function switchMode(value: boolean) {
 const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督导明细']
 const showReview = useReview(() => load(focus.value?.weekStart))
 type Row = Report['rows'][number]
-function review(r: Row) {
-  const id = r.user.id,
-    week = r.focusWeek.weekStart
+function history(w: ReportWeekDTO) {
+  return w.canViewDetail && !w.isFuture && !w.participating && (w.hasReflection || w.followupCount > 0)
+}
+function review(r: Row, w = r.focusWeek) {
+  const id = r.user.id
   showReview(
     r.user,
-    r.focusWeek,
+    w,
     () =>
       !!data.value?.rows.some(
         (x) =>
           x.user.id === id &&
           x.canViewDetail &&
-          x.focusWeek.weekStart === week &&
-          x.focusWeek.participating &&
-          !x.focusWeek.isFuture,
+          x.weeks.some(
+            (cell) =>
+              cell.weekStart === w.weekStart && !cell.isFuture && cell.participating === w.participating,
+          ),
       ),
   )
 }
@@ -226,13 +237,15 @@ const queue = computed(() => {
     return r && r.canViewDetail ? [{ q, r }] : []
   })
 })
-function labels(q: QueueCardDTO) {
+function labels(q: QueueCardDTO, w: ReportWeekDTO) {
+  const minutes = (ms: number) => Math.max(0, Math.ceil(ms / 60000))
+  const daily = Date.parse(s.today + 'T' + focus.value!.dailyCutoffTime + '+08:00')
   const reasons = {
-    OVERDUE_UNSUBMITTED: '逾期未交 ' + Math.ceil((q.overdueMs ?? 0) / 60000) + ' 分钟',
-    MAKEUP_EXPIRING: '补交临期 · 剩 ' + Math.ceil((q.remainingMs ?? 0) / 60000) + ' 分钟',
+    OVERDUE_UNSUBMITTED: '逾期未交 ' + minutes(s.now - w.deadlineAt) + ' 分钟',
+    MAKEUP_EXPIRING: '补交临期 · 剩 ' + minutes((w.unlockExpiresAt ?? s.now) - s.now) + ' 分钟',
     CONSECUTIVE_OVERDUE: '连续欠项 ' + q.consecutiveDays + ' 天',
     PAST_TASK_OVERDUE: '往日欠项 ' + q.overdueCount + ' 项',
-    TODAY_CUTOFF_SOON: '今日临期 · 剩 ' + q.remainingMinutes + ' 分钟',
+    TODAY_CUTOFF_SOON: '今日临期 · 剩 ' + minutes(daily - s.now) + ' 分钟',
   }
   return q.reasons.map((k) => reasons[k])
 }
@@ -384,10 +397,9 @@ function labels(q: QueueCardDTO) {
               class="rounded-lg border border-rose-100 p-3 space-y-2"
             >
               <div class="flex flex-wrap gap-1 items-center">
-                <b>{{ q.displayName }}</b
-                ><span
+                <b>{{ q.displayName }}</b><span
                   class="badge bg-rose-50 text-rose-800"
-                  v-for="reason in labels(q)"
+                  v-for="reason in labels(q, r.focusWeek)"
                   :key="reason"
                   >{{ reason }}</span
                 >
@@ -886,6 +898,13 @@ function labels(q: QueueCardDTO) {
                           }}
                         </div>
                       </button>
+                      <button
+                        v-if="history(w)"
+                        class="badge mt-1 whitespace-normal"
+                        @click="review(r, w)"
+                      >
+                        📝 查看历史复盘与评语 · 💬 {{ w.followupCount }}
+                      </button>
                     </td></template
                   >
                   <td
@@ -950,6 +969,14 @@ function labels(q: QueueCardDTO) {
                 >
                 <td class="py-3 px-3 text-right border-l border-slate-200 whitespace-nowrap">
                   <div class="flex flex-col items-end gap-1">
+                    <button
+                      v-for="w in r.weeks.filter((w) => history(w) && !expanded.includes(w.yearMonth))"
+                      :key="w.weekStart"
+                      class="badge"
+                      @click="review(r, w)"
+                    >
+                      {{ w.weekLabel }} · 📝 查看历史复盘与评语 · 💬 {{ w.followupCount }}
+                    </button>
                     <button
                       class="badge mr-1"
                       v-if="r.canViewDetail && r.focusWeek.participating && !r.focusWeek.isFuture"
@@ -1095,6 +1122,9 @@ function labels(q: QueueCardDTO) {
                   {{ pct(r.focusWeek.progress.termProgress) }}
                 </td>
                 <td class="py-3 px-4 text-right whitespace-nowrap">
+                  <button v-if="history(r.focusWeek)" class="badge" @click="review(r)">
+                    📝 查看历史复盘与评语 · 💬 {{ r.focusWeek.followupCount }}
+                  </button>
                   <button
                     class="badge mr-1"
                     v-if="r.canViewDetail && r.focusWeek.participating && !r.focusWeek.isFuture"

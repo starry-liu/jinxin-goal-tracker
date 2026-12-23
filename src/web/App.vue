@@ -26,7 +26,7 @@ const nav = computed(() => [
         {
           path: '/workbench',
           label: s.user?.isCoach
-            ? '👁️ 教练只读巡检'
+            ? '👁️ 教练巡检与跟进'
             : s.user?.isStudent
               ? s.inspect
                 ? '🎯 个人维护与督导巡检'

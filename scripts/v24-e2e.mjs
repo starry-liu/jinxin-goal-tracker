@@ -629,7 +629,7 @@ async function runScenario(browser, width, gateB) {
     await seen(/家庭模块 · 全员/)
     await click('事业模块')
     await click('小林 2027年1月第3周')
-    await seen(/教练只读巡检/, page.locator('main'))
+    await seen(/教练巡检 · 目标只读，可写跟进评语/, page.locator('main'))
     await seen('历史纠正', current)
     await layout()
     assert.equal(

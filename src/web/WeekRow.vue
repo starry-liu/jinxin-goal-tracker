@@ -25,6 +25,7 @@ const copy = ref(false)
 const show = useReview(() => emit('refresh'))
 function review() {
   const id = props.target.id,
+    participating = props.w.participating,
     week = props.w.weekStart
   show(
     props.target,
@@ -33,7 +34,7 @@ function review() {
       !props.invalid &&
       props.target.id === id &&
       props.w.weekStart === week &&
-      props.w.participating &&
+      props.w.participating === participating &&
       !props.w.isFuture,
   )
 }
@@ -285,6 +286,13 @@ async function check(t: Action) {
       </div>
       <div class="text-[11px] mt-1.5">
         该周未参与，免考核且不计入个人分母。
+        <button
+          v-if="!w.isFuture && (w.hasReflection || w.followupCount)"
+          class="badge mt-2"
+          @click="review"
+        >
+          📝 查看历史复盘与评语 · 💬 {{ w.followupCount }}
+        </button>
         <details v-if="w.dailyTasks.length">
           <summary>查看原计划</summary>
           <p v-for="g in w.weekGoals" :key="g.id">{{ g.content }}</p>
