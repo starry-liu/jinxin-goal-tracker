@@ -8,7 +8,12 @@ export function password(value: any) {
   return bcrypt.hashSync(value, 10)
 }
 export function publicUser(c: Ctx, u: Row) {
-  return { ...identity(c.db, u), username: u.username, mustChangePassword: u.mustChangePassword }
+  return {
+    ...identity(c.db, u),
+    sortOrder: u.sortOrder,
+    username: u.username,
+    mustChangePassword: u.mustChangePassword,
+  }
 }
 export function authRoutes(route: Register) {
   function session(c: Ctx, u: Row, setup = false) {
@@ -90,7 +95,7 @@ export function authRoutes(route: Register) {
       serverTime: c.now,
       systemTitle: setting(c.db, 'system_title'),
       modules: c.db.all(
-        'select module_code,module_name,is_enabled,disabled_tab_display,sort_order from module_configs order by sort_order',
+        "select module_code,module_name,is_enabled,disabled_tab_display,sort_order, (is_enabled=1 and not exists(select 1 from module_directors d join users u on u.id=d.user_id where u.status='ACTIVE' and d.module_code=module_configs.module_code)) is_missing_director from module_configs order by sort_order",
       ),
     }
   })

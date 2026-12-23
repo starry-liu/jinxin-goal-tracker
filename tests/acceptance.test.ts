@@ -64,7 +64,11 @@ test('T3 Sunday saved draft kept intact upon return on Tuesday', async () => {
   await f.restart()
   await f.put(terms, active)
   const after = await f.read(token)
-  expect(after.submission).toMatchObject({ status: 'UNLOCKED', unlockKind: 'ONBOARDING', isLate: false })
+  expect(after.submission).toMatchObject({
+    status: 'UNLOCKED',
+    unlockKind: 'ONBOARDING',
+    isLate: false,
+  })
   expect(after.dailyTasks.map((x: any) => x.id)).toEqual(before.dailyTasks.map((x: any) => x.id))
   expect(after.participation.requiredDates).toEqual([1, 2, 3, 4].map(plus))
   expect(await f.submit(token, start, {}, 409)).toBe('TASK_CHANGE_CONFIRMATION_REQUIRED')
@@ -72,7 +76,7 @@ test('T3 Sunday saved draft kept intact upon return on Tuesday', async () => {
 test('T4 manual permit survives restart while switched, re-locks at exact expiry', async () => {
   const { f, token, id } = await ready()
   f.set(start, '10:05')
-  await f.post(admin + '/submissions/unlock', {
+  await f.authorize({
     termId: 1,
     moduleCode: 'career',
     weekStart: start,

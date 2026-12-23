@@ -44,7 +44,11 @@ export function flag(v: unknown) {
   return !!v
 }
 export function id(v: any) {
-  check(/^[1-9]\d*$/.test(String(v)) && Number.isSafeInteger(+v))
+  check(
+    (typeof v === 'string' || typeof v === 'number') &&
+      /^[1-9]\d*$/.test(String(v)) &&
+      Number.isSafeInteger(+v),
+  )
   return +v
 }
 export function audit(
@@ -76,8 +80,16 @@ export const visible = "status='ACTIVE' AND is_student=1"
 export function member(u: Row) {
   return { id: u.id, displayName: u.displayName, title: u.title, avatarBg: u.avatarBg }
 }
-export function canInspect(a: Actor, m: string) {
-  return a.isAdmin || a.directorModules.includes(m)
+export const isSystemAdmin = (a: Actor) => a.isAdmin
+export const isModuleDirector = (a: Actor, m: string) => !!a.enabledDirectorModules?.includes(m)
+export const canInspectModule = (a: Actor, m: string) =>
+  isSystemAdmin(a) || !!a.isCoach || isModuleDirector(a, m)
+export const canReorderRoster = (a: Actor) => isSystemAdmin(a) || !!a.enabledDirectorModules?.length
+export function directors(c: Ctx, m: string) {
+  return c.db.all<{ id: number; displayName: string }>(
+    "select u.id,display_name from users u join module_directors d on d.user_id=u.id where d.module_code=? and status='ACTIVE' and is_coach=0 order by u.id",
+    m,
+  )
 }
 export function setting(db: Store, k: string) {
   return db.one('select value from system_settings where key=?', k)?.value || ''

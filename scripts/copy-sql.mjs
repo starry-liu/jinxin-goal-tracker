@@ -9,5 +9,9 @@ for (const file of readdirSync(src)) {
   copyFileSync(from, to)
   if (!readFileSync(from).equals(readFileSync(to))) throw Error('SQL copy mismatch: ' + file)
 }
-for (const path of ['dist/server/index.js', 'dist/shared/types.js', 'dist/server/db/sql/001_init.sql'])
+for (const path of [
+  'dist/server/index.js',
+  'dist/shared/types.js',
+  ...['001_init', '002_lifecycle', '003_review', '004_v24'].map((name) => join(out, name + '.sql')),
+])
   accessSync(path)

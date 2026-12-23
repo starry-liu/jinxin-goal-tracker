@@ -1,3 +1,4 @@
+import { history, revise } from '../services/revisions.service.js'
 import type {
   ReportPanoramaDTO,
   ReportKpiDTO,
@@ -6,21 +7,32 @@ import type {
 } from '../../shared/types.js'
 import { loadLedger } from '../services/ledger-data.js'
 import type { Register } from '../app.js'
-import { canInspect, check, found, id, member, visible, type Ctx, type Row } from '../core.js'
+import { rosterView, reorder } from '../services/roster.service.js'
+import {
+  canInspectModule as canInspect,
+  directors,
+  isModuleDirector,
+  check,
+  found,
+  id,
+  member,
+  visible,
+  type Ctx,
+  type Row,
+} from '../core.js'
 import { ledger } from '../services/ledger.service.js'
 import { weeks } from '../services/participation.service.js'
-import { saveUpper, savePlan, toggle } from '../services/goals.service.js'
-import { date } from '../services/calendar.service.js'
+import { manage } from '../services/layers.service.js'
+import { unlock } from '../services/lock.service.js'
+import { target, saveUpper, savePlan, toggle } from '../services/goals.service.js'
+import { add, date } from '../services/calendar.service.js'
 import { mean, onTimeRate } from '../services/progress.service.js'
 function scope(c: Ctx, b: Row, m: string, write = false): TermDTO {
   const cfg = found(c.db.one('select * from module_configs where module_code=?', m))
+  if (!write) check(cfg.isEnabled, 'MODULE_DISABLED')
   if (write) {
     check(cfg.isEnabled, 'MODULE_DISABLED')
-    check(
-      c.actor.isStudent && [b.userId, b.targetUserId].every((x) => x == null || id(x) === c.actor.id),
-      'FORBIDDEN',
-      403,
-    )
+    target(c, m, b)
   }
   return found(
     c.db.one(
@@ -33,7 +45,7 @@ function students(c: Ctx, m: string) {
   return c.db.all(
     'select *,exists(select 1 from module_directors where module_code=? and user_id=users.id) as is_director from users where ' +
       visible +
-      ' order by id',
+      ' order by sort_order,id',
     m,
   )
 }
@@ -55,6 +67,8 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
     const x = focus(data.weeks as (Row & { weekStart: string })[], c.now, b.weekStart)
     return { ...x, termId: t.id, targetUser: x.user ?? user }
   }
+  const rank = (light: string | null) =>
+    light === 'RED' ? 0 : light === 'YELLOW' || light === 'ORANGE' ? 1 : light === 'GREEN' ? 2 : 3
   const switcher = inspect
     ? students(c, m)
         .map((s) => {
@@ -67,10 +81,10 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
             weekProgress: x?.weekProgress,
           }
         })
-        .sort(
-          (a, b) =>
-            Number(b.id === c.actor.id) - Number(a.id === c.actor.id) ||
-            Number(b.light === 'RED') - Number(a.light === 'RED'),
+        .sort((x, y) =>
+          b.order === 'WARNING'
+            ? Number(y.id === c.actor.id) - Number(x.id === c.actor.id) || rank(x.light) - rank(y.light)
+            : 0,
         )
     : undefined
   const joinedAt =
@@ -83,14 +97,16 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
     first?.rule.dates.filter((d) => !first.participation.requiredDates.includes(d)) ?? []
   const unlockKind = first?.submission.unlockKind ?? 'NONE'
   const joinNote = first
-    ? '第' +
-      joinWeekNo +
-      '周起参与（学期分母 ' +
+    ? first.weekLabel +
+      '起参与（学期分母 ' +
       data.termStat.totalWeeks +
       ' 周）' +
       (unlockKind === 'ONBOARDING' ? ' · 入学宽限' : '')
     : '暂未参与'
+  const owners = directors(c, m)
   return {
+    directors: owners,
+    missingDirector: !owners.length,
     targetUser: { ...user, joinedAt, joinWeekNo, exemptDates, unlockKind, joinNote },
     term: t,
     ...data,
@@ -102,9 +118,12 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
 }
 const notice = '按当前可见学员汇总'
 const pct = (v: number | null) => (v == null ? '—' : v.toFixed(1) + '%')
-function csv(c: Parameters<Parameters<Register>[2]>[0], rows: any[][]) {
+function csv(c: Parameters<Parameters<Register>[2]>[0], rows: any[][], filename = 'report.csv') {
   c.reply
-    .header('content-disposition', 'attachment; filename="report.csv"')
+    .header(
+      'content-disposition',
+      'attachment; filename="report.csv"; filename*=UTF-8\'\'' + encodeURIComponent(filename),
+    )
     .type('text/csv; charset=utf-8')
   return (
     '\uFEFF' +
@@ -137,6 +156,11 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
       return {
         weekStart: x.weekStart,
         weekNo: x.weekNo,
+        monthWeekNo: x.monthWeekNo,
+        monthWeekIndex: x.monthWeekIndex,
+        weekLabel: x.weekLabel,
+        snapshotId: x.snapshotId,
+        revisionNo: x.revisionNo,
         yearMonth: x.yearMonth,
         participating: x.participating,
         isSealed: x.isSealed,
@@ -182,6 +206,9 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
     )
     return {
       weekNo: w.weekNo,
+      monthWeekNo: w.monthWeekNo,
+      monthWeekIndex: w.monthWeekIndex,
+      weekLabel: w.weekLabel,
       weekStart: w.weekStart,
       yearMonth: w.yearMonth,
       avgWeekProgress: mean(list.map((x) => x.weekProgress)),
@@ -218,11 +245,108 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
       'reasonCode',
     ),
   }
-  return { notice, term, focusWeek: selected, weekRules: ws, kpi, rows, charts: { monthly, weekly } }
+  const groups: ReportPanoramaDTO['execution']['groups'] = {
+    submitted: [],
+    overdue: [],
+    onboarding: [],
+    makeup: [],
+    pending: [],
+    excluded: [],
+  }
+  for (const { user, focusWeek: x } of all)
+    groups[
+      !x.participating
+        ? 'excluded'
+        : x.submitted
+          ? 'submitted'
+          : x.status === 'UNLOCKED'
+            ? x.unlockKind === 'ONBOARDING'
+              ? 'onboarding'
+              : 'makeup'
+            : x.status === 'LATE_LOCKED' || x.isSealed
+              ? 'overdue'
+              : 'pending'
+    ].push(user.id)
+  const owners = directors(c, m)
+  const execution = {
+    weekEnd: add(selected.weekStart, 6),
+    weekLabel: selected.weekLabel,
+    weekNo: selected.weekNo,
+    monthWeekIndex: selected.monthWeekIndex,
+    monthWeekNo: selected.monthWeekNo,
+    groups,
+    counts: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v.length])),
+    directors: owners,
+    missingDirector: !owners.length,
+    weekStart: selected.weekStart,
+    normalDeadlineAt: selected.normalDeadlineAt,
+    extendedDeadlineAt: selected.extended ? selected.deadlineAt : null,
+    weekLockAt: selected.weekLockAt,
+  }
+  return {
+    execution,
+    notice,
+    term,
+    focusWeek: selected,
+    weekRules: ws,
+    kpi,
+    rows,
+    charts: { monthly, weekly },
+  }
 }
 export function businessRoutes(r: Register) {
+  r('GET', '/roster', (c) => rosterView(c))
+  r('PUT', '/roster/order', reorder)
+  const l = '/locks/:moduleCode'
+  r('GET', l, (c, b, p) => {
+    const m = p.moduleCode,
+      t = scope(c, b, m)
+    const u = id(b.targetUserId ?? c.actor.id)
+    check(u === c.actor.id || canInspect(c.actor, m), 'FORBIDDEN', 403)
+    found(c.db.one('select id from users where ' + visible + ' and id=?', u))
+    // Only expose authorizations in the selected scope, never raw administrative log JSON.
+    return c.db
+      .all(
+        `select created_at,operator_id,action,detail_json from audit_logs where action in ('SUBMISSION_UNLOCK','LAYER_LOCK')
+ and coalesce(json_extract(detail_json,'$.next.termId'),json_extract(detail_json,'$.termId'))=?
+ and coalesce(json_extract(detail_json,'$.next.moduleCode'),json_extract(detail_json,'$.moduleCode'))=? order by id desc`,
+        t.id,
+        m,
+      )
+      .flatMap((row) => {
+        const data = JSON.parse(row.detailJson),
+          x = data.next ?? data
+        if (x.userId != null && x.userId !== u) return []
+        return [
+          {
+            createdAt: row.createdAt,
+            operatorId: row.operatorId,
+            action: data.action ?? x.kind,
+            level: x.level,
+            periodKey: x.periodKey ?? x.weekStart,
+            scope: x.userId ? 'USER' : 'ALL',
+            userId: x.userId ?? null,
+            expiresAt: x.expiresAt ?? x.until ?? null,
+            reason: x.reason,
+          },
+        ]
+      })
+  })
+  for (const preview of [true, false]) {
+    const suffix = preview ? '/preview' : ''
+    r('POST', l + suffix, (c, b, p) => manage(c, p.moduleCode, b, preview || !!b.previewOnly))
+    r('POST', l + '/unlock' + suffix, (c, b, p) =>
+      unlock(c, { ...b, moduleCode: p.moduleCode, previewOnly: preview || !!b.previewOnly }),
+    )
+  }
   const a = '/workbench/:moduleCode',
     z = '/reports/:moduleCode'
+  const revisions = z + '/snapshots/:snapshotId/revisions'
+  r('GET', revisions, (c, b, p) => history(c, p.moduleCode, id(p.snapshotId)))
+  for (const preview of [true, false])
+    r('POST', revisions + (preview ? '/preview' : ''), (c, b, p) =>
+      revise(c, p.moduleCode, id(p.snapshotId), b, preview),
+    )
   r('GET', a, (c, b, p) => detail(c, b, p.moduleCode, c.actor.id))
   r('GET', a + '/panorama', (c, b, p) =>
     detail(c, b, p.moduleCode, id(b.userId || b.targetUserId || c.actor.id), true),
@@ -237,7 +361,7 @@ export function businessRoutes(r: Register) {
         t = scope(c, b, m, true)
       const w = found(weeks(c, t.id, m).find((x) => x.weekStart === p.weekStart))
       savePlan(c, w, b, submit)
-      return detail(c, { termId: t.id, weekStart: w.weekStart }, m, c.actor.id)
+      return detail(c, { termId: t.id, weekStart: w.weekStart }, m, target(c, m, b))
     })
   r('PATCH', a + '/daily-tasks/:taskId/toggle', (c, b, p) => {
     const m = p.moduleCode
@@ -248,7 +372,11 @@ export function businessRoutes(r: Register) {
         m,
       ),
     )
-    check(task.userId === c.actor.id, 'FORBIDDEN', 403)
+    check(
+      (b.targetUserId === undefined || id(b.targetUserId) === c.actor.id) && task.userId === c.actor.id,
+      'FORBIDDEN',
+      403,
+    )
     scope(c, { ...b, termId: task.termId }, m, true)
     const w = found(weeks(c, task.termId, m).find((x) => x.weekStart === task.weekStartDate))
     const state = toggle(c, w, task, b)
@@ -276,7 +404,8 @@ export function businessRoutes(r: Register) {
         '学期累计',
         '个人参与周数',
         ...x.kpi.monthly.map((v) => v.yearMonth),
-        ...x.weekRules.map((w) => 'W' + w.weekNo + ' ' + w.weekStart),
+        ...x.weekRules.map((w) => w.weekLabel + ' ' + w.weekStart),
+        '已修订周',
         notice,
       ],
       ...x.rows.map((v) => [
@@ -289,6 +418,10 @@ export function businessRoutes(r: Register) {
         ...v.weeks.map((y) =>
           !y.participating ? '未参与' : y.isFuture ? '待开启(0%)' : pct(y.weekProgress),
         ),
+        v.weeks
+          .filter((y) => y.revisionNo)
+          .map((y) => y.weekStart + ' v' + y.revisionNo)
+          .join('、'),
         '',
       ]),
     ])
@@ -301,25 +434,36 @@ export function businessRoutes(r: Register) {
           .at(-1),
       )
     const rows = c.db.all(
-      "select s.user_id,s.user_display_name,json_extract(s.detail_json,'$.user.title') title,s.week_start_date,s.submission_final_status,s.week_total_tasks,s.week_done_tasks,s.week_progress,s.month_progress,s.term_progress,s.month_week_count,s.term_week_count,s.snapshot_at from weekly_snapshots s join users u on u.id=s.user_id where u.status='ACTIVE' and u.is_student=1 and term_id=? and module_code=? and week_start_date=?",
+      "select s.id snapshot_id,s.revision_no,s.user_id,s.user_display_name,json_extract(s.detail_json,'$.user.title') title,s.week_start_date,s.submission_final_status,s.week_total_tasks,s.week_done_tasks,s.week_progress,s.month_progress,s.term_progress,s.month_week_count,s.term_week_count,s.snapshot_at from effective_snapshots s join users u on u.id=s.user_id where u.status='ACTIVE' and u.is_student=1 and term_id=? and module_code=? and week_start_date=? order by u.sort_order,u.id",
       t.id,
       p.moduleCode,
       w.weekStart,
     )
     if (b.format === 'csv')
-      return csv(c, [
-        ['姓名', '岗位', '状态', '学期累计', '个人参与周数', '月进度', '周进度', notice],
-        ...rows.map((x) => [
-          x.userDisplayName,
-          x.title,
-          x.submissionFinalStatus,
-          pct(x.termProgress),
-          x.termWeekCount,
-          pct(x.monthProgress),
-          pct(x.weekProgress),
-          '',
-        ]),
-      ])
-    return { notice, rows, count: rows.length, avgWeekProgress: mean(rows.map((x) => x.weekProgress)) }
+      return csv(
+        c,
+        [
+          ['姓名', '岗位', '状态', '学期累计', '个人参与周数', '月进度', '周进度', '修订版本', notice],
+          ...rows.map((x) => [
+            x.userDisplayName,
+            x.title,
+            x.submissionFinalStatus,
+            pct(x.termProgress),
+            x.termWeekCount,
+            pct(x.monthProgress),
+            pct(x.weekProgress),
+            x.revisionNo,
+            '',
+          ]),
+        ],
+        w.weekLabel + '-' + w.weekStart + '.csv',
+      )
+    return {
+      notice,
+      week: w,
+      rows,
+      count: rows.length,
+      avgWeekProgress: mean(rows.map((x) => x.weekProgress)),
+    }
   })
 }

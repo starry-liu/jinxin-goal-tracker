@@ -1,4 +1,5 @@
-import { found, member, type Ctx, type Row } from '../core.js'
+import { policy } from './layers.service.js'
+import { isModuleDirector, found, member, type Ctx, type Row } from '../core.js'
 import type { Week, Submission, Task } from '../../shared/types.js'
 import { date, at, add } from './calendar.service.js'
 import { effective, readSub, deriveSubmission, roster, started } from './participation.service.js'
@@ -33,6 +34,8 @@ export function ledger<Full extends boolean = true>(
   const frozenKeys = new Set<string>(
     term.isArchived && saved.length ? JSON.parse(saved.at(-1)!.detailJson).weekKeys : [],
   )
+  const resolve = full && ws.length ? policy(c, batch.ws, u) : null
+  const director = enabled && term.isCurrent && isModuleDirector(c.actor, m)
   const cells = ws.map((w): Row => {
     const snapshot = snapshots.get(w.weekStart),
       frozen = snapshot && JSON.parse(snapshot.detailJson)
@@ -51,9 +54,9 @@ export function ledger<Full extends boolean = true>(
         ? frozenKeys.has(w.weekStart)
         : !!term.activatedAt && !!period && !s.isExempt
     const submitted = participating && !!s.submittedAt
-    const weekGoals = frozen?.weekGoals ?? (participating && full ? (batch.goals.get(s.id!) ?? []) : [])
+    const weekGoals = frozen?.weekGoals ?? (full ? (batch.goals.get(s.id!) ?? []) : [])
     const dailyTasks =
-      frozen?.dailyTasks ?? (participating && (full || submitted) ? (batch.tasks.get(s.id!) ?? []) : [])
+      frozen?.dailyTasks ?? (full || (participating && submitted) ? (batch.tasks.get(s.id!) ?? []) : [])
     const valid: Task[] = submitted ? dailyTasks : []
     const total = snapshot?.weekTotalTasks ?? valid.length,
       done = snapshot?.weekDoneTasks ?? valid.filter((x) => x.isCompleted).length
@@ -63,7 +66,24 @@ export function ledger<Full extends boolean = true>(
     const isFuture = !w.sealedAt && (projection || w.weekStart > today),
       isSealed = !!w.sealedAt,
       mode = planWindow(now, w, s)
-    const edit = !!self && participating && !isSealed && !mode.endsWith('LOCKED')
+    const locks = resolve?.(w, s, !!term.isCurrent && participating)
+    if (locks && frozen?.automaticLocks)
+      for (const k of Object.keys(locks) as (keyof typeof locks)[])
+        locks[k].automaticAt = frozen.automaticLocks[k]
+    const edit = !!(locks?.L3.canEdit || locks?.L4.canEdit)
+    const up = batch.upper.get(w.yearMonth)
+    const blocking = locks
+      ? [
+          locks.L1.locked && !up?.termGoals.length && 'L1',
+          locks.L2.locked && !up?.monthGoals.length && 'L2',
+          locks.L3.locked && !weekGoals.length && 'L3',
+          locks.L4.locked &&
+            (!dailyTasks.length ||
+              (w.requireDailyEachDay &&
+                s.requiredDates.some((d) => !dailyTasks.some((x: Task) => x.taskDate === d)))) &&
+            'L4',
+        ].filter(Boolean)
+      : []
     const canCheckDaily = !!self && submitted && !isSealed && now < w.weekLockAt
     const todayCutoffAt = at(today, w.dailyCutoffTime),
       todayWarnAt = todayCutoffAt - w.dailyWarnLeadMinutes * 60000
@@ -128,7 +148,7 @@ export function ledger<Full extends boolean = true>(
     const submission = {
       revision: s.revision,
       status: isSealed ? 'FINAL_LOCKED' : s.status,
-      submittedAt: participating ? s.submittedAt : null,
+      submittedAt: s.submittedAt,
       isLate: s.isLate,
       unlockKind: s.unlockKind,
       unlockExpiresAt: s.unlockExpiresAt,
@@ -140,27 +160,35 @@ export function ledger<Full extends boolean = true>(
       isExempt: !participating,
     } satisfies WorkbenchWeekDTO['submission']
     const permissions = {
-      canEditUpperGoals: !!self && !isSealed && now < w.weekLockAt,
+      canRevise: !!(director && snapshot),
+      canSubmitForUser: !!(director && participating && !submitted && !isSealed && s.isLate),
+      blockedLevels: blocking,
+      canEditUpperGoals: !!(locks?.L1.canEdit || locks?.L2.canEdit),
       canEditWeekStructure: edit,
-      canSubmitWeek: edit && !submitted,
+      canSubmitWeek:
+        !!self && participating && !submitted && !mode.endsWith('LOCKED') && !blocking.length,
       canCheckDaily,
       canUnlock:
-        !!c.actor.isAdmin &&
-        !!term.isCurrent &&
-        participating &&
-        !isSealed &&
-        s.status === 'LATE_LOCKED',
-      lockReason: edit
-        ? null
-        : !participating
-          ? 'NOT_PARTICIPATING'
-          : isSealed
-            ? 'WEEK_FINAL_LOCKED'
-            : !self
-              ? 'READ_ONLY'
-              : mode,
+        director && !!term.isCurrent && participating && !isSealed && s.status === 'LATE_LOCKED',
+      lockReason: blocking.length
+        ? 'PLAN_LOCKED'
+        : edit
+          ? null
+          : !participating
+            ? 'NOT_PARTICIPATING'
+            : isSealed
+              ? 'WEEK_FINAL_LOCKED'
+              : !self
+                ? 'READ_ONLY'
+                : mode,
     }
     return {
+      locks,
+      monthWeekIndex: w.monthWeekIndex,
+      monthWeekNo: w.monthWeekNo,
+      weekLabel: w.weekLabel,
+      snapshotId: snapshot?.id,
+      revisionNo: snapshot?.revisionNo,
       weekNo: w.weekNo,
       weekStart: w.weekStart,
       weekEnd: add(w.weekStart, 6),
@@ -191,7 +219,9 @@ export function ledger<Full extends boolean = true>(
       },
       ...(full
         ? {
-            ...(isSealed ? (frozen ?? { termGoals: [], monthGoals: [] }) : batch.upper.get(w.yearMonth)),
+            ...(isSealed
+              ? (frozen ?? { termGoals: [], monthGoals: [] })
+              : batch.upper.get(w.yearMonth)),
             rule: frozen?.rule ? { ...w, ...frozen.rule } : w,
             submission,
             weekGoals,
@@ -217,7 +247,10 @@ export function ledger<Full extends boolean = true>(
       month = included.filter((y) => y.yearMonth === x.yearMonth)
     const through = (a: Row[]) =>
       periodProgress(
-        a.map((y) => ({ participating: true, weekProgress: y.weekNo <= x.weekNo ? y.weekProgress : 0 })),
+        a.map((y) => ({
+          participating: true,
+          weekProgress: y.weekNo <= x.weekNo ? y.weekProgress : 0,
+        })),
       )
     const snap = x.snapshot
     x.participation.monthWeekCount = snap?.monthWeekCount ?? month.length
@@ -251,7 +284,7 @@ export function ledger<Full extends boolean = true>(
       weeks: a.map((x) => x.weekNo),
       isSealed: sealed,
       isFuture: a.every((x) => x.isFuture),
-      canEdit: !!self && !sealed,
+      canEdit: a.some((x) => x.locks?.L2.canEdit),
       ...stats(a),
       ...(full ? batch.upper.get(yearMonth) : {}),
     }
@@ -279,6 +312,7 @@ export function snapshotWeek(c: Ctx, w: Week) {
       user,
       yearMonth: w.yearMonth,
       rule: w,
+      automaticLocks: Object.fromEntries(Object.entries(x.locks).map(([k, v]) => [k, v.automaticAt])),
       submission: x.submission,
       participation: x.participation,
       weekKeys: data.weeks.filter((y) => y.participating).map((y) => y.weekStart),

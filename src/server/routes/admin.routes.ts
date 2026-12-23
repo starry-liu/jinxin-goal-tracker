@@ -1,7 +1,7 @@
 import type { NotificationLogDTO, AuditLogDTO } from '../../shared/types.js'
 import { auditDetail, notificationDetail } from '../services/logs.service.js'
 import type { Register } from '../app.js'
-import { audit, str, check, id, flag, found, iso, setting, type Ctx, type Row } from '../core.js'
+import { hash, audit, str, check, id, flag, found, iso, setting, type Ctx, type Row } from '../core.js'
 import { modules } from '../../shared/types.js'
 import { password, publicUser } from './auth.routes.js'
 import { moduleChange, moduleView, termInfo, saveTerm } from '../services/config.service.js'
@@ -16,15 +16,26 @@ function manage(c: Ctx, b: Row, userId?: number) {
   const { db, now } = c
   const old = userId ? found(db.one('select * from users where id=?', userId)) : undefined
   const previous = old ? publicUser(c, old) : null
+  const isCoach = flag(b.isCoach ?? old?.isCoach ?? false)
+  const removedRoles =
+    isCoach && previous && !previous.isCoach
+      ? [
+          ...(previous.isStudent ? ['STUDENT'] : []),
+          ...(previous.isAdmin ? ['ADMIN'] : []),
+          ...previous.directorModules,
+        ]
+      : []
+  const roleVersion = hash([userId, old?.sessionVersion, removedRoles])
   const fields: Row = {
+    isCoach,
     username: str(b.username ?? old?.username, 100),
     displayName: str(b.displayName ?? old?.displayName, 80),
     title: b.title ?? old?.title ?? '',
     avatarBg: b.avatarBg ?? old?.avatarBg ?? 'bg-indigo-600',
     mobile: b.mobile ?? old?.mobile ?? '',
     status: b.status ?? old?.status ?? 'ACTIVE',
-    isAdmin: flag(b.isAdmin ?? old?.isAdmin ?? false),
-    isStudent: flag(b.isStudent ?? old?.isStudent ?? true),
+    isAdmin: flag(b.isAdmin ?? (!isCoach && old?.isAdmin) ?? false),
+    isStudent: flag(b.isStudent ?? (isCoach ? false : (old?.isStudent ?? true))),
     updatedAt: now,
   }
   check(
@@ -35,15 +46,28 @@ function manage(c: Ctx, b: Row, userId?: number) {
       (!fields.mobile || /^1[3-9]\d{9}$/.test(fields.mobile)) &&
       ['ACTIVE', 'DISABLED'].includes(fields.status),
   )
-  const dirs = b.directorModules ?? previous?.directorModules ?? []
+  const dirs = b.directorModules ?? (isCoach ? [] : (previous?.directorModules ?? []))
   check(
     Array.isArray(dirs) && dirs.every((x) => modules.includes(x)) && new Set(dirs).size === dirs.length,
   )
   const dirChanged = [...dirs].sort().join() !== previous?.directorModules.join()
   if (userId === c.actor.id) check(fields.status === 'ACTIVE' && fields.isAdmin, 'FORBIDDEN', 403)
+  check(!isCoach || (!fields.isAdmin && !fields.isStudent && !dirs.length))
+  if (b.previewOnly) return { removedRoles, roleVersion }
+  if (removedRoles.length)
+    check(
+      b.confirmRoleChange === true && b.roleVersion === roleVersion,
+      'ROLE_CONFIRMATION_REQUIRED',
+      409,
+      { removedRoles, roleVersion },
+    )
+  if (fields.isStudent && fields.status === 'ACTIVE' && (!old?.isStudent || old.status !== 'ACTIVE'))
+    fields.sortOrder = db.one('select coalesce(max(sort_order),0)+10 n from users')!.n
   if (old) {
+    if (dirChanged) db.run('delete from module_directors where user_id=?', userId)
     const revoke =
-      dirChanged || ['username', 'status', 'isAdmin', 'isStudent'].some((k) => old[k] !== fields[k])
+      dirChanged ||
+      ['username', 'status', 'isAdmin', 'isStudent', 'isCoach'].some((k) => old[k] !== fields[k])
     db.update(
       'users',
       {
@@ -61,7 +85,6 @@ function manage(c: Ctx, b: Row, userId?: number) {
       createdAt: now,
     })
   if (dirChanged) {
-    db.run('delete from module_directors where user_id=?', userId)
     for (const moduleCode of dirs) db.insert('module_directors', { userId, moduleCode, createdAt: now })
   }
   check(
@@ -85,7 +108,7 @@ export function adminRoutes(r: Register) {
   r('GET', a + '/users', (c, b) => {
     const term = c.db.one('select id from terms where is_current=1')
     return c.db
-      .all('select * from users order by id')
+      .all('select * from users order by sort_order,id')
       .filter(
         (u) =>
           (!b.status || u.status === b.status) &&
@@ -133,7 +156,10 @@ export function adminRoutes(r: Register) {
       .map((x) => x.userId)
     for (const userId of new Set([...next, ...old])) {
       if (next.includes(userId))
-        found(db.one("select id from users where id=? and status='ACTIVE'", userId))
+        check(
+          !found(db.one("select id,is_coach from users where id=? and status='ACTIVE'", userId))
+            .isCoach,
+        )
       if (next.includes(userId) === old.includes(userId)) continue
       if (next.includes(userId)) db.insert('module_directors', { userId, moduleCode, createdAt: c.now })
       else db.run('delete from module_directors where module_code=? and user_id=?', moduleCode, userId)
@@ -187,7 +213,11 @@ export function adminRoutes(r: Register) {
   })
   r('GET', a + '/backups/:filename/download', (c, _b, p) => {
     const pass = c.headers['x-admin-password']
-    check(typeof pass === 'string' && bcrypt.compareSync(pass, c.user.passwordHash), 'UNAUTHORIZED', 401)
+    check(
+      typeof pass === 'string' && bcrypt.compareSync(pass, c.user.passwordHash),
+      'UNAUTHORIZED',
+      401,
+    )
     const f = found(c.db.list().find((x) => x.filename === p.filename))
     const path = join(c.db.backups, f.filename)
     c.db.verify(path)

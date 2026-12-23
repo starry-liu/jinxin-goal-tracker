@@ -1,4 +1,5 @@
 import { test, expect } from 'vitest'
+import { at } from '../src/server/services/calendar.service.js'
 import { fixture, start, plus, hook, reports } from './fixture.js'
 import { createApp } from '../src/server/app.js'
 import { mkdirSync, copyFileSync } from 'node:fs'
@@ -6,14 +7,32 @@ import { join } from 'node:path'
 test('Restored copy keeps business records, scheduler and external sending isolated', async () => {
   const f = await fixture()
   await f.init()
-  const u = await f.student()
+  const u = await f.student('Alice', { directorModules: ['career'] })
   await f.config({ studentWebhookUrl: hook })
   await f.term()
+  await f.config({ termId: 1, monthLockOverrides: { '2027-02': at(plus(22)) } })
+  await f.post(
+    '/locks/career',
+    {
+      termId: 1,
+      targetScope: 'USER',
+      targetUserId: u.id,
+      levels: ['L3'],
+      weekStart: plus(14),
+      action: 'LOCKED',
+      reason: '恢复核验',
+    },
+    u.token,
+  )
   f.set(start, '09:00')
   const x = await f.submit(u.token)
   await f.toggle(u.token, x)
   f.set(plus(5))
   await f.get(reports + '/summary')
+  const path = reports + '/snapshots/1/revisions'
+  const body = { prevRevisionNo: 0, reason: '修订历史文字', termGoals: ['更正'] }
+  const { previewVersion } = await f.post(path + '/preview', body, u.token)
+  await f.post(path, { ...body, previewVersion, confirmedTaskIds: [] }, u.token)
   const tables = [
     'users',
     'week_submissions',
@@ -23,9 +42,13 @@ test('Restored copy keeps business records, scheduler and external sending isola
     'participation_periods',
     'week_rules',
     'processed_events',
+    'period_lock_rules',
+    'lock_overrides',
+    'weekly_snapshot_revisions',
   ]
   const counts = (db: any) => tables.map((t) => db.one('select count(*) n from ' + t).n)
   const before = counts(f.db)
+  expect(before.slice(-3)).toEqual([1, 1, 1])
   const { filename } = await f.post('/admin/backups', {})
   const dir = join(f.dir, 'restore-check')
   mkdirSync(dir)
@@ -42,6 +65,9 @@ test('Restored copy keeps business records, scheduler and external sending isola
   })
   try {
     expect(counts(copy.db)).toEqual(before)
+    for (const name of tables.slice(-3))
+      expect(copy.db.all('select * from ' + name)).toEqual(f.db.all('select * from ' + name))
+    expect(copy.db.raw.pragma('user_version', { simple: true })).toBe(4)
     expect(copy.db.raw.pragma('integrity_check', { simple: true })).toBe('ok')
     expect(copy.db.raw.pragma('foreign_key_check')).toEqual([])
     expect(copy.db.one('select week_progress,week_done_tasks from weekly_snapshots')).toEqual({

@@ -16,7 +16,7 @@ const localTime = new Intl.DateTimeFormat('en-GB', {
 const timestamp = (time: number) => date(time) + ' ' + localTime.format(time)
 export function eventDetail(
   type: string,
-  weekNo: number,
+  weekNo: string,
   time: number,
   total: number,
   unfinished: number,
@@ -24,7 +24,7 @@ export function eventDetail(
   skip: boolean,
 ) {
   if (type === 'TEST') return '机器人连接测试'
-  const prefix = '第' + weekNo + '周'
+  const prefix = weekNo
   const day = date(time).slice(5)
   if (missing || skip)
     return (
@@ -62,9 +62,8 @@ export function auditDetail(action: string, d: Row) {
     case 'MODULE_CONFIG_UPDATE':
       if (d.deadlineAt != null && d.currentWeek?.deadlineAt != null)
         return (
-          '第' +
-          Number(d.currentWeek.weekNo) +
-          '周统一延期，原截止 ' +
+          (d.currentWeek.weekLabel ?? '第' + d.currentWeek.weekNo + '周') +
+          '统一延期，原截止 ' +
           timestamp(d.currentWeek.deadlineAt) +
           '，新截止 ' +
           timestamp(d.deadlineAt) +
@@ -81,6 +80,16 @@ export function auditDetail(action: string, d: Row) {
         (d.affected?.length ?? 0) +
         ' 周'
       )
+    case 'LAYER_LOCK':
+      return d.weekLabel + ' ' + d.next.level + ' ' + d.action
+    case 'DIRECTOR_CORRECTION':
+      return (d.weekLabel ?? d.yearMonth) + ' 总监修订'
+    case 'DIRECTOR_SUBMIT':
+      return d.weekLabel + ' 总监代交'
+    case 'SNAPSHOT_REVISION':
+      return d.weekLabel + ' 历史修订 v' + d.revisionNo
+    case 'ROSTER_ORDER':
+      return '调整学员排序'
     case 'USER_SAVE':
       return (
         (d.before ? '更新' : '新建') +
@@ -101,20 +110,22 @@ export function auditDetail(action: string, d: Row) {
       return '调整参与区间 ' + (Array.isArray(d) ? d.length : 0) + ' 条'
     case 'DIRECTORS':
       return '总监人数 ' + d.old.length + ' → ' + d.next.length
+    case 'TIMEOUT':
+      return (d.weekLabel ?? '') + '到期未交，锁定计划'
+    case 'WEEK_SEAL':
+      return (d.weekLabel ?? '') + '封周并冻结考核结果'
     case 'TASK_RESET':
-      return '确认清除打卡 ' + d.taskIds.length + ' 项'
+      return (d.weekLabel ?? '') + '确认清除打卡 ' + d.taskIds.length + ' 项'
     case 'NOTIFICATION_REVIEW':
       return (d.delivered ? '核对已送达' : '核对未送达') + (d.invalidated ? '，原事件已失效' : '')
     case 'SUBMISSION_UNLOCK':
-      return '开放填报 ' + Number(d.hours) + ' 小时（不超过封周）'
+      return (d.weekLabel ?? '') + '开放填报 ' + Number(d.hours) + ' 小时（不超过封周）'
     default:
       return (
         (
           {
             BACKUP: '手工创建并校验在线备份',
             DOWNLOAD: '二次验密下载备份',
-            WEEK_SEAL: '封周并冻结考核结果',
-            TIMEOUT: '到期未交，锁定计划',
             EXEMPT: '当周无可执行日，免考',
             PASSWORD_CHANGED: '本人改密',
             RESET_PASSWORD: '管理员重置密码',

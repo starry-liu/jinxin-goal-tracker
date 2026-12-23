@@ -50,7 +50,12 @@ test('B11 四级缺项、非法日期、已交依赖、事务回滚及宽松规�
   ).toBe('INVALID_INPUT')
   const x = await f.submit(token, start, { dailyTasks: [{ content: '行动', taskDate: start }] })
   expect(
-    await f.put(base + '/upper-goals', { ...plan(x), yearMonth: '2027-01', monthGoals: [] }, token, 400),
+    await f.put(
+      base + '/upper-goals',
+      { ...plan(x), yearMonth: '2027-01', monthGoals: [] },
+      token,
+      400,
+    ),
   ).toBe('PLAN_INCOMPLETE')
   expect(
     await f.submit(
@@ -97,7 +102,7 @@ test('B13 无单、草稿、解锁未交补封幂等，保留前周贡献', asyn
   const w = plus(7)
   await f.put(base + '/week/' + w, plan(await f.read(a.token, w)), a.token)
   f.set(plus(11), '18:00')
-  await f.post(admin + '/submissions/unlock', {
+  await f.authorize({
     termId: 1,
     moduleCode: 'career',
     weekStart: w,
@@ -107,9 +112,9 @@ test('B13 无单、草稿、解锁未交补封幂等，保留前周贡献', asyn
   for (let i = 0; i < 2; i++) {
     const s = await f.get(reports + '/snapshots')
     expect(s.rows).toHaveLength(3)
-    expect(s.rows.every((x: Row) => x.weekProgress === 0 && x.submissionFinalStatus === 'MISSING')).toBe(
-      true,
-    )
+    expect(
+      s.rows.every((x: Row) => x.weekProgress === 0 && x.submissionFinalStatus === 'MISSING'),
+    ).toBe(true)
   }
   expect((await f.read(token, w)).progress.termProgress).toBe(1.7)
   const y = await f.read(a.token, w)
@@ -148,6 +153,7 @@ test('B15 修改名称、规则和上层目标，封存细节及 CSV 保留旧�
   f.set(plus(5))
   await f.patch(admin + '/users/' + id, { displayName: '新姓名' })
   await f.config({ dailyCutoffTime: '21:00' })
+  await f.openUpper(id)
   await f.submit(token, plus(7), { termGoals: ['新目标'], monthGoals: ['新月目标'] })
   const y = await f.get(reports + '/students/' + id + '/detail?weekStart=' + start)
   expect(y.termGoals[0].content).toBe('学期目标')

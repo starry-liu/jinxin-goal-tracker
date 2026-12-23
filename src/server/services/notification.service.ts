@@ -3,7 +3,8 @@ import { found, check, iso, hash, visible, setting, audit, type Ctx, type Row } 
 import type { Week, ClockProvider } from '../../shared/types.js'
 import { splitLines, webhook, type Transport, type Line } from './wecom.service.js'
 import { date, day } from './calendar.service.js'
-import { roster, readSub } from './participation.service.js'
+import { evaluate, missingLevels } from './layers.service.js'
+import { weeks, effective, roster, readSub } from './participation.service.js'
 import { eventDetail } from './logs.service.js'
 import { lower } from './goals.service.js'
 export const switches: Record<string, string> = {
@@ -15,6 +16,15 @@ export const switches: Record<string, string> = {
 const channels = ['STUDENT_GROUP', 'DIRECTOR_GROUP']
 const hook = (cfg: Row, ch: string) =>
   ch === channels[0] ? cfg.studentWebhookUrl : cfg.directorWebhookUrl
+function eligible(c: Ctx, w: Week, u: number, type: string) {
+  const p = roster(c, w).find((x) => x.userId === u)
+  if (!p) return false
+  const s = effective(readSub(c, w, u, p), c.now)
+  if (s.submittedAt || s.isExempt) return false
+  if (type === 'PLAN_DEADLINE') return s.status === 'LATE_LOCKED'
+  const locks = evaluate(c, w, u, s)
+  return c.now < s.deadlineAt && !missingLevels(c, w, u, s).some((l) => locks[l].locked)
+}
 export function eventLines(c: Ctx, w: Week, type: string, time: number) {
   const lines: Line[] = []
   for (const p of roster(c, w, time)) {
@@ -25,7 +35,11 @@ export function eventLines(c: Ctx, w: Week, type: string, time: number) {
     let label = '',
       mention = false
     if (type === 'PLAN_REMIND' || type === 'PLAN_DEADLINE') {
-      if (s.submittedAt || (type === 'PLAN_REMIND' ? s.deadlineAt <= time : s.deadlineAt > time))
+      if (
+        !eligible(c, w, u.id, type) ||
+        s.submittedAt ||
+        (type === 'PLAN_REMIND' ? s.deadlineAt <= time : s.deadlineAt > time)
+      )
         continue
       label =
         type === 'PLAN_DEADLINE' ? '逾期未交' : s.unlockKind === 'ONBOARDING' ? '宽限待填' : '待提交'
@@ -56,11 +70,15 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
   if (!test && (!cfg.isEnabled || !cfg[switches[type]])) return []
   const missing = missed && type === 'DAILY_REPORT',
     skip = missed && type.startsWith('PLAN')
-  const lines = test ? [{ text: '机器人连接测试' }] : missing || skip ? [] : eventLines(c, w, type, time)
+  const lines = test
+    ? [{ text: '机器人连接测试' }]
+    : missing || skip
+      ? []
+      : eventLines(c, w, type, time)
   if (!test && !missed && !lines.length) return []
   const detail = eventDetail(
     type,
-    w.weekNo,
+    w.weekLabel,
     time,
     lines.length,
     lines.filter((x) => x.mention).length,
@@ -89,6 +107,7 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
     const robotRef = hash(webhook(url))
     const title =
       cfg.moduleName +
+      (test ? '' : ' ' + w.weekLabel) +
       ' ' +
       (channel === channels[1] ? '督导 ' : '') +
       (
@@ -250,18 +269,11 @@ export class Queue {
     )
       return skip('渠道已关闭或合并')
     const student = (id: number) => {
-      if (
-        r.notifyType === 'PLAN_REMIND' &&
-        db.one(
-          'select 1 from week_submissions where term_id=? and module_code=? and user_id=? and week_start_date=? and (submitted_at is not null or is_exempt=1 or deadline_at<=?)',
-          r.termId,
-          r.moduleCode,
-          id,
-          p.weekStart,
-          iso(now),
-        )
-      )
-        return
+      if (r.notifyType.startsWith('PLAN')) {
+        const ctx = { ...this.c, now },
+          week = weeks(ctx, r.termId, r.moduleCode).find((x) => x.weekStart === p.weekStart)
+        if (!week || !eligible(ctx, week, id, r.notifyType)) return
+      }
       return db.one('select mobile from users where id=? and ' + visible, id)
     }
     let payload
@@ -273,6 +285,19 @@ export class Queue {
       )
       if (!bodies.length || bodies.some((b) => b.status === 'SKIPPED')) return skip('正文已取消')
       if (bodies.length !== p.total || bodies.some((b) => b.status !== 'SUCCESS')) return
+      if (r.channel === channels[1] && r.notifyType.startsWith('PLAN')) {
+        const rows = db.all(
+          "select payload_json from notification_logs where json_extract(payload_json,'$.batch')=? and channel=? and message_kind='MARKDOWN'",
+          p.batch,
+          r.channel,
+        )
+        if (
+          !rows.some((b) =>
+            JSON.parse(b.payloadJson).rows.some((x: Line) => x.userId && student(x.userId)),
+          )
+        )
+          return skip('已无适用学员')
+      }
       const phones: string[] = []
       for (const id of p.targets) {
         const user =

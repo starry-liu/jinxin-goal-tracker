@@ -97,7 +97,34 @@ export async function fixture(transport: Transport = async () => 'SUCCESS', live
     const { previewVersion } = await post(m + '/preview', b)
     return put(m, { ...b, previewVersion })
   }
+  let director: string | undefined
+  async function openUpper(targetUserId: number) {
+    director ??= (await student('UnlockDirector', { isStudent: false, directorModules: ['career'] }))
+      .token
+    for (const level of ['L1', 'L2'])
+      await post(
+        '/locks/career',
+        {
+          termId: 1,
+          targetScope: 'USER',
+          targetUserId,
+          yearMonth: '2027-01',
+          levels: [level],
+          action: 'UNLOCKED',
+          durationHours: 12,
+          reason: '开放上级目标维护',
+        },
+        director,
+      )
+  }
+  async function authorize(b: Row) {
+    director ??= (await student('UnlockDirector', { isStudent: false, directorModules: ['career'] }))
+      .token
+    return post('/locks/career/unlock', { ...b, reason: b.reason || '核准补交' }, director)
+  }
   return {
+    openUpper,
+    authorize,
     get db() {
       return instance.db
     },

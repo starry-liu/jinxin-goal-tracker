@@ -1,3 +1,8 @@
 *.sh text eol=lf
 Dockerfile text eol=lf
 *.sql text eol=lf
+# Build inputs copied into the shell or emitted as multiline SQL literals.
+/index.html text eol=lf
+/public/favicon.svg text eol=lf
+/public/manifest.webmanifest text eol=lf
+/src/server/**/*.ts text eol=lf

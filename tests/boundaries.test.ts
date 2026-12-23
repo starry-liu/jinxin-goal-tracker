@@ -9,6 +9,11 @@ test('截止后首个操作是只读预览，保存与试算一致', async () =>
   expect(pre.people[0].status).toBe('LATE_LOCKED')
   expect(f.db.all('select * from week_submissions')).toHaveLength(0)
   await f.put(mod, { ...b, previewVersion: pre.previewVersion })
+  expect(pre.people[0].blockedLevels).toEqual(['L1', 'L2'])
+  const x = await f.read(token)
+  expect(x.permissions.canSubmitWeek).toBe(false)
+  expect(x.locks.L4.canEdit).toBe(true)
+  await f.openUpper(x.targetUser.id)
   expect((await f.read(token)).permissions.canSubmitWeek).toBe(true)
 })
 test('到期写入被拒也不能回滚已补封旧周', async () => {

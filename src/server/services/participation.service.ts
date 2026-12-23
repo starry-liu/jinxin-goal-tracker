@@ -1,10 +1,12 @@
 import type { Submission, Week } from '../../shared/types.js'
 import { audit, check, found, iso, type Ctx, type Row } from '../core.js'
-import { at, add } from './calendar.service.js'
+import { weekIdentity, at, add } from './calendar.service.js'
+export const realPlan =
+  '(s.submitted_at is not null or exists(select 1 from week_goals g where g.submission_id=s.id) or exists(select 1 from daily_tasks d where d.submission_id=s.id))'
 export function weeks({ db }: Ctx, t: number, m: string): Week[] {
   return db
     .all(
-      `select w.*,exists(select 1 from week_submissions s where s.term_id=w.term_id and s.module_code=w.module_code and s.week_start_date=w.week_start_date) has_plan
+      `select w.*,exists(select 1 from week_submissions s where s.term_id=w.term_id and s.module_code=w.module_code and s.week_start_date=w.week_start_date and ${realPlan}) has_plan
  from week_rules w where term_id=? and module_code=? order by week_start_date`,
       t,
       m,
@@ -14,6 +16,12 @@ export function weeks({ db }: Ctx, t: number, m: string): Week[] {
       moduleCode: m,
       weekStart: r.weekStartDate,
       weekNo: i + 1,
+      ...weekIdentity(
+        r.weekStartDate,
+        Math.min(Math.floor((Number(r.weekStartDate.slice(8)) - 1) / 7) + 1, i + 1),
+      ),
+      weekGoalLockAt: r.weekGoalLockAt,
+      normalDeadlineAt: r.normalDeadlineAt,
       yearMonth: r.weekStartDate.slice(0, 7),
       openAt: at(add(r.weekStartDate, -2)),
       remindAt: r.remindAt,
@@ -26,9 +34,9 @@ export function weeks({ db }: Ctx, t: number, m: string): Week[] {
       ...JSON.parse(r.ruleJson),
     }))
 }
-// Saturday opens editing. Assessment starts on Monday or when a plan is saved.
+// Only real plans inside the original Saturday window start an assessment before Monday.
 export function started(weekStart: string, asOf: number, hasPlan: boolean) {
-  return at(weekStart) <= asOf || hasPlan
+  return at(weekStart) <= asOf || (hasPlan && at(add(weekStart, -2)) <= asOf)
 }
 export const key = (w: Week) => [w.termId, w.moduleCode, w.weekStart] as const
 export const whereWeek = 'term_id=? and module_code=? and week_start_date=?'
@@ -40,7 +48,7 @@ export function roster(c: Ctx, w: Week, time = c.now) {
       (seal ? '<' : '<=') +
       '? and (ends_at is null or ends_at' +
       (seal ? '>=' : '>') +
-      '?)',
+      '?) order by (select sort_order from users where id=user_id),user_id',
     w.termId,
     w.moduleCode,
     x,
@@ -112,10 +120,22 @@ export function align(c: Ctx, w: Week, u: number, s: Submission) {
   const e = effective(s, c.now)
   if (e.status !== s.status) {
     const id = persist(c, w, u, s, { status: e.status, isLate: true })
-    audit(c, 'TIMEOUT', 'submission', id, { previous: s.unlockKind, deadline: s.deadlineAt })
+    audit(c, 'TIMEOUT', 'submission', id, {
+      weekLabel: w.weekLabel,
+      previous: s.unlockKind,
+      deadline: s.deadlineAt,
+    })
   }
 }
-export function grant(c: Ctx, w: Week, u: number, s: Submission, kind: string, hours = 24, reason = '') {
+export function grant(
+  c: Ctx,
+  w: Week,
+  u: number,
+  s: Submission,
+  kind: string,
+  hours = 24,
+  reason = '',
+) {
   const until = Math.min(w.weekLockAt, c.now + hours * 3600000),
     late = kind !== 'ONBOARDING'
   const id = persist(c, w, u, s, {
@@ -127,7 +147,18 @@ export function grant(c: Ctx, w: Week, u: number, s: Submission, kind: string, h
     unlockedBy: kind === 'ADMIN' ? c.actor.id : null,
     unlockReason: reason,
   })
-  audit(c, 'SUBMISSION_UNLOCK', 'submission', id, { kind, until, hours, reason })
+  audit(c, 'SUBMISSION_UNLOCK', 'submission', id, {
+    weekLabel: w.weekLabel,
+    kind,
+    until,
+    hours,
+    reason,
+    userId: u,
+    weekStart: w.weekStart,
+    termId: w.termId,
+    moduleCode: w.moduleCode,
+    deadlineAt: s.deadlineAt,
+  })
   return until
 }
 // Re-evaluate only this week's remaining work, never the original participation interval.
@@ -176,6 +207,16 @@ export function syncParticipants(c: Ctx, userId?: number, moduleCode?: string) {
         const row: Row = { termId: t.id, moduleCode: m.moduleCode, userId: u.id }
         if (active) {
           db.insert('participation_periods', { ...row, startsAt: now })
+          const first = weeks(c, t.id, m.moduleCode).find(
+            (x) => !x.sealedAt && x.weekLockAt > now && requiredDates(x, now).length,
+          )
+          if (first)
+            Object.assign(row, {
+              firstWeek: first.weekStart,
+              weekLabel: first.weekLabel,
+              exemptDates: first.dates.filter((x) => !requiredDates(first, now).includes(x)),
+              deadlineAt: first.deadlineAt,
+            })
           for (const w of ws) {
             const s = readSub(c, w, u.id, { startsAt: now })
             if (s.submittedAt) continue
@@ -184,7 +225,16 @@ export function syncParticipants(c: Ctx, userId?: number, moduleCode?: string) {
               row.kind = 'REACTIVATION'
               continue
             }
-            Object.assign(row, enterWeek(c, w, u.id, s))
+            const entry = enterWeek(c, w, u.id, s)
+            Object.assign(
+              row,
+              entry,
+              entry.exempt
+                ? { exemptReason: '入场时无执行日' }
+                : entry.expiresAt
+                  ? { deadlineAt: entry.expiresAt }
+                  : {},
+            )
           }
         } else {
           check(p!.startsAt <= now)
@@ -203,12 +253,12 @@ export function activeTerm(c: Ctx, id: number) {
   check(t.isCurrent && !t.isArchived, 'TERM_READ_ONLY', 409)
   return t
 }
-export function writable(c: Ctx, w: Week) {
+export function writable(c: Ctx, w: Week, u = c.actor.id) {
   activeTerm(c, w.termId)
   check(c.now < w.weekLockAt && !w.sealedAt, 'WEEK_FINAL_LOCKED', 409)
-  const p = roster(c, w).find((r) => r.userId === c.actor.id)
+  const p = roster(c, w).find((r) => r.userId === u)
   check(p, 'NOT_PARTICIPATING', 409)
-  const s = readSub(c, w, c.actor.id, p)
+  const s = readSub(c, w, u, p)
   check(!s.isExempt, 'NOT_PARTICIPATING', 409)
   return s
 }

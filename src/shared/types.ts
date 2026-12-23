@@ -3,7 +3,14 @@ export type ModuleCode = (typeof modules)[number]
 export interface ClockProvider {
   now(): number
 }
-export interface Week {
+export interface WeekIdentity {
+  monthWeekNo: number
+  monthWeekIndex: number
+  weekLabel: string
+}
+export interface Week extends WeekIdentity {
+  normalDeadlineAt: number
+  weekGoalLockAt: number
   termId: number
   moduleCode: string
   weekStart: string
@@ -53,6 +60,8 @@ export interface Actor {
   avatarBg: string
   isAdmin: boolean
   isStudent: boolean
+  isCoach?: boolean
+  enabledDirectorModules?: string[]
   directorModules: string[]
 }
 export type MemberDTO = Pick<Actor, 'id' | 'displayName' | 'title' | 'avatarBg'>
@@ -111,7 +120,9 @@ export interface ProgressDTO {
   weekDoneCount: number
   weekTotalCount: number
 }
-export interface CellDTO extends LightDTO {
+export interface CellDTO extends LightDTO, WeekIdentity {
+  snapshotId?: number
+  revisionNo?: number
   weekStart: string
   weekNo: number
   yearMonth: string
@@ -140,7 +151,11 @@ export interface WorkbenchWeekDTO extends CellDTO, Partial<UpperGoalsDTO> {
     unlockReason?: string
     submissionFinalStatus: string | null
   }
+  locks: LayerLocks
   permissions: {
+    blockedLevels: Level[]
+    canRevise: boolean
+    canSubmitForUser: boolean
     canEditUpperGoals: boolean
     canEditWeekStructure: boolean
     canSubmitWeek: boolean
@@ -166,6 +181,8 @@ export interface WorkbenchWeekDTO extends CellDTO, Partial<UpperGoalsDTO> {
   }
 }
 export interface WorkbenchPanoramaDTO {
+  directors: { id: number; displayName: string }[]
+  missingDirector: boolean
   targetUser: MemberDTO & {
     joinNote: string
     joinedAt: number | null
@@ -182,7 +199,7 @@ export interface WorkbenchPanoramaDTO {
   weeks: WorkbenchWeekDTO[]
   switcher?: (MemberDTO & { light: string | null; label?: string; weekProgress?: number | null })[]
 }
-export interface WeeklyChartDTO {
+export interface WeeklyChartDTO extends WeekIdentity {
   weekNo: number
   weekStart: string
   yearMonth: string
@@ -217,6 +234,7 @@ export interface ReportWeekDTO extends CellDTO, Omit<Submission, 'requiredDates'
   daily?: DailyDTO[]
 }
 export interface ReportPanoramaDTO {
+  execution: ExecutionDTO
   notice: string
   term: TermDTO
   focusWeek: Week
@@ -273,4 +291,175 @@ export interface BackupDTO {
   size: number
   verified: boolean
   verifiedAt: number | null
+}
+export type Level = 'L1' | 'L2' | 'L3' | 'L4'
+export interface LayerLock {
+  source: string
+  automaticAt: number
+  expiresAt: number | null
+  nextChangeAt: number | null
+  locked: boolean
+  canEdit: boolean
+  canCorrect: boolean
+  scope: 'ALL' | 'USER' | null
+}
+export type LayerLocks = Record<Level, LayerLock>
+export interface RosterDTO {
+  students: (MemberDTO & { sortOrder: number })[]
+  rosterVersion: string
+}
+export interface ExecutionDTO extends WeekIdentity {
+  weekEnd: string
+  weekNo: number
+  weekStart: string
+  normalDeadlineAt: number
+  extendedDeadlineAt: number | null
+  weekLockAt: number
+  directors: { id: number; displayName: string }[]
+  missingDirector: boolean
+  groups: Record<'submitted' | 'overdue' | 'onboarding' | 'makeup' | 'pending' | 'excluded', number[]>
+  counts: Record<string, number>
+}
+export interface GrantLogDTO {
+  createdAt: number
+  operatorId: number | null
+  action: string
+  level?: Level
+  userId: number | null
+  scope: 'ALL' | 'USER'
+  expiresAt: number | null
+  reason: string
+}
+export interface LockRequest {
+  termId: number
+  targetScope: 'ALL' | 'USER'
+  targetUserId?: number
+  levels: Level[]
+  weekStart?: string
+  yearMonth?: string
+  action: 'LOCKED' | 'UNLOCKED' | 'DEFAULT'
+  durationHours?: 12 | 24 | null
+  reason: string
+  previewVersion?: string
+}
+export interface SnapshotRevisionRequest {
+  snapshotId: number
+  prevRevisionNo: number
+  reason: string
+  previewVersion?: string
+  confirmedTaskIds?: number[]
+  termGoals?: GoalInput[]
+  monthGoals?: GoalInput[]
+  weekGoals?: GoalInput[]
+  dailyTasks?: TaskInput[]
+}
+export type GoalInput = { id?: number; clientId?: string; content: string }
+export type TaskInput = GoalInput & {
+  taskDate: string
+  weekGoalId?: number | null
+  weekGoalClientId?: string
+}
+export interface GoalWriteRequest {
+  termId: number
+  targetUserId?: number
+  reason?: string
+  termGoalsVersion: string
+  monthGoalsVersion: string
+  termGoals?: GoalInput[]
+  monthGoals?: GoalInput[]
+}
+export interface PlanWriteRequest extends Partial<GoalWriteRequest> {
+  termId: number
+  revision: number
+  weekGoals?: GoalInput[]
+  dailyTasks?: TaskInput[]
+  confirmedTaskIds?: number[]
+  confirmationVersion?: string
+  confirmSubmit?: boolean
+  saveUpper?: boolean
+}
+export interface RuleLockFields {
+  termLockWeekNo: number
+  termLockDay: number
+  termLockTime: string
+  monthLockWeekNo: number
+  monthLockDay: number
+  monthLockTime: string
+  weekGoalLockDay: number
+  weekGoalLockTime: string
+  termLockAt?: number | null
+  monthLockOverrides?: Record<string, number | null>
+}
+export interface MakeupRequest {
+  termId: number
+  weekStart: string
+  userIds: number[]
+  durationHours?: 12 | 24
+  reason: string
+  openLockedLevels?: boolean
+}
+export interface RevisionImpactDTO {
+  snapshotId: number
+  revisionNo: number
+  prevRevisionNo: number
+  weekStart: string
+  weekProgress: number
+  oldWeekProgress: number
+  monthProgress: number
+  oldMonthProgress: number
+  termProgress: number
+  oldTermProgress: number
+  submissionFinalStatus: string
+}
+export interface LockPreviewDTO {
+  previewVersion: string
+  levels: Level[]
+  expiresAt: number | null
+  action: LockRequest['action']
+  people: {
+    id: number
+    displayName: string
+    revision: number
+    status: string
+    locks: LayerLocks
+    missing: Level[]
+    exceptions: Level[]
+  }[]
+  exceptions: LockPreviewDTO['people']
+}
+export interface FrozenDetailDTO {
+  term: Pick<TermDTO, 'id' | 'name' | 'startDate' | 'endDate'>
+  user: MemberDTO
+  rule: Partial<Week> & Pick<Week, 'weekStart' | 'weekNo' | 'yearMonth' | 'requireDailyEachDay'>
+  weekKeys: string[]
+  participation: WorkbenchWeekDTO['participation']
+  submission: WorkbenchWeekDTO['submission']
+  termGoals: GoalDTO[]
+  monthGoals: GoalDTO[]
+  weekGoals: GoalDTO[]
+  dailyTasks: Task[]
+}
+export interface RevisionPreviewDTO {
+  snapshotId: number
+  revisionNo: number
+  previewVersion: string
+  before: FrozenDetailDTO
+  after: FrozenDetailDTO
+  resets: Task[]
+  impacts: RevisionImpactDTO[]
+}
+export interface RevisionHistoryDTO {
+  original: FrozenDetailDTO
+  current: FrozenDetailDTO
+  revisionNo: number
+  versions: {
+    operatorId: number
+    sourceSnapshotId: number
+    revisionNo: number
+    prevRevisionNo: number
+    reason: string
+    revisedAt: number
+    before: FrozenDetailDTO
+    after: FrozenDetailDTO
+  }[]
 }

@@ -1,9 +1,12 @@
 import type { Week } from '../../shared/types.js'
-import { audit, found, iso, type Ctx, type Row, check, id } from '../core.js'
+import { evaluate, setOverride, missingLevels } from './layers.service.js'
+import { isModuleDirector, str, audit, found, iso, type Ctx, type Row, check, id } from '../core.js'
 import { at, date } from './calendar.service.js'
 import {
   weeks,
+  effective,
   started,
+  realPlan,
   roster,
   readSub,
   deriveSubmission,
@@ -82,7 +85,7 @@ export function processWeek(c: Ctx, w: Week, source: 'live' | 'startup' = 'live'
       !started(
         w.weekStart,
         term.switchedAt,
-        !!db.one('select 1 from week_submissions where ' + whereWeek, ...key(w)),
+        !!db.one('select 1 from week_submissions s where ' + whereWeek + ' and ' + realPlan, ...key(w)),
       ))
   )
     return
@@ -108,7 +111,7 @@ export function processWeek(c: Ctx, w: Week, source: 'live' | 'startup' = 'live'
       }
       snapshotWeek(c, w)
       db.update('week_rules', { sealedAt: now }, whereWeek, ...key(w))
-      audit(c, 'WEEK_SEAL', 'week', key(w).join('/'), { time })
+      audit(c, 'WEEK_SEAL', 'week', key(w).join('/'), { time, weekLabel: w.weekLabel })
     }
     if (term.isCurrent && people.length && time >= term.activatedAt) {
       const missed =
@@ -125,6 +128,8 @@ export function compensate(c: Ctx, source: 'live' | 'startup' = 'live') {
   for (const w of pending(c)) if (w.openAt <= c.now) c.db.tx(() => processWeek(c, w, source))
 }
 export function unlock(c: Ctx, b: Row) {
+  check(isModuleDirector(c.actor, b.moduleCode), 'FORBIDDEN', 403)
+  str(b.reason)
   activeTerm(c, id(b.termId))
   check(
     c.db.one('select is_enabled from module_configs where module_code=?', b.moduleCode)?.isEnabled,
@@ -132,13 +137,18 @@ export function unlock(c: Ctx, b: Row) {
   )
   const w = found(weeks(c, +b.termId, b.moduleCode).find((x) => x.weekStart === b.weekStart))
   check(!w.sealedAt && c.now < w.weekLockAt, 'WEEK_FINAL_LOCKED', 409)
-  const h = b.durationHours ?? 12,
-    ids = b.userIds ?? [b.userId]
   check(
-    Number.isFinite(h) &&
-      h > 0 &&
+    b.durationHours !== null &&
+      (b.userIds === undefined || (b.userId === undefined && b.targetUserId === undefined)) &&
+      (b.targetUserId === undefined || b.userId === undefined || id(b.targetUserId) === id(b.userId)),
+  )
+  const h = b.durationHours ?? 12,
+    ids = b.userIds ?? [b.targetUserId ?? b.userId]
+  check(
+    [12, 24].includes(h) &&
       Array.isArray(ids) &&
       ids.length &&
+      new Set(ids.map(id)).size === ids.length &&
       typeof (b.reason ?? '') === 'string',
   )
   const people = roster(c, w)
@@ -146,9 +156,25 @@ export function unlock(c: Ctx, b: Row) {
     const userId = id(v),
       p = people.find((x) => x.userId === userId)
     if (!p) return { userId, success: false, reason: 'NOT_PARTICIPATING' }
-    const s = readSub(c, w, userId, p)
+    const s = effective(readSub(c, w, userId, p), c.now)
     if (s.status !== 'LATE_LOCKED' || s.isExempt)
       return { userId, success: false, reason: 'NOT_LOCKED', expiresAt: s.unlockExpiresAt }
-    return { userId, success: true, expiresAt: grant(c, w, userId, s, 'ADMIN', h, b.reason) }
+    const locks = evaluate(c, w, userId, s),
+      missing = missingLevels(c, w, userId, s)
+    const conflicts = ([...missing, 'L3', 'L4'] as (keyof typeof locks)[]).filter(
+      (l, i, a) => a.indexOf(l) === i && locks[l].source === 'MANUAL_LOCK',
+    )
+    const expiresAt = Math.min(c.now + h * 3600000, w.weekLockAt)
+    if (b.previewOnly)
+      return { userId, deadlineAt: s.deadlineAt, success: true, expiresAt, conflicts, missing }
+    check(!conflicts.length || b.openLockedLevels === true, 'PLAN_LOCKED', 409, { conflicts, userId })
+    for (const l of conflicts)
+      setOverride(c, w, l, userId, 'UNLOCKED', expiresAt, b.reason, w.weekStart)
+    return {
+      userId,
+      deadlineAt: s.deadlineAt,
+      success: true,
+      expiresAt: grant(c, w, userId, s, 'ADMIN', h, b.reason),
+    }
   })
 }

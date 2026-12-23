@@ -95,7 +95,13 @@ export async function createApp(
           }
           const execute = () => {
             ctx.now = clock.now()
-            if (b.previewOnly) check(path === '/admin/terms' && b.previewOnly === true)
+            if (b.previewOnly)
+              check(
+                (path === '/admin/terms' ||
+                  path === '/admin/users/:id' ||
+                  path.startsWith('/locks/')) &&
+                  b.previewOnly === true,
+              )
             if (!login) Object.assign(ctx, auth(app, req, ctx, path))
             // Recheck the boundary if the compensation itself crossed a deadline.
             if (
@@ -115,7 +121,7 @@ export async function createApp(
           const data = await result.data
           if (
             method !== 'GET' &&
-            path.startsWith('/admin/') &&
+            (path.startsWith('/admin/') || path.startsWith('/locks/')) &&
             !b.previewOnly &&
             !path.endsWith('/preview')
           ) {

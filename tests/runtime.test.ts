@@ -81,6 +81,6 @@ test('全景筛选、督导、CSV 字节和敏感字段隔离', async () => {
     headers: { authorization: 'Bearer ' + token },
   })
   expect(r.rawPayload.subarray(0, 3).toString('hex')).toBe('efbbbf')
-  expect(r.body).toContain('W12')
+  expect(r.body).toContain('2027年3月第5周 2027-03-29')
   expect(r.body).not.toContain('周目标')
 })

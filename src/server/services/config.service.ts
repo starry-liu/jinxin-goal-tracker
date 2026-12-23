@@ -1,9 +1,23 @@
-import { audit, check, flag, found, hash, id, str, iso, type Row, type Ctx } from '../core.js'
-import { calendar, schedule, monday, date } from './calendar.service.js'
+import {
+  directors,
+  audit,
+  check,
+  flag,
+  found,
+  hash,
+  id,
+  str,
+  iso,
+  type Row,
+  type Ctx,
+} from '../core.js'
+import { periodTime, evaluate, missingLevels } from './layers.service.js'
+import { at, add, calendar, schedule, monday, date } from './calendar.service.js'
 import {
   readSub,
   deriveSubmission,
   started,
+  realPlan,
   roster,
   key,
   whereWeek,
@@ -34,19 +48,32 @@ function generate(c: Ctx, t: Row, cfg: Row) {
   const { db, now } = c,
     applied: string[] = []
   if (!cfg.isEnabled) return applied
-  for (const x of calendar(t.startDate, t.endDate, now).weeks) {
+  const cal = calendar(t.startDate, t.endDate, now)
+  check(cfg.termLockWeekNo <= cal.weekCount, 'INVALID_INPUT', 400, { maxWeekNo: cal.weekCount })
+  for (const x of cal.weeks) {
     const params = [t.id, cfg.moduleCode, x.weekStart]
     const old = db.one('select * from week_rules where ' + whereWeek, ...params)
     if (
       old &&
       (old.sealedAt ||
         x.openAt <= now ||
-        db.one('select 1 from week_submissions where ' + whereWeek, ...params))
+        db.one('select 1 from week_submissions s where ' + whereWeek + ' and ' + realPlan, ...params))
     )
       continue
     const row = schedule(cfg, x.weekStart)
-    if (old) db.update('week_rules', row, whereWeek, ...params)
-    else db.insert('week_rules', { termId: t.id, moduleCode: cfg.moduleCode, ...row })
+    if (old) {
+      db.update('week_rules', row, whereWeek, ...params)
+      // Empty saved shells do not protect a future calendar. Keep their optimistic revision in sync.
+      db.run(
+        'update week_submissions set deadline_at=?,required_dates_json=?,revision=revision+1,updated_at=? where ' +
+          whereWeek +
+          " and status='DRAFT' and is_exempt=0",
+        iso(row.deadlineAt),
+        JSON.stringify(JSON.parse(row.ruleJson).dates),
+        iso(now),
+        ...params,
+      )
+    } else db.insert('week_rules', { termId: t.id, moduleCode: cfg.moduleCode, ...row })
     applied.push(x.weekStart)
   }
   return applied
@@ -80,7 +107,7 @@ function verifyArchive(c: Ctx, termId: number) {
       if (!w.sealedAt || !w.isAssessed) continue
       const actual = new Set<number>()
       for (const snap of db.all(
-        'select user_id,term_week_count,detail_json from weekly_snapshots where ' + whereWeek,
+        'select user_id,term_week_count,detail_json from effective_snapshots where ' + whereWeek,
         ...key(w),
       )) {
         const frozen: string[] = JSON.parse(snap.detailJson).weekKeys
@@ -96,7 +123,9 @@ function verifyArchive(c: Ctx, termId: number) {
       }
       // An earlier denominator is a projection. Use the same boundary and exemptions as sealing.
       const plans = new Map(
-        db.all('select * from week_submissions where ' + whereWeek, ...key(w)).map((s) => [s.userId, s]),
+        db
+          .all('select * from week_submissions where ' + whereWeek, ...key(w))
+          .map((s) => [s.userId, s]),
       )
       for (const p of roster(c, w, w.weekLockAt)) {
         const s = deriveSubmission(w, plans.get(p.userId), p)
@@ -135,17 +164,29 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
       : db
           .all(
             `select w.module_code,w.week_start_date,w.week_lock_at,exists(
-        select 1 from week_submissions s where s.term_id=w.term_id and s.module_code=w.module_code and s.week_start_date=w.week_start_date
+        select 1 from week_submissions s where s.term_id=w.term_id and s.module_code=w.module_code and s.week_start_date=w.week_start_date and ${realPlan}
       ) has_plan from week_rules w where w.term_id=? and w.sealed_at is null and w.week_lock_at>? order by w.week_start_date`,
             t.id,
             iso(now),
           )
           .filter((w) => started(w.weekStartDate, t.switchedAt ?? now, !!w.hasPlan))
+  const affectedTasks =
+    old?.switchedAt && isCurrent
+      ? db
+          .all(
+            `select s.module_code,s.week_start_date,s.user_id,d.id,d.task_date,d.is_completed,json_extract(w.rule_json,'$.dailyCutoffTime') cutoff
+ from week_submissions s join daily_tasks d on s.id=d.submission_id join week_rules w using(term_id,module_code,week_start_date)
+ where s.term_id=? and w.sealed_at is null`,
+            old.id,
+          )
+          .filter((d) => at(d.taskDate, d.cutoff) > old.switchedAt && at(d.taskDate, d.cutoff) <= now)
+      : []
   const affected = leaving ? outstanding(current!) : []
   if (b.previewOnly)
     return {
       ...changes,
       ...cal,
+      affectedTasks,
       affected,
       warning: affected.length ? '切换后原学期停止写入，原周仍按期封存' : null,
     }
@@ -158,6 +199,8 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
   const termId = old?.id ?? db.insert('terms', { ...changes, createdAt: now })
   if (old) db.update('terms', changes, 'id=?', termId)
   if (changed) {
+    db.run('delete from period_lock_rules where term_id=?', termId)
+    db.run('delete from lock_overrides where term_id=?', termId)
     db.run('delete from week_rules where term_id=?', termId)
     db.run('delete from participation_periods where term_id=?', termId)
     db.run('delete from processed_events where event_key like ?', termId + '|%')
@@ -185,8 +228,18 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     db.update('participation_periods', { endsAt: now }, 'term_id=? and ends_at is null', termId)
     // Keep every planned week. Frozen snapshots supply the participant-specific denominator.
   }
-  audit(c, 'TERM_SAVE', 'term', termId, { old, changes, affected, previousCurrent: current?.id })
-  return { ...termInfo(c, found(db.one('select * from terms where id=?', termId))), affected }
+  audit(c, 'TERM_SAVE', 'term', termId, {
+    old,
+    changes,
+    affectedTasks,
+    affected,
+    previousCurrent: current?.id,
+  })
+  return {
+    ...termInfo(c, found(db.one('select * from terms where id=?', termId))),
+    affectedTasks,
+    affected,
+  }
 }
 export function moduleView(c: Ctx, m: string) {
   const cfg = config(c, m),
@@ -194,6 +247,8 @@ export function moduleView(c: Ctx, m: string) {
   const ws = term ? weeks(c, term.id, m) : []
   return {
     ...mask(cfg),
+    missingDirector: cfg.isEnabled && !directors(c, m).length,
+    periodLocks: c.db.all('select * from period_lock_rules where module_code=?', m),
     currentWeek: ws.find((x) => x.weekStart === monday(date(c.now))) ?? null,
     futureWeeks: ws.filter((x) => x.openAt > c.now),
   }
@@ -208,6 +263,14 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     'disabledTabDisplay',
     'activeWeekdays',
     'requireDailyEachDay',
+    'termLockWeekNo',
+    'termLockDay',
+    'termLockTime',
+    'monthLockWeekNo',
+    'monthLockDay',
+    'monthLockTime',
+    'weekGoalLockDay',
+    'weekGoalLockTime',
     'planRemindDay',
     'planRemindTime',
     'planDeadlineDay',
@@ -227,6 +290,26 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     if (b[k] !== undefined) next[k] = typeof old[k] === 'boolean' ? flag(b[k]) : b[k]
   for (const k of ['studentWebhookUrl', 'directorWebhookUrl']) if (next[k] !== '') webhook(next[k])
   check(['GRAY', 'HIDDEN'].includes(next.disabledTabDisplay))
+  for (const k of ['termLock', 'monthLock']) {
+    check(
+      Number.isSafeInteger(next[k + 'WeekNo']) &&
+        next[k + 'WeekNo'] >= 1 &&
+        Number.isInteger(next[k + 'Day']) &&
+        next[k + 'Day'] >= 1 &&
+        next[k + 'Day'] <= 7 &&
+        typeof next[k + 'Time'] === 'string' &&
+        /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(next[k + 'Time']),
+    )
+  }
+  if (
+    b.weekGoalLockDay === undefined &&
+    b.weekGoalLockTime === undefined &&
+    old.weekGoalLockDay === old.planDeadlineDay &&
+    old.weekGoalLockTime === old.planDeadlineTime
+  ) {
+    next.weekGoalLockDay = next.planDeadlineDay
+    next.weekGoalLockTime = next.planDeadlineTime
+  }
   next.revision++
   const start = monday(date(now)),
     sample = schedule(next, start)
@@ -235,7 +318,49 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
   )
   const current = terms.find((t) => t.isCurrent),
     w = current && weeks(c, current.id, m).find((x) => x.weekStart === start)
+  const oldPeriods = db.all(
+    'select * from period_lock_rules where module_code=? order by term_id,period_key',
+    m,
+  )
+  const exact: Record<string, number | null> = {}
+  if (b.monthLockOverrides !== undefined) {
+    check(
+      b.monthLockOverrides &&
+        typeof b.monthLockOverrides === 'object' &&
+        !Array.isArray(b.monthLockOverrides) &&
+        Object.keys(b.monthLockOverrides).every((k) => /^\d{4}-\d{2}$/.test(k)),
+    )
+    Object.assign(exact, b.monthLockOverrides)
+  }
+  if (b.termLockAt !== undefined) exact[''] = b.termLockAt
+  if (b.monthLockAt !== undefined) {
+    check(/^\d{4}-\d{2}$/.test(b.yearMonth))
+    exact[b.yearMonth] = b.monthLockAt
+  }
+  if (Object.keys(exact).length) {
+    check(Number.isSafeInteger(b.termId))
+    const t = found(terms.find((t) => t.id === b.termId))
+    for (const [period, value] of Object.entries(exact)) {
+      const rows = calendar(t.startDate, t.endDate, now).weeks.filter(
+        (x) => !period || x.yearMonth === period,
+      )
+      check(
+        rows.length &&
+          (value === null ||
+            (Number.isSafeInteger(value) &&
+              value >= at(rows[0].weekStart) &&
+              value <= at(add(rows.at(-1)!.weekStart, 7)))),
+      )
+    }
+  }
   const extension = b.applyToCurrentWeek === true
+  if (extension)
+    check(
+      (b.termId === undefined || b.termId === current?.id) &&
+        (b.deadlineAt !== undefined || b.newDeadlineAt !== undefined) &&
+        fields.every((k) => b[k] === undefined) &&
+        !Object.keys(exact).length,
+    )
   const deadline = b.deadlineAt ?? b.newDeadlineAt ?? sample.deadlineAt
   if (extension)
     check(
@@ -249,13 +374,47 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
       'PLAN_LOCKED',
       409,
     )
+  // Changing defaults for future periods must not reopen a lock already in force.
+  const periodChanges: Row[] = []
+  for (const term of terms) {
+    const cal = calendar(term.startDate, term.endDate, now)
+    for (const periodKey of ['', ...cal.months]) {
+      const rule = oldPeriods.find((x) => x.termId === term.id && x.periodKey === periodKey)
+      const explicit = term.id === b.termId && Object.hasOwn(exact, periodKey)
+      const before = rule?.lockAt ?? periodTime(cal.weeks, old, periodKey)
+      const after =
+        (explicit ? exact[periodKey] : rule?.lockAt) ?? periodTime(cal.weeks, next, periodKey)
+      const pinned = term.isCurrent && old.isEnabled && before <= now && after > now
+      check(!(explicit && pinned), 'PLAN_LOCKED', 409, { periodKey })
+      periodChanges.push({ termId: term.id, periodKey, before, after: pinned ? before : after, pinned })
+    }
+  }
   const people =
-    w && !w.sealedAt
+    w && !w.sealedAt && w.weekLockAt > now
       ? roster(c, w)
           .map((p) => {
             const original = readSub(c, w, p.userId, p),
               s = effective(original, now)
+            const projected =
+              extension && !s.submittedAt
+                ? {
+                    ...s,
+                    status:
+                      s.unlockKind === 'ONBOARDING' && s.status === 'UNLOCKED' ? s.status : 'DRAFT',
+                    deadlineAt: Math.max(deadline, s.unlockExpiresAt ?? 0),
+                  }
+                : s
+            const locks = evaluate(c, w, p.userId, projected)
+            const missing = missingLevels(c, w, p.userId, s)
+            const blockedLevels = s.submittedAt
+              ? []
+              : ([...missing, 'L3', 'L4'] as (keyof typeof locks)[]).filter(
+                  (l, i, a) => a.indexOf(l) === i && locks[l].locked,
+                )
             return {
+              blockedLevels,
+              personalDeadlineAt: projected.deadlineAt,
+              locks,
               userId: p.userId,
               displayName: db.one('select display_name from users where id=?', p.userId)?.displayName,
               status: s.status,
@@ -268,39 +427,69 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
           })
           .filter((x) => !x.exempt)
       : []
-  const affected = terms.flatMap((t) =>
-    calendar(t.startDate, t.endDate, now)
-      .weeks.filter(
-        (x) =>
-          next.isEnabled &&
-          (x.openAt > now ||
-            (!old.isEnabled &&
-              !db.one('select 1 from week_rules where ' + whereWeek, t.id, m, x.weekStart))),
-      )
-      .map((x) => ({ termId: t.id, weekStart: x.weekStart })),
-  )
+  const affected: Row[] = [],
+    retained: Row[] = []
+  for (const t of terms) {
+    const cal = calendar(t.startDate, t.endDate, now)
+    if (next.isEnabled)
+      check(next.termLockWeekNo <= cal.weekCount, 'INVALID_INPUT', 400, {
+        termId: t.id,
+        maxWeekNo: cal.weekCount,
+      })
+    const existing = weeks(c, t.id, m)
+    for (const x of cal.weeks) {
+      const prior = existing.find((v) => v.weekStart === x.weekStart)
+      const affectedCount = db.one(
+        'select count(*) n from week_submissions s where ' + whereWeek + ' and ' + realPlan,
+        t.id,
+        m,
+        x.weekStart,
+      )!.n
+      const week = { termId: t.id, weekStart: x.weekStart, weekLabel: x.weekLabel, affectedCount }
+      const reason =
+        prior && (prior.sealedAt || prior.weekLockAt <= now)
+          ? 'SEALED'
+          : prior && x.openAt <= now
+            ? 'WINDOW_OPEN'
+            : affectedCount
+              ? 'HAS_PLAN'
+              : null
+      if (reason) retained.push({ ...week, reason })
+      else if (next.isEnabled && !extension) affected.push(week)
+    }
+  }
   const counts = {
     submitted: people.filter((p) => p.submitted).length,
     missing: people.filter((p) => !p.submitted).length,
     unlocked: people.filter((p) => p.status === 'UNLOCKED').length,
   }
   const rosterVersion = db.all(
-    "select id,display_name from users where status='ACTIVE' and is_student=1 order by id",
+    "select id,display_name,session_version,sort_order from users where status='ACTIVE' and is_student=1 order by sort_order,id",
   )
-  // Automatic timeout materialization changes hasPlan, not the previewed impact.
+  // A timestamp-only timeout row is not a real plan. Bind preview to people and protected weeks.
   const previewVersion = hash([
     next,
+    periodChanges,
+    oldPeriods,
+    exact,
+    b.termId,
+    retained,
+    db.all('select * from lock_overrides where module_code=? order by id', m),
     extension,
     deadline,
     people,
     affected,
-    w && { ...w, hasPlan: undefined },
+    w && { ...w, sealedAt: w.weekLockAt <= now ? true : w.sealedAt, hasPlan: undefined },
     rosterVersion,
     terms,
   ])
   const result = {
     old: mask(old),
     next: mask(next),
+    periodChanges,
+    oldPeriods,
+    exact,
+    retained,
     affected,
     people,
     counts,
@@ -321,7 +510,25 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     'module_code=?',
     m,
   )
-  for (const term of terms) generate(c, term, next)
+  for (const x of periodChanges)
+    if (x.pinned)
+      db.insert('period_lock_rules', {
+        termId: x.termId,
+        moduleCode: m,
+        periodKey: x.periodKey,
+        lockAt: x.before,
+      })
+  for (const [periodKey, lockAt] of Object.entries(exact)) {
+    db.run(
+      'delete from period_lock_rules where term_id=? and module_code=? and period_key=?',
+      b.termId,
+      m,
+      periodKey,
+    )
+    if (lockAt !== null)
+      db.insert('period_lock_rules', { termId: b.termId, moduleCode: m, periodKey, lockAt })
+  }
+  if (!extension) for (const term of terms) generate(c, term, next)
   if (extension && w) {
     for (const p of roster(c, w)) {
       const s = readSub(c, w, p.userId, p)

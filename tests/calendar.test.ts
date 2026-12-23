@@ -31,14 +31,14 @@ test('B02 个人分母包含未来，加入前排除', async () => {
   expect([y.participation.termWeekCount, y.progress.termProgress]).toEqual([8, 12.5])
   expect((await f.read(b.token)).progress.weekProgress).toBeNull()
 })
-test('B03 无当前学期，首周前周六窗口，提前两周拒绝，假期可查', async () => {
+test('B03 无当前学期，首周前周六窗口，允许提前编排，假期可查', async () => {
   const f = await fixture()
   await f.init()
   expect((await f.get('/auth/bootstrap')).currentTerm).toBeNull()
   const { token } = await f.student()
   await f.term(start, plus(13))
   expect((await f.read(token)).permissions.canSubmitWeek).toBe(true)
-  expect(await f.submit(token, plus(7), {}, 409)).toBe('PLAN_LOCKED')
+  expect((await f.submit(token, plus(7))).submitted).toBe(true)
   f.set(plus(19))
   expect((await f.read(token)).isSealed).toBe(true)
   expect(f.db.all('select * from notification_logs')).toEqual([])
@@ -98,9 +98,9 @@ test('B07 批量补交和许可到期回锁', async () => {
   const b = await f.student('B')
   f.set(start, '10:00')
   const args = { termId: 1, moduleCode: 'career', weekStart: start, userIds: [id, b.id] }
-  const result = await f.post(admin + '/submissions/unlock', args)
+  const result = await f.authorize(args)
   expect(result.every((x: Row) => x.success)).toBe(true)
-  expect((await f.post(admin + '/submissions/unlock', args))[0].success).toBe(false)
+  expect((await f.authorize(args))[0].success).toBe(false)
   const x = await f.submit(token)
   expect([x.submission.status, x.submission.structureLockAt]).toEqual(['LATE_SUBMITTED', f.now])
   f.advance(12 * 3600000)
@@ -127,7 +127,7 @@ test('B09 延期保留已交与补交、草稿、较长许可，清除未交逾�
   const x = await f.submit(token)
   await f.put(base + '/week/' + start, plan(await f.read(d.token)), d.token)
   f.set(start, '11:00')
-  await f.post(admin + '/submissions/unlock', {
+  await f.authorize({
     termId: 1,
     moduleCode: 'career',
     weekStart: start,

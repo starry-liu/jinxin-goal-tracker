@@ -1,3 +1,4 @@
+import { legacy } from './legacy.js'
 import { test, expect, expectTypeOf } from 'vitest'
 import { fixture, ready, start, plus, base, admin, reports, hook, plan } from './fixture'
 import { at } from '../src/server/services/calendar.service'
@@ -79,6 +80,7 @@ test('R4 日报按时点冻结，事后补勾和更名不改变摘要，延期�
     (r: { action: string }) => r.action === 'MODULE_CONFIG_UPDATE',
   ).detail
   expect(detail).toContain('影响 1 人')
+  await f.openUpper(second.id)
   await f.submit(second.token)
   await f.toggle(second.token, await f.read(second.token))
   f.set(start, '22:00')
@@ -87,7 +89,7 @@ test('R4 日报按时点冻结，事后补勾和更名不改变摘要，延期�
       (n) => n.notifyType === 'DAILY_REPORT' && n.messageKind === 'MARKDOWN',
     )!
   const before = await daily()
-  expect(before.detail).toContain('第1周每日检核日报（01-11 · 1人未完成）')
+  expect(before.detail).toContain('2027年1月第2周每日检核日报（01-11 · 1人未完成）')
   expect(before.detail).not.toMatch(/Alice|Second|key=|138000/)
   f.advance(2000)
   await f.toggle(token, x)
@@ -98,12 +100,12 @@ test('R4 日报按时点冻结，事后补勾和更名不改变摘要，延期�
 test('R5 重复切回不改变区间或人工许可，过期按原时间回锁', async () => {
   const { f, token, id } = await ready()
   f.set(start, '11:00')
-  await f.post(admin + '/submissions/unlock', {
+  await f.authorize({
     termId: 1,
     moduleCode: 'career',
     weekStart: start,
     userId: id,
-    durationHours: 2,
+    durationHours: 12,
     reason: '原许可',
   })
   const periods = () => f.db.all('select * from participation_periods where term_id=1')
@@ -114,14 +116,14 @@ test('R5 重复切回不改变区间或人工许可，过期按原时间回锁',
   await f.put(terms, { id: 1, isCurrent: true })
   expect((await f.read(token)).submission).toEqual(before)
   await f.put(terms, { id: b.id, isCurrent: true })
-  f.set(start, '13:00')
+  f.set(start, '23:00')
   await f.put(terms, { id: 1, isCurrent: true })
   const late = (await f.read(token)).submission
   expect(late).toMatchObject({
     status: 'LATE_LOCKED',
     unlockKind: 'ADMIN',
     unlockReason: '原许可',
-    unlockExpiresAt: at(start, '13:00'),
+    unlockExpiresAt: at(start, '23:00'),
   })
   expect(periods()).toEqual(original)
 })
@@ -163,6 +165,7 @@ test('v2 迁移保留封周记录并区分未执行日历，重复启动不改�
   await f.put(terms, { id: 1, isCurrent: true })
   const before = f.db.all('select * from weekly_snapshots')
   expect(before).toHaveLength(1)
+  legacy(f.db)
   f.db.raw.exec(`ALTER TABLE week_rules DROP COLUMN is_assessed;
  ALTER TABLE notification_logs DROP COLUMN event_detail;
  ALTER TABLE notification_logs DROP COLUMN invalidated_at;
@@ -170,7 +173,7 @@ test('v2 迁移保留封周记录并区分未执行日历，重复启动不改�
  PRAGMA user_version=2;`)
   for (let i = 0; i < 2; i++) {
     await f.restart()
-    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(3)
+    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(4)
     expect(
       weeks(f.ctx, 1, 'career')
         .slice(0, 3)

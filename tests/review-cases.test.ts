@@ -117,8 +117,8 @@ test('R4 original business event summary in notification detail', async () => {
   )
   expect(logs).toHaveLength(2)
   expect(logs[0].detail).not.toEqual(logs[1].detail)
-  expect(logs[0].detail).toContain('第2周计划截止锁定通报（2人逾期锁定）')
-  expect(logs[1].detail).toContain('第1周计划截止锁定通报（1人逾期锁定）')
+  expect(logs[0].detail).toContain('2027年1月第3周计划截止锁定通报（2人逾期锁定）')
+  expect(logs[1].detail).toContain('2027年1月第2周计划截止锁定通报（1人逾期锁定）')
 })
 test.each([false, true])(
   'R5 switching terms should preserve existing overdue window, manual unlock %j',
@@ -126,16 +126,25 @@ test.each([false, true])(
     const { f, token, id } = await ready()
     f.set(start, '11:00')
     if (manual)
-      await f.post(admin + '/submissions/unlock', {
+      await f.authorize({
         termId: 1,
         moduleCode: 'career',
         weekStart: start,
         userId: id,
-        durationHours: 2,
+        durationHours: 12,
       })
-    const meta = (x: any) => [x.submission.status, x.submission.unlockKind, x.submission.unlockExpiresAt]
+    const meta = (x: any) => [
+      x.submission.status,
+      x.submission.unlockKind,
+      x.submission.unlockExpiresAt,
+    ]
     const pre = meta(await f.read(token))
-    await f.post(admin + '/terms', { name: 'B', startDate: plus(7), endDate: plus(13), isCurrent: true })
+    await f.post(admin + '/terms', {
+      name: 'B',
+      startDate: plus(7),
+      endDate: plus(13),
+      isCurrent: true,
+    })
     f.advance(60000)
     await f.put(admin + '/terms', { id: 1, isCurrent: true })
     const post = meta(await f.read(token))

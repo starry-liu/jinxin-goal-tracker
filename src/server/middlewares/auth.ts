@@ -3,13 +3,17 @@ import type { Store } from '../db/connection.js'
 import type { Actor } from '../../shared/types.js'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 export function identity(db: Store, u: Row): Actor {
+  const roles = db.all(
+    'select d.module_code,is_enabled from module_directors d join module_configs using(module_code) where user_id=? order by d.module_code',
+    u.id,
+  )
   return {
     ...member(u),
     isAdmin: u.isAdmin,
     isStudent: u.isStudent,
-    directorModules: db
-      .all('select module_code from module_directors where user_id=? order by module_code', u.id)
-      .map((r) => r.moduleCode),
+    isCoach: u.isCoach,
+    enabledDirectorModules: roles.filter((r) => r.isEnabled).map((r) => r.moduleCode),
+    directorModules: roles.map((r) => r.moduleCode),
   }
 }
 export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: string) {
@@ -32,6 +36,7 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
     403,
   )
   c.actor = identity(c.db, user)
+  if (c.actor.isCoach && req.method !== 'GET' && !path.startsWith('/auth/')) fail('FORBIDDEN', 403)
   if (path.startsWith('/admin/')) check(c.actor.isAdmin, 'FORBIDDEN', 403)
   return { user, claims }
 }

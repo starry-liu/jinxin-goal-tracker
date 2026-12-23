@@ -20,12 +20,12 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
   const params = allUsers ? [t, m] : [t, m, target]
   const snapshots = group(
     db.all(
-      `select user_id,week_start_date,week_total_tasks,week_done_tasks,week_progress,month_progress,term_progress,term_week_count,month_week_count,submission_final_status,
+      `select id,revision_no,user_id,week_start_date,week_total_tasks,week_done_tasks,week_progress,month_progress,term_progress,term_week_count,month_week_count,submission_final_status,
  case when user_id=? then detail_json else json_object(
  'submission',json_extract(detail_json,'$.submission'),
  'weekKeys',json_extract(detail_json,'$.weekKeys'),
  'dailyTasks',(select json_group_array(json_object('taskDate',json_extract(value,'$.taskDate'),'isCompleted',json_extract(value,'$.isCompleted'))) from json_each(detail_json,'$.dailyTasks'))
- ) end detail_json from weekly_snapshots` +
+ ) end detail_json from effective_snapshots` +
         filter +
         ' order by week_start_date',
       target ?? null,

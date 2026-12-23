@@ -225,7 +225,7 @@ test('A08 deadline extension leaves completed task and results unchanged', async
   const x = await f.submit(token)
   await f.toggle(token, x)
   f.set(start, '10:01')
-  await f.post(admin + '/submissions/unlock', {
+  await f.authorize({
     termId: 1,
     moduleCode: 'career',
     weekStart: start,
@@ -295,7 +295,7 @@ test('A10 workbench version fields and read model when earlier week sealed', asy
   })
   expect(x.permissions.canEditUpperGoals).toBe(false)
   const m = (await f.get(base + '/panorama', token)).months[0]
-  expect(m.canEdit).toBe(true)
+  expect(m.canEdit).toBe(false)
   expect(m.monthGoalsVersion).toBeTruthy()
   expect(m.termGoalsVersion).toBeTruthy()
   expect(x.permissions.canEditUpperGoals && (!x.termGoalsVersion || !x.monthGoalsVersion)).toBe(false)
@@ -338,7 +338,12 @@ test('A12 queue checks combined utf8 title, lines and link', async () => {
       createdAt: now,
       updatedAt: now,
     })
-    f.db.insert('participation_periods', { termId: 1, moduleCode: 'career', userId: uid, startsAt: now })
+    f.db.insert('participation_periods', {
+      termId: 1,
+      moduleCode: 'career',
+      userId: uid,
+      startsAt: now,
+    })
   }
   f.set(start, '09:00')
   await f.get(reports + '/summary')
@@ -365,7 +370,7 @@ test('A13 grace reporting and final sealed numbers', async () => {
   f.set(start, '08:00')
   await f.submit(token)
   f.set(start, '11:00')
-  await f.post(admin + '/submissions/unlock', {
+  await f.authorize({
     termId: 1,
     moduleCode: 'career',
     weekStart: start,
