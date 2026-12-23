@@ -189,19 +189,32 @@ export interface TodayDTO {
   term: TermDTO | null
   modules: TodayModuleDTO[]
 }
+// sourceKey is scoped to a single preview. Numeric IDs below are local source ordinals.
 export interface CopyTaskDTO {
+  sourceKey: string
+  sourceGoalKey: string | null
   id: number
   content: string
   weekGoalId: number | null
   weekday: number
   taskDate: string
 }
+export interface CopyApplyRequest {
+  termId?: number
+  sourceWeekStart?: string
+  revision: number
+  previewVersion: string
+  goalIds?: (string | number)[]
+  taskIds?: (string | number)[]
+  skipDuplicates?: boolean
+}
 export interface CopyPreviewDTO {
+  previewVersion: string
   sourceWeekStart: string
   weekStart: string
   revision: number
   goalOverflow: number
-  goalsToAdd: { id: number; content: string }[]
+  goalsToAdd: { sourceKey: string; id: number; content: string }[]
   tasksToAdd: (CopyTaskDTO & { duplicate: boolean })[]
   skippedTasks: (CopyTaskDTO & { reason: 'EXEMPT' | 'NON_EXECUTION_DAY' })[]
 }

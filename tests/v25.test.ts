@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest'
 import { readFileSync, appendFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fixture, ready, plus, start, base, reports, plan, pass, hook } from './fixture'
+import { fixture, ready, plus, start, base, reports, plan, pass, hook, edit } from './fixture'
+import { at } from '../src/server/services/calendar.service'
 import { migrate } from '../src/server/db/migrate'
 import { Store } from '../src/server/db/connection'
 import type { Row } from '../src/server/core'
@@ -146,6 +147,7 @@ test('MOB-03 复制星期映射、去重、重建关联、保留草稿及版本�
   expect(p.skippedTasks.map((t: Row) => t.reason)).toEqual(['NON_EXECUTION_DAY', 'NON_EXECUTION_DAY'])
   const body = {
     revision: p.revision,
+    previewVersion: p.previewVersion,
     goalIds: [p.goalsToAdd[0].id],
     taskIds: p.tasksToAdd.map((t: Row) => t.id),
     skipDuplicates: true,
@@ -166,7 +168,13 @@ test('MOB-03 复制星期映射、去重、重建关联、保留草稿及版本�
   expect((await f.read(token, plus(7))).dailyTasks).toEqual(x.dailyTasks)
   const y = await f.post(
     apply,
-    { ...body, revision: x.revision, goalIds: [], skipDuplicates: false },
+    {
+      ...body,
+      revision: x.revision,
+      previewVersion: (await f.get(preview, token)).previewVersion,
+      goalIds: [],
+      skipDuplicates: false,
+    },
     token,
   )
   expect(y.dailyTasks).toHaveLength(6)
@@ -179,7 +187,12 @@ test('MOB-03 超限、他人、单层锁定、已提交禁止复制', async () =
   await f.put(week, { termId: 1, revision: 0, weekGoals: ['来源'] }, token)
   const draft = await f.put(second, { termId: 1, revision: 0, weekGoals: Array(10).fill('已有') }, token)
   const p = await f.get(preview, token),
-    body = { revision: p.revision, goalIds: [p.goalsToAdd[0].id], taskIds: [] }
+    body = {
+      revision: p.revision,
+      previewVersion: p.previewVersion,
+      goalIds: [p.goalsToAdd[0].id],
+      taskIds: [],
+    }
   expect(p.goalOverflow).toBe(1)
   expect(await f.post(apply, body, token, 409)).toBe('GOAL_OVERFLOW')
   await f.get(preview + '?targetUserId=' + id, d.token, 403)
@@ -194,12 +207,12 @@ test('MOB-03 超限、他人、单层锁定、已提交禁止复制', async () =
   }
   await f.post('/locks/career', lock, d.token)
   expect(await f.get(preview, token, 409)).toBe('PLAN_LOCKED')
-  expect(await f.post(apply, body, token, 409)).toBe('PLAN_LOCKED')
+  await rejectStale(f, token, body)
   expect((await f.read(token, plus(7))).revision).toBe(draft.revision)
   await f.post('/locks/career', { ...lock, action: 'DEFAULT' }, d.token)
   const x = await f.submit(token, plus(7))
   expect(await f.get(preview, token, 409)).toBe('ALREADY_SUBMITTED')
-  expect(await f.post(apply, { ...body, revision: x.revision }, token, 409)).toBe('ALREADY_SUBMITTED')
+  await rejectStale(f, token, { ...body, revision: x.revision })
 })
 test('SUP-02 日截止毫秒边界、补勾与历史日报隔离', async () => {
   const { f, token } = await ready()
@@ -453,13 +466,29 @@ test('MOB-03 重新参与的免做日、宽限跨日与已过期草稿安全合�
   const t = await f.login('Alice', pass + '!')
   const x = await f.get(preview, t)
   expect(x.skippedTasks.map((i: Row) => i.reason)).toEqual(['EXEMPT'])
-  const y = await f.post(apply, { revision: x.revision, taskIds: [x.tasksToAdd[0].id] }, t)
+  const y = await f.post(
+    apply,
+    { revision: x.revision, previewVersion: x.previewVersion, taskIds: [x.tasksToAdd[0].id] },
+    t,
+  )
   const old = y.dailyTasks[0]
+  const beforeCutoff = await f.get(preview, t)
   f.set(plus(8), '22:00')
   const z = await f.get(preview, t)
+  expect(z.revision).toBe(beforeCutoff.revision)
+  await rejectStale(f, t, copySelection(beforeCutoff))
   expect(z.skippedTasks.map((i: Row) => i.reason)).toEqual(['EXEMPT', 'EXEMPT'])
-  await f.post(apply, { revision: y.revision, taskIds: [x.tasksToAdd[0].id] }, t, 400)
-  const result = await f.post(apply, { revision: y.revision, taskIds: [z.tasksToAdd[0].id] }, t)
+  await f.post(
+    apply,
+    { revision: y.revision, previewVersion: z.previewVersion, taskIds: [x.tasksToAdd[0].id] },
+    t,
+    400,
+  )
+  const result = await f.post(
+    apply,
+    { revision: y.revision, previewVersion: z.previewVersion, taskIds: [z.tasksToAdd[0].id] },
+    t,
+  )
   expect(result.dailyTasks[0]).toEqual(old)
   expect(result.dailyTasks[1].taskDate).toEqual(plus(9))
   expect(result.submission.unlockKind).toBe('ONBOARDING')
@@ -508,4 +537,166 @@ test('OPS-02 纯教练无需调序权限即可首次读取巡检栏，显式目�
   expect((await f.get(board, coach.token)).targetUser.id).toBe(other.id)
   await f.patch('/admin/users/' + other.id, { status: 'DISABLED' })
   await f.get(board, coach.token, 404)
+})
+type Fixture = Awaited<ReturnType<typeof fixture>>
+function copySelection(p: Row) {
+  return {
+    revision: p.revision,
+    previewVersion: p.previewVersion,
+    goalIds: p.goalsToAdd.map((g: Row) => g.id),
+    taskIds: p.tasksToAdd.map((t: Row) => t.id),
+  }
+}
+async function rejectStale(f: Fixture, token: string, body: Row) {
+  const evidence = () =>
+    ['week_submissions', 'week_goals', 'daily_tasks', 'audit_logs'].map((table) =>
+      f.db.all('select * from ' + table + ' order by id'),
+    )
+  const before = evidence()
+  expect(await f.post(apply, body, token, 409)).toBe('VERSION_CONFLICT')
+  expect(evidence()).toEqual(before)
+}
+async function correctSource(f: Fixture, actor: string, x: Row, changes: Row) {
+  const path = reports + '/snapshots/' + x.snapshotId + '/revisions'
+  const body = { prevRevisionNo: x.revisionNo, reason: '核对上周计划', ...changes }
+  const pre = await f.post(path + '/preview', body, actor)
+  await f.post(path, { ...body, previewVersion: pre.previewVersion, confirmedTaskIds: [] }, actor)
+}
+test('C1 来源行动跨窗口改期改文，旧复制预览不得写入', async () => {
+  const { f, token } = await ready()
+  f.set(start, '08:00')
+  const x = await f.put(week, plan(await f.read(token)), token)
+  const p = await f.get(preview, token)
+  const change = edit(x)
+  change.dailyTasks[0].content = '另一窗口修改'
+  change.dailyTasks[0].taskDate = plus(2)
+  await f.put(week, change, token)
+  await rejectStale(f, token, copySelection(p))
+  const fresh = await f.get(preview, token)
+  expect(fresh.previewVersion).toMatch(/^[a-f0-9]{64}$/)
+  expect(fresh.previewVersion).not.toBe(p.previewVersion)
+  expect((await f.get(preview, token)).previewVersion).toBe(fresh.previewVersion)
+  await rejectStale(f, token, { ...copySelection(fresh), previewVersion: undefined })
+  await rejectStale(f, token, { ...copySelection(fresh), previewVersion: 'wrong' })
+  const y = await f.post(apply, copySelection(fresh), token)
+  expect(y.dailyTasks[0]).toMatchObject({ content: '另一窗口修改', taskDate: plus(9) })
+})
+test('C2 封周来源总监追加历史修订后必须重做复制预览', async () => {
+  const { f, token } = await ready()
+  const d = await f.student('Owner', director)
+  f.set(start, '08:00')
+  await f.submit(token)
+  f.set(plus(5))
+  const x = await f.read(token),
+    p = await f.get(preview, token)
+  const { dailyTasks } = edit(x)
+  dailyTasks[0].content = '修订后的内容'
+  await correctSource(f, d.token, x, { dailyTasks })
+  await rejectStale(f, token, copySelection(p))
+  const next = await f.get(preview, token)
+  expect(next.previewVersion).not.toBe(p.previewVersion)
+  expect(next.tasksToAdd[0].content).toBe('修订后的内容')
+  await correctSource(f, d.token, await f.read(token), { termGoals: ['仅修改上级目标'] })
+  await rejectStale(f, token, copySelection(next))
+  const result = await f.post(apply, copySelection(await f.get(preview, token)), token)
+  expect(result.dailyTasks[0].content).toBe('修订后的内容')
+})
+test('C3 补录快照的来源键与真实目标、行动主键独立', async () => {
+  const { f, token } = await ready()
+  const d = await f.student('Owner', director)
+  f.set(plus(5))
+  const x = await f.read(token)
+  await correctSource(f, d.token, x, {
+    termGoals: ['学期'],
+    monthGoals: ['月度'],
+    weekGoals: [{ clientId: 'goal', content: '补录目标' }],
+    dailyTasks: x.participation.requiredDates.map((taskDate: string) => ({
+      taskDate,
+      content: '补录' + taskDate,
+      weekGoalClientId: 'goal',
+    })),
+  })
+  const p = await f.get(preview, token)
+  const goalIds = p.goalsToAdd.map((g: Row) => g.sourceKey)
+  const taskIds = p.tasksToAdd.map((t: Row) => t.sourceKey)
+  expect(new Set([...goalIds, ...taskIds]).size).toBe(6)
+  for (const key of [...goalIds, ...taskIds]) expect(key).toMatch(/\D/)
+  expect(p.tasksToAdd.every((t: Row) => t.sourceGoalKey === goalIds[0])).toBe(true)
+  const body = { ...copySelection(p), goalIds, taskIds }
+  await f.post(apply, { ...body, taskIds: goalIds }, token, 400)
+  const y = await f.post(apply, body, token)
+  expect(y.weekGoals[0].id).toBe(p.goalsToAdd[0].id)
+  expect(y.dailyTasks.map((t: Row) => t.id)).toEqual([1, 2, 3, 4, 5])
+  for (const t of y.dailyTasks)
+    expect(t).toMatchObject({ weekGoalId: y.weekGoals[0].id, isCompleted: false, completedAt: null })
+  expect(y.submitted).toBe(false)
+})
+test('T2 日截止严格向后查找，跳过非执行日，最后一次后回退封周', async () => {
+  const { f, token } = await ready()
+  await f.config({ isEnabled: true, activeWeekdays: [1, 3, 5] }, '/admin/modules/family')
+  f.set(start, '08:00')
+  await f.submit(token)
+  const family = '/workbench/family'
+  await f.post(
+    family + '/week/' + start + '/submit',
+    plan(await f.get(family + '?weekStart=' + start, token)),
+    token,
+  )
+  async function deadlines() {
+    return (await f.get('/today', token)).modules.map((m: Row) => m.nextDeadline)
+  }
+  const due = (day: number, type = 'DAILY') => {
+    const cutoff = at(plus(day), type === 'DAILY' ? '22:00' : '00:00')
+    return { type, at: cutoff, remainingMs: cutoff - f.now, missingLevels: [], missingDates: [] }
+  }
+  f.set(start, '22:00')
+  f.advance(-1)
+  expect(await deadlines()).toEqual([due(0), due(0)])
+  f.advance(1)
+  expect(await deadlines()).toEqual([due(1), due(2)])
+  f.set(plus(1), '09:00')
+  expect(await deadlines()).toEqual([due(1), due(2)])
+  f.set(plus(4), '22:00')
+  expect(await deadlines()).toEqual([due(5, 'WEEK_LOCK'), due(5, 'WEEK_LOCK')])
+  f.set(plus(5))
+  expect(await deadlines()).toEqual([null, null])
+})
+test('R4 入学宽限无执行日免考，原作者能看但不能修改原评语', async () => {
+  const { f } = await ready()
+  const coach = await f.student('Coach', { isCoach: true })
+  f.set(plus(4), '14:00')
+  const { token, id } = await f.student('Friday')
+  const original = (await f.post(comments, { userId: id, content: '督导留档' }, coach.token))
+    .followups[0]
+  expect(original.canEdit).toBe(true)
+  f.set(plus(4), '22:01')
+  const x = await f.submit(token)
+  expect(x.participating).toBe(false)
+  expect(
+    await f.patch(update + original.id, { revision: 1, content: '不得写入' }, coach.token, 409),
+  ).toBe('NOT_PARTICIPATING')
+  expect((await f.get(review + '?userId=' + id, coach.token)).followups).toEqual([
+    { ...original, canEdit: false },
+  ])
+})
+test('R5 关闭板块后原总监优先拒绝，教练仍受板块状态约束', async () => {
+  const { f, id } = await ready()
+  const d = await f.student('Owner', director),
+    coach = await f.student('Coach', { isCoach: true })
+  f.set(start, '08:00')
+  const body = { userId: id, content: '关闭前' }
+  const a = (await f.post(comments, body, d.token)).followups[0]
+  const b = (await f.post(comments, body, coach.token)).followups[1]
+  const before = f.db.all('select * from weekly_followups')
+  await f.config({ isEnabled: false })
+  for (const [actor, record, status, code] of [
+    [d, a, 403, 'FORBIDDEN'],
+    [coach, b, 400, 'MODULE_DISABLED'],
+  ] as const) {
+    expect(await f.post(comments, body, actor.token, status)).toBe(code)
+    expect(
+      await f.patch(update + record.id, { revision: 1, content: '关闭后' }, actor.token, status),
+    ).toBe(code)
+  }
+  expect(f.db.all('select * from weekly_followups')).toEqual(before)
 })

@@ -9,20 +9,31 @@
 - `todayStats` 含 doneCount、totalCount、isRequired、status。MISSING 为未交，EXEMPT 为免做，NO_TASKS 为已交但当天未安排。数字不包括草稿或非应做日任务。
 - `todayTasks` 仅今日有效任务，`overdueTasks` 仅本周往日已过检核仍未完成的有效任务。两者含 weekGoalTitle、canCheck、lockReason。封周仍可查看欠项，不能补勾。
 - 用 `PATCH /workbench/:moduleCode/daily-tasks/:taskId/toggle` 提交 `{termId,revision,completed}`。revision 取该板块周单值，同一周打卡串行处理。成功后使用新版本刷新今日行动，冲突回滚并重新读取。
-- `nextDeadline` 含 type、at、remainingMs、missingLevels（L1～L4）、missingDates。未交区分 SUBMIT、ONBOARDING 和 MAKEUP，已交显示 DAILY 或 WEEK_LOCK，封周为 null。剩余时间最小为 0，打卡权限看 canCheck。
+- `nextDeadline` 含 type、at、remainingMs、missingLevels（L1～L4）、missingDates。未交区分 SUBMIT、ONBOARDING 和 MAKEUP，已交后按个人 requiredDates 查找严格晚于当前时刻的最近日检核，返回 DAILY。到点即切换至下一有效日，跳过免做日和非执行日。全周检核结束后返回 WEEK_LOCK，已封周为 null。剩余时间最小为 0，打卡权限看 canCheck。
 - `reflectionSummary` 与周单使用同一份摘要。仅通过复盘详情接口读取正文。
 
 ## 上周复制
 
 1. `GET W/copy-preview` 返回 `CopyPreviewDTO`。同学期、同板块、本人、紧邻前七天。允许显式传相同的 sourceWeekStart。已修订封周用生效版本，原封周未提交且留有草稿时可沿用本人草稿。
-2. `goalsToAdd[].id` 和 `tasksToAdd[].id` 为来源 ID。行动的 taskDate 已映射到新周，weekGoalId 为原关联。duplicate 表示目标草稿同日同文。skippedTasks 标记 EXEMPT 或 NON_EXECUTION_DAY，不能勾选。goalOverflow 按全选计算，保存时按实选再校验。
-3. `POST W/copy-apply` 传如下 JSON，revision 取预览时的目标周版本。仅提交选定 ID，至少选择一项。成功返回目标周工作台详情，可直接刷新周卡。
+2. `CopyPreviewDTO` 中的 `revision` 是目标周版本，`previewVersion` 是服务端生成的确定性指纹。指纹绑定学期、板块、学员、来源周及实时版本、快照与历史修订版本、周目标和行动内容、日期、关联、目标周版本、有效可编辑日、规则及锁状态。两个字段必须来自同一次预览。
+3. 用 `goalsToAdd[].sourceKey` 和 `tasksToAdd[].sourceKey` 做列表键与勾选值。两类键分别以 goal: 和 task: 开头，仅在本次预览内有效，按不透明字符串原样传回。行动的 `sourceGoalKey` 指向原目标，未关联时为 null。兼容字段 id 和 weekGoalId 是来源范围内的数字，历史修订可能从 1 重新编号，不能用来定位目标周数据库记录。taskDate 已映射到新周，duplicate 表示目标草稿同日同文。skippedTasks 标记 EXEMPT 或 NON_EXECUTION_DAY，不能勾选。goalOverflow 按全选计算，保存时按实选再校验。
+4. `POST W/copy-apply` 使用 `CopyApplyRequest`。下面示例中的 p 为本次预览，勾选数组只包含本次选中的可复制项。
 
-```json
-{"termId":1,"revision":0,"goalIds":[12],"taskIds":[31,32],"skipDuplicates":true}
+```ts
+const body: CopyApplyRequest = {
+  termId,
+  sourceWeekStart: p.sourceWeekStart,
+  revision: p.revision,
+  previewVersion: p.previewVersion,
+  goalIds: selectedGoals.map(g => g.sourceKey),
+  taskIds: selectedTasks.map(t => t.sourceKey),
+  skipDuplicates: true,
+}
 ```
 
-默认跳过重复项。只选中被跳过的重复项时原样返回。选择行动但未选关联目标时，新行动不关联目标。只追加新 ID，原有草稿保留，复制的行动未完成，不会自动提交。预览和执行均要求本人可编辑 L3 与 L4。409 可能为 NO_SOURCE_PLAN、ALREADY_SUBMITTED、NOT_PARTICIPATING、WEEK_FINAL_LOCKED、PLAN_LOCKED、GOAL_OVERFLOW 或 VERSION_CONFLICT。冲突时重新预览，不可直接替换 revision 重放。
+goalIds、taskIds 也兼容本次预览的来源数字编号，至少选一项，同一项不能重复传。默认跳过重复项。仅选中被跳过的重复项时原样返回。选行动但未选关联目标时，新行动不关联目标。只追加新记录，原有草稿保留，复制的行动未完成，不自动提交。成功后以返回的目标周详情刷新周卡，真实业务 id 以返回值为准。
+
+预览要求本人可编辑 L3 与 L4。无来源、已交、未参与、已封周及锁定分别提示 NO_SOURCE_PLAN、ALREADY_SUBMITTED、NOT_PARTICIPATING、WEEK_FINAL_LOCKED、PLAN_LOCKED。超过 10 条目标返回 GOAL_OVERFLOW。执行时在写入事务内重算指纹，缺少或不匹配 previewVersion、来源被修改、目标版本或可编辑日期变化均返回 409 VERSION_CONFLICT，不新增行动、不递增草稿版本、不写复制成功审计。丢弃旧勾选并重新预览，请学员重新确认，禁止自动替换版本重放。
 
 ## 督导与运维
 
@@ -52,7 +63,7 @@
 |POST W/followups|传 userId、content（1～2000 字）、可选 followupStatus。仅该板块总监或教练可写，作者与角色取自服务端|
 |PATCH /workbench/:moduleCode/followups/:id|仅仍有资格的原作者。传评语 revision，content、followupStatus 至少传一个，未传字段保持原值。不可换人、换周、换板块或删除|
 
-状态为 COMMENT（默认）、FOLLOWING 或 RESOLVED。用 canEdit 控制修订按钮。当前活跃、未归档学期中，本人参与且已经开始的周可以留档，允许封周后写入。计划四级锁不影响复盘。停用或取消学员资格后目标不可访问。旧会话失效须重新认证。409 VERSION_CONFLICT 时保留输入并重新加载评语时间线，禁止自动覆盖。心得、评语与周单各自版本独立，审计只记录操作元数据，不向企微推送正文。纯管理员仅可查看，教练对其他业务写入仍无权限。
+状态为 COMMENT（默认）、FOLLOWING 或 RESOLVED。用 canEdit 控制修订按钮。免考或不再参与后，原评语仍可读取，canEdit 为 false，修订返回 409 NOT_PARTICIPATING。板块关闭后，失去有效总监身份的非教练新增或修订评语优先返回 403 FORBIDDEN，教练返回 400 MODULE_DISABLED。当前活跃、未归档学期中，本人参与且已经开始的周可以留档，允许封周后写入。计划四级锁不影响复盘。停用或取消学员资格后目标不可访问。旧会话失效须重新认证。409 VERSION_CONFLICT 时保留输入并重新加载评语时间线，禁止自动覆盖。心得、评语与周单各自版本独立，审计只记录操作元数据，不向企微推送正文。纯管理员仅可查看，教练对其他业务写入仍无权限。
 
 ## 数据升级与验证
 

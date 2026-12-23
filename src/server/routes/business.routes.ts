@@ -1,4 +1,4 @@
-import { review, amend } from '../services/review.service.js'
+import { review, amend, followupRole } from '../services/review.service.js'
 import { todayActions, queue } from '../services/supervision.service.js'
 import { copyWeek } from '../services/copy.service.js'
 import { history, revise } from '../services/revisions.service.js'
@@ -373,11 +373,15 @@ export function businessRoutes(r: Register) {
   r('PUT', weekPath + '/reflection', (c, b, p) =>
     review(c, b, scope(c, b, p.moduleCode), p.moduleCode, p.weekStart, 'reflect'),
   )
+  function followupScope(c: Ctx, b: Row, m: string) {
+    check(followupRole(c, m), 'FORBIDDEN', 403)
+    return scope(c, b, m)
+  }
   r('POST', weekPath + '/followups', (c, b, p) =>
-    review(c, b, scope(c, b, p.moduleCode), p.moduleCode, p.weekStart, 'comment'),
+    review(c, b, followupScope(c, b, p.moduleCode), p.moduleCode, p.weekStart, 'comment'),
   )
   r('PATCH', a + '/followups/:id', (c, b, p) => {
-    scope(c, b, p.moduleCode)
+    followupScope(c, b, p.moduleCode)
     return amend(c, p.moduleCode, id(p.id), b)
   })
   for (const apply of [false, true])
@@ -400,7 +404,9 @@ export function businessRoutes(r: Register) {
     const selected = b.userId ?? b.targetUserId
     if (selected === undefined && !c.actor.isStudent) {
       check(canInspect(c.actor, p.moduleCode), 'FORBIDDEN', 403)
-      const first = found(c.db.one('select id from users where ' + visible + ' order by sort_order,id limit 1'))
+      const first = found(
+        c.db.one('select id from users where ' + visible + ' order by sort_order,id limit 1'),
+      )
       return detail(c, b, p.moduleCode, first.id, true)
     }
     return detail(c, b, p.moduleCode, id(selected ?? c.actor.id), true)

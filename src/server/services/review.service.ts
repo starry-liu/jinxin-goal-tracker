@@ -47,15 +47,17 @@ function checkWeek(
   const w = found(
     ledger(c, termId, moduleCode, userId, false).weeks.find((x) => x.weekStart === weekStart),
   )
+  const started = weekStart <= date(c.now)
   if (write) {
-    check(weekStart <= date(c.now), 'FUTURE_WEEK', 409)
+    check(started, 'FUTURE_WEEK', 409)
     check(w.participating, 'NOT_PARTICIPATING', 409)
   }
+  return started && w.participating
 }
-function role(c: Ctx, m: string) {
+export function followupRole(c: Ctx, m: string) {
   return isModuleDirector(c.actor, m) ? 'DIRECTOR' : c.actor.isCoach ? 'COACH' : null
 }
-function timeline(c: Ctx, t: number, m: string, u: number, w: string, writable = true): ReviewDTO {
+function timeline(c: Ctx, t: number, m: string, u: number, w: string, writable: boolean): ReviewDTO {
   const args = [t, m, u, w]
   const reflection = c.db.one(
     'select id,summary,blockers,next_adjustments,revision,created_at,updated_at from weekly_reflections' +
@@ -72,7 +74,7 @@ function timeline(c: Ctx, t: number, m: string, u: number, w: string, writable =
     reflection: reflection ?? null,
     followups: followups.map((f) => ({
       ...f,
-      canEdit: writable && f.authorId === c.actor.id && !!role(c, m),
+      canEdit: writable && f.authorId === c.actor.id && !!followupRole(c, m),
     })),
   }
 }
@@ -84,12 +86,12 @@ export function review(
   w: string,
   action: 'read' | 'reflect' | 'comment',
 ) {
-  const authorRole = role(c, m)
+  const authorRole = followupRole(c, m)
   if (action === 'comment') check(authorRole, 'FORBIDDEN', 403)
   const u = student(c, b, action === 'comment' ? undefined : c.actor.id)
   if (action === 'read') check(u === c.actor.id || canInspectModule(c.actor, m), 'FORBIDDEN', 403)
   if (action === 'reflect') check(u === c.actor.id && c.actor.isStudent, 'FORBIDDEN', 403)
-  checkWeek(c, t.id, m, u, w, action !== 'read')
+  const eligible = checkWeek(c, t.id, m, u, w, action !== 'read')
   const key = { termId: t.id, moduleCode: m, userId: u, weekStartDate: w }
   const { db, now } = c
   if (action === 'reflect') {
@@ -121,17 +123,17 @@ export function review(
     })
     audit(c, 'FOLLOWUP_CREATE', 'followup', record, { ...key, authorRole, followupStatus, revision: 1 })
   }
-  return timeline(c, t.id, m, u, w, t.isCurrent && !t.isArchived)
+  return timeline(c, t.id, m, u, w, eligible && t.isCurrent && !t.isArchived)
 }
 export function amend(c: Ctx, m: string, record: number, b: Row) {
-  check(role(c, m), 'FORBIDDEN', 403)
+  check(followupRole(c, m), 'FORBIDDEN', 403)
   const old = found(c.db.one('select * from weekly_followups where module_code=? and id=?', m, record))
   check(old.authorId === c.actor.id && student(c, b, old.userId) === old.userId, 'FORBIDDEN', 403)
   check(
     (b.termId === undefined || id(b.termId) === old.termId) &&
       (b.weekStart === undefined || b.weekStart === old.weekStartDate),
   )
-  checkWeek(c, old.termId, m, old.userId, old.weekStartDate, true)
+  const eligible = checkWeek(c, old.termId, m, old.userId, old.weekStartDate, true)
   check(b.revision === old.revision, 'VERSION_CONFLICT', 409, { revision: old.revision })
   check(b.content !== undefined || b.followupStatus !== undefined)
   const data = {
@@ -150,5 +152,5 @@ export function amend(c: Ctx, m: string, record: number, b: Row) {
     previousStatus: old.followupStatus,
     followupStatus: data.followupStatus,
   })
-  return timeline(c, old.termId, m, old.userId, old.weekStartDate)
+  return timeline(c, old.termId, m, old.userId, old.weekStartDate, eligible)
 }

@@ -50,14 +50,14 @@ export function todayActions(c: Ctx): TodayDTO {
         missingLevels.push('L4')
     }
     const grant = s.status === 'UNLOCKED' && s.unlockExpiresAt != null
-    const dailyNext = isRequired && now < d.todayCutoffAt && d.todayCutoffAt <= d.weekLockAt
-    const cutoff = !submitted
-      ? grant
-        ? s.unlockExpiresAt!
-        : s.deadlineAt
-      : dailyNext
-        ? d.todayCutoffAt
-        : d.weekLockAt
+    const dailyNext =
+      submitted && !w.isSealed
+        ? [...p.requiredDates]
+            .sort()
+            .map((day) => at(day, rule.dailyCutoffTime))
+            .find((time) => time > now)
+        : undefined
+    const cutoff = !submitted ? (grant ? s.unlockExpiresAt! : s.deadlineAt) : (dailyNext ?? d.weekLockAt)
     modules.push({
       moduleCode,
       moduleName,
