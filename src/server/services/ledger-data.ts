@@ -1,7 +1,7 @@
 import type { Ctx } from '../core.js'
 import { found, hash } from '../core.js'
 import { weeks } from './participation.service.js'
-import type { GoalDTO, Task, TermDTO } from '../../shared/types.js'
+import type { ReviewSummaryDTO, GoalDTO, Task, TermDTO } from '../../shared/types.js'
 function group<T>(items: T[], key: (item: T) => number) {
   const result = new Map<number, T[]>()
   for (const item of items) {
@@ -18,6 +18,30 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
   const ws = weeks(c, t, m)
   const filter = ' where term_id=? and module_code=?' + (allUsers ? '' : ' and user_id=?')
   const params = allUsers ? [t, m] : [t, m, target]
+  // Batch only presence and status. Reflection and coaching text stays in the private timeline.
+  const reviews = new Map<string, ReviewSummaryDTO>()
+  for (const row of db.all(
+    'select user_id,week_start_date,null followup_status,0 id from weekly_reflections' +
+      filter +
+      ' union all select user_id,week_start_date,followup_status,id from weekly_followups' +
+      filter +
+      ' order by id',
+    ...params,
+    ...params,
+  )) {
+    const k = row.userId + '|' + row.weekStartDate
+    const summary = reviews.get(k) ?? {
+      hasReflection: false,
+      followupCount: 0,
+      latestFollowupStatus: null,
+    }
+    if (row.id === 0) summary.hasReflection = true
+    else {
+      summary.followupCount++
+      summary.latestFollowupStatus = row.followupStatus
+    }
+    reviews.set(k, summary)
+  }
   const snapshots = group(
     db.all(
       `select id,revision_no,user_id,week_start_date,week_total_tasks,week_done_tasks,week_progress,month_progress,term_progress,term_week_count,month_week_count,submission_final_status,
@@ -93,6 +117,7 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
     term,
     ws,
     snapshots,
+    reviews,
     periods,
     submissions,
     tasks,

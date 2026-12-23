@@ -79,9 +79,14 @@ function generate(c: Ctx, t: Row, cfg: Row) {
   return applied
 }
 export function termInfo(c: Ctx, t: Row): Row {
-  const hasData = ['term_goals', 'month_goals', 'week_submissions', 'weekly_snapshots'].some((k) =>
-    c.db.one('select 1 from ' + k + ' where term_id=?', t.id),
-  )
+  const hasData = [
+    'term_goals',
+    'month_goals',
+    'week_submissions',
+    'weekly_snapshots',
+    'weekly_reflections',
+    'weekly_followups',
+  ].some((k) => c.db.one('select 1 from ' + k + ' where term_id=?', t.id))
   return {
     ...t,
     lifecycle: t.isArchived

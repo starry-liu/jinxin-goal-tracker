@@ -1,7 +1,9 @@
 import type { Store } from '../src/server/db/connection.js'
 // Test-only rewind to populate the pre-v4 schema using the fixture's actual business records.
 export function legacy(db: Store) {
-  db.raw.exec(`DROP VIEW effective_snapshots;
+  db.raw.exec(`DROP TABLE weekly_followups;
+ DROP TABLE weekly_reflections;
+ DROP VIEW effective_snapshots;
  DROP TABLE weekly_snapshot_revisions;
  DROP TABLE period_lock_rules;
  DROP TABLE lock_overrides;

@@ -134,7 +134,7 @@ test('V24-09 A10/11/12/18 跨月追加修订，原件、冻结分母、回滚、
   await f.put(terms, { id: 1, isArchived: true })
   expect(await f.post(api + '/preview', body, d.token, 409)).toBe('TERM_READ_ONLY')
 })
-test('V24-14 A16 带真实业务记录的 v3 升级到 v4 对账，状态和消息不变', async () => {
+test('V24-14 A16 带真实业务记录的 v3 升级到 v5 对账，状态和消息不变', async () => {
   const { f, token, id } = await ready()
   const b = await f.student('Makeup'),
     c = await f.student('Draft')
@@ -159,7 +159,7 @@ test('V24-14 A16 带真实业务记录的 v3 升级到 v4 对账，状态和消�
   const restored = new Store(copy.dir)
   try {
     migrate(restored, f.now)
-    expect(restored.raw.pragma('user_version', { simple: true })).toBe(4)
+    expect(restored.raw.pragma('user_version', { simple: true })).toBe(5)
     expect(restored.all('select * from weekly_snapshots')).toEqual(
       f.db.all('select * from weekly_snapshots'),
     )
@@ -185,7 +185,7 @@ test('V24-14 A16 带真实业务记录的 v3 升级到 v4 对账，状态和消�
   )
   for (let i = 0; i < 2; i++) {
     migrate(f.db, f.now)
-    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(4)
+    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(5)
     expect(records()).toEqual(before)
     expect(f.db.one('select * from users where id=?', id)).toMatchObject({
       sortOrder: id * 10,
@@ -216,10 +216,10 @@ test.each([0, 1, 2, 3])('A16 从 v%i 连续升级、失败回滚、不支持版�
     db.raw.exec('drop table period_lock_rules')
     migrate(db, f.now)
     migrate(db, f.now)
-    expect(db.raw.pragma('user_version', { simple: true })).toBe(4)
+    expect(db.raw.pragma('user_version', { simple: true })).toBe(5)
     expect(db.raw.pragma('foreign_key_check')).toEqual([])
     expect(db.one('select count(*) n from users')?.n).toBe(1)
-    db.raw.pragma('user_version=5')
+    db.raw.pragma('user_version=6')
     expect(() => migrate(db, f.now)).toThrow()
   } finally {
     db.raw.close()

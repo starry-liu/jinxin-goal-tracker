@@ -24,6 +24,10 @@ export function fail(code = 'INVALID_INPUT', status = 400, data?: unknown): neve
     NOT_FOUND: '记录不存在',
     INVALID_INPUT: '参数不符合要求',
     RATE_LIMIT: '请求过于频繁',
+    FUTURE_WEEK: '未来周尚未开始',
+    NO_SOURCE_PLAN: '同一学期上周暂无可复制的计划',
+    ALREADY_SUBMITTED: '已提交的周不能复制计划',
+    GOAL_OVERFLOW: '合并后周目标超过 10 条',
     SCHEDULE_FAILED: '配置已保存，正在恢复调度',
   }
   throw Object.assign(new Error(messages[code] || '操作未完成'), { business: true, code, status, data })

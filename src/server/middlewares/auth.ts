@@ -36,7 +36,11 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
     403,
   )
   c.actor = identity(c.db, user)
-  if (c.actor.isCoach && req.method !== 'GET' && !path.startsWith('/auth/')) fail('FORBIDDEN', 403)
+  const coaching =
+    (req.method === 'POST' && path === '/workbench/:moduleCode/week/:weekStart/followups') ||
+    (req.method === 'PATCH' && path === '/workbench/:moduleCode/followups/:id')
+  if (c.actor.isCoach && req.method !== 'GET' && !path.startsWith('/auth/') && !coaching)
+    fail('FORBIDDEN', 403)
   if (path.startsWith('/admin/')) check(c.actor.isAdmin, 'FORBIDDEN', 403)
   return { user, claims }
 }

@@ -120,7 +120,122 @@ export interface ProgressDTO {
   weekDoneCount: number
   weekTotalCount: number
 }
-export interface CellDTO extends LightDTO, WeekIdentity {
+export type FollowupStatus = 'COMMENT' | 'FOLLOWING' | 'RESOLVED'
+export interface ReviewSummaryDTO {
+  hasReflection: boolean
+  followupCount: number
+  latestFollowupStatus: FollowupStatus | null
+}
+export interface DueDTO {
+  dueDone: number
+  dueTotal: number
+  dueProgress: number | null
+}
+export interface ReflectionDTO {
+  id: number
+  summary: string
+  blockers: string
+  nextAdjustments: string
+  revision: number
+  createdAt: number
+  updatedAt: number
+}
+export interface FollowupDTO {
+  id: number
+  authorId: number
+  authorName: string
+  authorRole: 'DIRECTOR' | 'COACH'
+  followupStatus: FollowupStatus
+  content: string
+  revision: number
+  createdAt: number
+  updatedAt: number
+  canEdit: boolean
+}
+export interface ReviewDTO {
+  reflection: ReflectionDTO | null
+  followups: FollowupDTO[]
+}
+export interface TodayTaskDTO extends Task {
+  weekGoalTitle: string | null
+  canCheck: boolean
+  lockReason: string | null
+}
+export interface TodayModuleDTO extends DueDTO {
+  moduleCode: string
+  moduleName: string
+  weekStart: string
+  weekEnd: string
+  monthWeekNo: number
+  weekLabel: string
+  submitted: boolean
+  isSealed: boolean
+  revision: number
+  weekProgress: number | null
+  todayStats: { doneCount: number; totalCount: number; isRequired: boolean; status: DailyDTO['status'] }
+  todayTasks: TodayTaskDTO[]
+  overdueTasks: TodayTaskDTO[]
+  nextDeadline: {
+    type: 'SUBMIT' | 'MAKEUP' | 'ONBOARDING' | 'DAILY' | 'WEEK_LOCK'
+    at: number
+    remainingMs: number
+    missingLevels: Level[]
+    missingDates: string[]
+  } | null
+  reflectionSummary: ReviewSummaryDTO
+}
+export interface TodayDTO {
+  today: string
+  term: TermDTO | null
+  modules: TodayModuleDTO[]
+}
+export interface CopyTaskDTO {
+  id: number
+  content: string
+  weekGoalId: number | null
+  weekday: number
+  taskDate: string
+}
+export interface CopyPreviewDTO {
+  sourceWeekStart: string
+  weekStart: string
+  revision: number
+  goalOverflow: number
+  goalsToAdd: { id: number; content: string }[]
+  tasksToAdd: (CopyTaskDTO & { duplicate: boolean })[]
+  skippedTasks: (CopyTaskDTO & { reason: 'EXEMPT' | 'NON_EXECUTION_DAY' })[]
+}
+export type FollowupReason =
+  | 'OVERDUE_UNSUBMITTED'
+  | 'MAKEUP_EXPIRING'
+  | 'CONSECUTIVE_OVERDUE'
+  | 'PAST_TASK_OVERDUE'
+  | 'TODAY_CUTOFF_SOON'
+export interface QueueCardDTO {
+  userId: number
+  displayName: string
+  weekStart: string
+  taskDate: string | null
+  reasons: FollowupReason[]
+  primaryReason: FollowupReason
+  suggestedAction: string
+  overdueMs: number | null
+  remainingMs: number | null
+  remainingMinutes: number | null
+  consecutiveDays: number
+  overdueCount: number
+  followupStatus: FollowupStatus | null
+  followupCount: number
+}
+export interface AdminHealthDTO {
+  dbStatus: 'ok'
+  latestVerifiedBackupAt: number | null
+  pendingSealWeeksCount: number
+  failedNotificationsCount: number
+  reviewNotificationsCount: number
+  missingDirectorModules: { moduleCode: string; moduleName: string }[]
+}
+export interface CellDTO extends LightDTO, WeekIdentity, DueDTO, ReviewSummaryDTO {
   snapshotId?: number
   revisionNo?: number
   weekStart: string
@@ -197,7 +312,13 @@ export interface WorkbenchPanoramaDTO {
   monthGoals: Record<string, GoalDTO[]>
   months: (MonthDTO & UpperGoalsDTO)[]
   weeks: WorkbenchWeekDTO[]
-  switcher?: (MemberDTO & { light: string | null; label?: string; weekProgress?: number | null })[]
+  switcher?: (MemberDTO &
+    ReviewSummaryDTO & {
+      monthProgress: number | null
+      light: string | null
+      label?: string
+      weekProgress?: number | null
+    })[]
 }
 export interface WeeklyChartDTO extends WeekIdentity {
   weekNo: number
@@ -234,6 +355,7 @@ export interface ReportWeekDTO extends CellDTO, Omit<Submission, 'requiredDates'
   daily?: DailyDTO[]
 }
 export interface ReportPanoramaDTO {
+  followupsQueue?: QueueCardDTO[]
   execution: ExecutionDTO
   notice: string
   term: TermDTO

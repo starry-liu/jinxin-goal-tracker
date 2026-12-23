@@ -1,3 +1,4 @@
+import { health } from '../services/supervision.service.js'
 import type { NotificationLogDTO, AuditLogDTO } from '../../shared/types.js'
 import { auditDetail, notificationDetail } from '../services/logs.service.js'
 import type { Register } from '../app.js'
@@ -105,6 +106,7 @@ function manage(c: Ctx, b: Row, userId?: number) {
 export function adminRoutes(r: Register) {
   const a = '/admin',
     m = a + '/modules/:moduleCode'
+  r('GET', a + '/health', health)
   r('GET', a + '/users', (c, b) => {
     const term = c.db.one('select id from terms where is_current=1')
     return c.db

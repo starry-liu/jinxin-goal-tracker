@@ -59,6 +59,23 @@ export function notificationDetail(x: {
 // Only allowlisted labels and numeric counts are exposed, never free-form reasons or internal JSON.
 export function auditDetail(action: string, d: Row) {
   switch (action) {
+    case 'COPY_WEEK':
+      return (
+        '从 ' +
+        d.sourceWeekStart +
+        ' 复制到 ' +
+        d.weekStart +
+        '，新增周目标 ' +
+        d.goalCount +
+        ' 条、行动 ' +
+        d.taskCount +
+        ' 项'
+      )
+    case 'REFLECTION_SAVE':
+      return d.weekStartDate + ' 保存周复盘 v' + d.revision
+    case 'FOLLOWUP_CREATE':
+    case 'FOLLOWUP_UPDATE':
+      return d.weekStartDate + ' 跟进评语留档 v' + d.revision
     case 'MODULE_CONFIG_UPDATE':
       if (d.deadlineAt != null && d.currentWeek?.deadlineAt != null)
         return (

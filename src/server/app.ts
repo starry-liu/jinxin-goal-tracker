@@ -88,8 +88,14 @@ export async function createApp(
             headers: req.headers,
             reply,
           }
+          // A health probe must observe the backlog without processing it.
+          const maintain =
+            path !== '/admin/health' &&
+            !path.startsWith('/auth/') &&
+            !b.previewOnly &&
+            !path.endsWith('/preview')
           // Commit overdue weeks independently. A rejected edit must not undo a seal.
-          if (!path.startsWith('/auth/') && !b.previewOnly && !path.endsWith('/preview')) {
+          if (maintain) {
             auth(app, req, ctx, path)
             compensate({ ...ctx, actor: system })
           }
@@ -105,9 +111,7 @@ export async function createApp(
             if (!login) Object.assign(ctx, auth(app, req, ctx, path))
             // Recheck the boundary if the compensation itself crossed a deadline.
             if (
-              !path.startsWith('/auth/') &&
-              !b.previewOnly &&
-              !path.endsWith('/preview') &&
+              maintain &&
               db.one(
                 'select 1 from week_rules where sealed_at is null and week_lock_at<=?',
                 new Date(ctx.now).toISOString(),

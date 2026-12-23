@@ -173,7 +173,7 @@ test('v2 迁移保留封周记录并区分未执行日历，重复启动不改�
  PRAGMA user_version=2;`)
   for (let i = 0; i < 2; i++) {
     await f.restart()
-    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(4)
+    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(5)
     expect(
       weeks(f.ctx, 1, 'career')
         .slice(0, 3)

@@ -17,14 +17,13 @@ export function ledger<Full extends boolean = true>(
   u: number,
   full: Full = true as Full,
   batch: Batch = loadLedger(c, t, m, u, false),
-  focusOnly = false,
 ) {
   const { term, enabled } = batch
   const self = term.isCurrent && c.actor.id === u && c.actor.isStudent && enabled
   const { now } = c
   const asOf = term.switchedAt ?? now,
     today = date(asOf)
-  const ws = focusOnly ? batch.ws.filter((w) => w.weekStart <= today).slice(-1) : batch.ws
+  const ws = batch.ws
   const saved = batch.snapshots.get(u) ?? []
   const snapshots = new Map(saved.map((x) => [x.weekStartDate, x]))
   const periods = batch.periods.get(u) ?? []
@@ -147,6 +146,9 @@ export function ledger<Full extends boolean = true>(
                   : 'PENDING',
       }
     })
+    const due = daily.filter((d) => isSealed || at(d.taskDate, w.dailyCutoffTime) <= asOf)
+    const dueTotal = due.reduce((n, d) => n + d.total, 0)
+    const dueDone = due.reduce((n, d) => n + d.done, 0)
     const submission = {
       revision: s.revision,
       status: isSealed ? 'FINAL_LOCKED' : s.status,
@@ -243,6 +245,14 @@ export function ledger<Full extends boolean = true>(
           }
         : {}),
       snapshot,
+      dueDone,
+      dueTotal,
+      dueProgress: dueTotal ? Math.round((1000 * dueDone) / dueTotal) / 10 : null,
+      ...(batch.reviews.get(u + '|' + w.weekStart) ?? {
+        hasReflection: false,
+        followupCount: 0,
+        latestFollowupStatus: null,
+      }),
     }
   })
   for (const x of cells) {

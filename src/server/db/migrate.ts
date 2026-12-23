@@ -8,7 +8,7 @@ import type { Store } from './connection.js'
 export function migrate(db: Store, now: number) {
   db.tx(() => {
     const v = db.raw.pragma('user_version', { simple: true })
-    check(v === 0 || v === 1 || v === 2 || v === 3 || v === 4, 'UNSUPPORTED_DB_VERSION', 500)
+    check(v === 0 || v === 1 || v === 2 || v === 3 || v === 4 || v === 5, 'UNSUPPORTED_DB_VERSION', 500)
     if (!v) {
       db.raw.exec(readFileSync(new URL('./sql/001_init.sql', import.meta.url), 'utf8'))
     }
@@ -22,6 +22,10 @@ export function migrate(db: Store, now: number) {
     if (v < 4) {
       db.raw.exec(readFileSync(new URL('./sql/004_v24.sql', import.meta.url), 'utf8'))
       db.raw.pragma('user_version=4')
+    }
+    if (v < 5) {
+      db.raw.exec(readFileSync(new URL('./sql/005_v25.sql', import.meta.url), 'utf8'))
+      db.raw.pragma('user_version=5')
     }
   })
   db.tx(() => {

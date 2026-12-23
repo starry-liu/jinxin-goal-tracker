@@ -100,7 +100,7 @@ export class Store {
       check(
         copy.pragma('integrity_check', { simple: true }) === 'ok' &&
           !(copy.pragma('foreign_key_check') as unknown[]).length &&
-          [1, 2, 3, 4].includes(Number(copy.pragma('user_version', { simple: true }))),
+          [1, 2, 3, 4, 5].includes(Number(copy.pragma('user_version', { simple: true }))),
       )
     } finally {
       copy.close()

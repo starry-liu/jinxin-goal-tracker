@@ -1,0 +1,200 @@
+import { check, type Ctx } from '../core.js'
+import type {
+  AdminHealthDTO,
+  TermDTO,
+  TodayDTO,
+  TodayModuleDTO,
+  QueueCardDTO,
+  FollowupReason,
+  ReportPanoramaDTO,
+  Week,
+  Level,
+} from '../../shared/types.js'
+import { date, at } from './calendar.service.js'
+import { ledger } from './ledger.service.js'
+import { pending } from './lock.service.js'
+
+export function todayActions(c: Ctx): TodayDTO {
+  const { db, actor, now } = c
+  check(actor.isStudent, 'FORBIDDEN', 403)
+  const today = date(now),
+    term = db.one('select * from terms where is_current=1 and is_archived=0') as TermDTO | undefined
+  const modules: TodayModuleDTO[] = []
+  if (!term) return { today, term: null, modules }
+  for (const { moduleCode, moduleName } of db.all(
+    'select module_code,module_name from module_configs where is_enabled=1 order by sort_order',
+  )) {
+    const w = ledger(c, term.id, moduleCode, actor.id).weeks.find((x) => x.isCurrent && x.participating)
+    if (!w) continue
+    const { submitted, submission: s, deadlines: d, rule, participation: p } = w
+    const daily = w.daily.find((x) => x.taskDate === today)
+    const isRequired = p.requiredDates.includes(today)
+    const tasks = submitted
+      ? w.dailyTasks
+          .filter((x) => p.requiredDates.includes(x.taskDate))
+          .map((x) => ({
+            ...x,
+            weekGoalTitle: w.weekGoals.find((g) => g.id === x.weekGoalId)?.content ?? null,
+          }))
+      : []
+    const missingDates =
+      !submitted && rule.requireDailyEachDay
+        ? p.editableDates.filter((day) => !w.dailyTasks.some((x) => x.taskDate === day))
+        : []
+    const missingLevels: Level[] = []
+    if (!submitted) {
+      if (!w.termGoals.length) missingLevels.push('L1')
+      if (!w.monthGoals.length) missingLevels.push('L2')
+      if (!w.weekGoals.length) missingLevels.push('L3')
+      if (missingDates.length || !w.dailyTasks.some((x) => p.editableDates.includes(x.taskDate)))
+        missingLevels.push('L4')
+    }
+    const grant = s.status === 'UNLOCKED' && s.unlockExpiresAt != null
+    const dailyNext = isRequired && now < d.todayCutoffAt && d.todayCutoffAt <= d.weekLockAt
+    const cutoff = !submitted
+      ? grant
+        ? s.unlockExpiresAt!
+        : s.deadlineAt
+      : dailyNext
+        ? d.todayCutoffAt
+        : d.weekLockAt
+    modules.push({
+      moduleCode,
+      moduleName,
+      weekStart: w.weekStart,
+      weekEnd: w.weekEnd,
+      monthWeekNo: w.monthWeekNo,
+      weekLabel: w.weekLabel,
+      submitted,
+      isSealed: w.isSealed,
+      revision: w.revision,
+      weekProgress: w.weekProgress,
+      dueDone: w.dueDone,
+      dueTotal: w.dueTotal,
+      dueProgress: w.dueProgress,
+      todayStats: {
+        doneCount: daily?.done ?? 0,
+        totalCount: daily?.total ?? 0,
+        isRequired,
+        status: daily?.status ?? 'EXEMPT',
+      },
+      todayTasks: tasks.filter((x) => x.taskDate === today),
+      overdueTasks: tasks.filter(
+        (x) => x.taskDate < today && !x.isCompleted && at(x.taskDate, rule.dailyCutoffTime) <= now,
+      ),
+      nextDeadline: w.isSealed
+        ? null
+        : {
+            type: submitted
+              ? dailyNext
+                ? 'DAILY'
+                : 'WEEK_LOCK'
+              : grant
+                ? s.unlockKind === 'ONBOARDING'
+                  ? 'ONBOARDING'
+                  : 'MAKEUP'
+                : 'SUBMIT',
+            at: cutoff,
+            remainingMs: Math.max(0, cutoff - now),
+            missingDates,
+            missingLevels,
+          },
+      reflectionSummary: {
+        hasReflection: w.hasReflection,
+        followupCount: w.followupCount,
+        latestFollowupStatus: w.latestFollowupStatus,
+      },
+    })
+  }
+  return { today, term, modules }
+}
+const actions: Record<FollowupReason, string> = {
+  OVERDUE_UNSUBMITTED: '联系学员核对情况，必要时由板块总监授权补交',
+  MAKEUP_EXPIRING: '提醒在许可到期前正式提交',
+  CONSECUTIVE_OVERDUE: '重点跟进复盘卡点',
+  PAST_TASK_OVERDUE: '督促核实补打卡或写明卡点',
+  TODAY_CUTOFF_SOON: '提醒按时完成今日打卡',
+}
+export function queue(rows: ReportPanoramaDTO['rows'], w: Week, now: number): QueueCardDTO[] {
+  const today = date(now),
+    cutoff = at(today, w.dailyCutoffTime)
+  const cards: QueueCardDTO[] = []
+  for (const { user, focusWeek: x } of rows) {
+    if (!x.participating) continue
+    const reasons: FollowupReason[] = []
+    let remainingMs: number | null = null,
+      overdueMs: number | null = null,
+      taskDate: string | null = null,
+      consecutiveDays = 0,
+      overdueCount = 0
+    if (!x.submitted) {
+      if (x.status === 'UNLOCKED' && x.unlockExpiresAt != null) {
+        if (x.unlockExpiresAt - now <= 4 * 3600000) {
+          reasons.push('MAKEUP_EXPIRING')
+          remainingMs = x.unlockExpiresAt - now
+        }
+      } else if (x.status === 'LATE_LOCKED' || now >= x.deadlineAt) {
+        reasons.push('OVERDUE_UNSUBMITTED')
+        overdueMs = Math.max(0, now - x.deadlineAt)
+      }
+    } else {
+      let streak = 0
+      for (const day of x.daily ?? []) {
+        if (day.exempt) continue
+        if (day.overdue) {
+          streak++
+          if (streak > consecutiveDays) {
+            consecutiveDays = streak
+            taskDate = day.taskDate
+          }
+          if (day.taskDate < today) overdueCount += day.total - day.done
+        } else streak = 0
+      }
+      if (consecutiveDays >= 2) reasons.push('CONSECUTIVE_OVERDUE')
+      if (overdueCount) reasons.push('PAST_TASK_OVERDUE')
+      if (
+        now >= cutoff - w.dailyWarnLeadMinutes * 60000 &&
+        now < cutoff &&
+        x.daily?.some((d) => d.taskDate === today && d.total > d.done)
+      ) {
+        reasons.push('TODAY_CUTOFF_SOON')
+        remainingMs = cutoff - now
+        taskDate ??= today
+      }
+    }
+    if (!reasons.length) continue
+    cards.push({
+      userId: user.id,
+      displayName: user.displayName,
+      weekStart: w.weekStart,
+      taskDate,
+      reasons,
+      primaryReason: reasons[0],
+      suggestedAction: actions[reasons[0]],
+      overdueMs,
+      remainingMs,
+      remainingMinutes: remainingMs === null ? null : Math.ceil(remainingMs / 60000),
+      consecutiveDays,
+      overdueCount,
+      followupStatus: x.latestFollowupStatus,
+      followupCount: x.followupCount,
+    })
+  }
+  return cards
+}
+export function health(c: Ctx): AdminHealthDTO {
+  const { db } = c
+  const totals = db.one(
+    `select count(*) filter(where status='FAILED') failed,count(*) filter(where status in ('UNKNOWN','REVIEW') and review_conclusion is null) review from notification_logs`,
+  )!
+  return {
+    dbStatus: 'ok',
+    latestVerifiedBackupAt: db.list().find((x) => x.verified)?.createdAt ?? null,
+    pendingSealWeeksCount: pending(c).filter((w) => w.weekLockAt <= c.now).length,
+    failedNotificationsCount: totals.failed,
+    reviewNotificationsCount: totals.review,
+    missingDirectorModules:
+      db.all(`select module_code,module_name from module_configs m where is_enabled=1 and not exists(
+ select 1 from module_directors d join users u on d.user_id=u.id where d.module_code=m.module_code and u.status='ACTIVE' and u.is_coach=0) order by sort_order`),
+  }
+}

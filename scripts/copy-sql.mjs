@@ -12,6 +12,8 @@ for (const file of readdirSync(src)) {
 for (const path of [
   'dist/server/index.js',
   'dist/shared/types.js',
-  ...['001_init', '002_lifecycle', '003_review', '004_v24'].map((name) => join(out, name + '.sql')),
+  ...['001_init', '002_lifecycle', '003_review', '004_v24', '005_v25'].map((name) =>
+    join(out, name + '.sql'),
+  ),
 ])
   accessSync(path)

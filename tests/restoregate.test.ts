@@ -33,7 +33,12 @@ test('Restored copy keeps business records, scheduler and external sending isola
   const body = { prevRevisionNo: 0, reason: '修订历史文字', termGoals: ['更正'] }
   const { previewVersion } = await f.post(path + '/preview', body, u.token)
   await f.post(path, { ...body, previewVersion, confirmedTaskIds: [] }, u.token)
+  const review = '/workbench/career/week/' + start
+  await f.put(review + '/reflection', { summary: '备份心得' }, u.token)
+  await f.post(review + '/followups', { userId: u.id, content: '备份评语' }, u.token)
   const tables = [
+    'weekly_reflections',
+    'weekly_followups',
     'users',
     'week_submissions',
     'daily_tasks',
@@ -48,6 +53,7 @@ test('Restored copy keeps business records, scheduler and external sending isola
   ]
   const counts = (db: any) => tables.map((t) => db.one('select count(*) n from ' + t).n)
   const before = counts(f.db)
+  expect(before.slice(0, 2)).toEqual([1, 1])
   expect(before.slice(-3)).toEqual([1, 1, 1])
   const { filename } = await f.post('/admin/backups', {})
   const dir = join(f.dir, 'restore-check')
@@ -65,9 +71,9 @@ test('Restored copy keeps business records, scheduler and external sending isola
   })
   try {
     expect(counts(copy.db)).toEqual(before)
-    for (const name of tables.slice(-3))
+    for (const name of tables)
       expect(copy.db.all('select * from ' + name)).toEqual(f.db.all('select * from ' + name))
-    expect(copy.db.raw.pragma('user_version', { simple: true })).toBe(4)
+    expect(copy.db.raw.pragma('user_version', { simple: true })).toBe(5)
     expect(copy.db.raw.pragma('integrity_check', { simple: true })).toBe('ok')
     expect(copy.db.raw.pragma('foreign_key_check')).toEqual([])
     expect(copy.db.one('select week_progress,week_done_tasks from weekly_snapshots')).toEqual({

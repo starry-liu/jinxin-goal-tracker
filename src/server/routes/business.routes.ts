@@ -1,3 +1,6 @@
+import { review, amend } from '../services/review.service.js'
+import { todayActions, queue } from '../services/supervision.service.js'
+import { copyWeek } from '../services/copy.service.js'
 import { history, revise } from '../services/revisions.service.js'
 import type {
   ReportPanoramaDTO,
@@ -72,13 +75,20 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
   const switcher = inspect
     ? students(c, m)
         .map((s) => {
-          const list = s.id === u ? data.weeks : ledger(c, t.id, m, s.id, false, batch, true).weeks
-          const x = list.find((x) => x.isCurrent) ?? list.filter((x) => !x.isFuture).at(-1)
+          const student = s.id === u ? data : ledger(c, t.id, m, s.id, false, batch)
+          const x = student.weeks.length
+            ? focus(student.weeks, t.switchedAt ?? c.now, b.focusWeek || b.weekStart)
+            : undefined
           return {
             ...member(s),
             light: x?.light ?? null,
             label: x?.label,
-            weekProgress: x?.weekProgress,
+            weekProgress: x?.weekProgress ?? null,
+            monthProgress:
+              student.months.find((month) => month.yearMonth === x?.yearMonth)?.progress ?? null,
+            hasReflection: x?.hasReflection ?? false,
+            followupCount: x?.followupCount ?? 0,
+            latestFollowupStatus: x?.latestFollowupStatus ?? null,
           }
         })
         .sort((x, y) =>
@@ -167,6 +177,12 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
         isFuture: x.isFuture,
         weekProgress: x.weekProgress,
         progress: x.progress,
+        dueDone: x.dueDone,
+        dueTotal: x.dueTotal,
+        dueProgress: x.dueProgress,
+        hasReflection: x.hasReflection,
+        followupCount: x.followupCount,
+        latestFollowupStatus: x.latestFollowupStatus,
         done: x.done,
         total: x.total,
         submitted: x.submitted,
@@ -285,6 +301,14 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
   }
   return {
     execution,
+    followupsQueue:
+      canInspect(c.actor, m) &&
+      term.isCurrent &&
+      !selected.sealedAt &&
+      selected.weekStart <= date(c.now) &&
+      date(c.now) <= add(selected.weekStart, 6)
+        ? queue(all, selected, c.now)
+        : undefined,
     notice,
     term,
     focusWeek: selected,
@@ -341,6 +365,29 @@ export function businessRoutes(r: Register) {
   }
   const a = '/workbench/:moduleCode',
     z = '/reports/:moduleCode'
+  r('GET', '/today', (c) => todayActions(c))
+  const weekPath = a + '/week/:weekStart'
+  r('GET', weekPath + '/review', (c, b, p) =>
+    review(c, b, scope(c, b, p.moduleCode), p.moduleCode, p.weekStart, 'read'),
+  )
+  r('PUT', weekPath + '/reflection', (c, b, p) =>
+    review(c, b, scope(c, b, p.moduleCode), p.moduleCode, p.weekStart, 'reflect'),
+  )
+  r('POST', weekPath + '/followups', (c, b, p) =>
+    review(c, b, scope(c, b, p.moduleCode), p.moduleCode, p.weekStart, 'comment'),
+  )
+  r('PATCH', a + '/followups/:id', (c, b, p) => {
+    scope(c, b, p.moduleCode)
+    return amend(c, p.moduleCode, id(p.id), b)
+  })
+  for (const apply of [false, true])
+    r(apply ? 'POST' : 'GET', weekPath + (apply ? '/copy-apply' : '/copy-preview'), (c, b, p) => {
+      const t = scope(c, b, p.moduleCode, true)
+      const preview = copyWeek(c, t, p.moduleCode, p.weekStart, b, apply)
+      return apply
+        ? detail(c, { termId: t.id, weekStart: p.weekStart }, p.moduleCode, c.actor.id)
+        : preview
+    })
   const revisions = z + '/snapshots/:snapshotId/revisions'
   r('GET', revisions, (c, b, p) => history(c, p.moduleCode, id(p.snapshotId)))
   for (const preview of [true, false])
@@ -348,9 +395,16 @@ export function businessRoutes(r: Register) {
       revise(c, p.moduleCode, id(p.snapshotId), b, preview),
     )
   r('GET', a, (c, b, p) => detail(c, b, p.moduleCode, c.actor.id))
-  r('GET', a + '/panorama', (c, b, p) =>
-    detail(c, b, p.moduleCode, id(b.userId || b.targetUserId || c.actor.id), true),
-  )
+  r('GET', a + '/panorama', (c, b, p) => {
+    // Only an unbound initial visit may select the first student. Never replace an explicit target.
+    const selected = b.userId ?? b.targetUserId
+    if (selected === undefined && !c.actor.isStudent) {
+      check(canInspect(c.actor, p.moduleCode), 'FORBIDDEN', 403)
+      const first = found(c.db.one('select id from users where ' + visible + ' order by sort_order,id limit 1'))
+      return detail(c, b, p.moduleCode, first.id, true)
+    }
+    return detail(c, b, p.moduleCode, id(selected ?? c.actor.id), true)
+  })
   r('PUT', a + '/upper-goals', (c, b, p) => {
     scope(c, b, p.moduleCode, true)
     return saveUpper(c, p.moduleCode, b)
