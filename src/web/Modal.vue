@@ -1,11 +1,26 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { problem } from './session'
-const props = defineProps<{ title: string; ok?: string; save: () => unknown; disabled?: boolean }>()
+const props = defineProps<{
+  title: string
+  ok?: string
+  save: () => unknown
+  disabled?: boolean
+  invalid?: boolean
+}>()
 const emit = defineEmits<{ close: [] }>()
 const busy = ref(false),
   err = ref(''),
   el = ref<HTMLElement>()
+// 失效后即使学员重新启用，也必须重新打开、重新预览。
+const invalidated = ref(false)
+watch(
+  () => props.invalid,
+  (v) => {
+    if (v) invalidated.value = true
+  },
+  { immediate: true, flush: 'sync' },
+)
 function esc(e: KeyboardEvent) {
   if (
     e.key === 'Escape' &&
@@ -20,7 +35,7 @@ onMounted(() => {
 })
 onUnmounted(() => document.removeEventListener('keydown', esc))
 async function confirm() {
-  if (busy.value || props.disabled) return
+  if (busy.value || props.disabled || invalidated.value) return
   busy.value = true
   err.value = ''
   try {
@@ -60,10 +75,15 @@ async function confirm() {
         <div :inert="busy" class="p-5 text-sm text-slate-700 max-h-[75vh] overflow-y-auto space-y-3">
           <slot />
         </div>
-        <p v-if="err" role="alert" class="px-5 pb-3 text-xs text-rose-600">{{ err }}</p>
+        <p v-if="invalidated" role="alert" class="px-5 pb-3 text-xs text-rose-600">
+          原学员已不可操作，请重新选择
+        </p>
+        <p v-else-if="err" role="alert" class="px-5 pb-3 text-xs text-rose-600">{{ err }}</p>
         <div class="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
           <button type="button" class="btn" :disabled="busy" @click="emit('close')">取消</button
-          ><button class="primary" :disabled="busy || disabled">{{ ok || '确认' }}</button>
+          ><button class="primary" :disabled="busy || disabled || invalidated">
+            {{ ok || '确认' }}
+          </button>
         </div>
       </form>
     </div></Teleport

@@ -147,20 +147,25 @@ test('T3 学员确认绑定归一化修改及打卡版本', async () => {
   expect((await f.read(token)).dailyTasks[0]).toEqual(x.dailyTasks[0])
   await f.toggle(token, x, 0, 200, false)
   await f.toggle(token, await f.read(token))
-  const stale = await f.confirmation(
-    path,
-    { ...body, confirmedTaskIds, confirmationVersion: next.confirmationVersion },
-    token,
-  )
-  expect(stale.confirmationVersion).not.toBe(next.confirmationVersion)
-  body.dailyTasks[0].content = ' second '
+  expect(
+    await f.put(
+      path,
+      { ...body, confirmedTaskIds, confirmationVersion: next.confirmationVersion },
+      token,
+      409,
+    ),
+  ).toBe('VERSION_CONFLICT')
+  const renewed = edit(await f.read(token))
+  renewed.dailyTasks[0].content = 'second'
+  const fresh = await f.confirmation(path, renewed, token)
+  expect(fresh.confirmationVersion).not.toBe(next.confirmationVersion)
+  renewed.dailyTasks[0].content = ' second '
   const changed = await f.put(
     path,
     {
-      ...body,
-      revision: stale.revision,
+      ...renewed,
       confirmedTaskIds,
-      confirmationVersion: stale.confirmationVersion,
+      confirmationVersion: fresh.confirmationVersion,
     },
     token,
   )

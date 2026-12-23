@@ -255,6 +255,7 @@ export function manage(c: Ctx, m: string, b: Row, preview: boolean) {
   if (ls[0] === 'L2') check(typeof b.yearMonth === 'string' && /^\d{4}-\d{2}$/.test(b.yearMonth))
   if (ls.includes('L3') || ls.includes('L4'))
     check(typeof b.weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.weekStart))
+  if (u !== null) found(c.db.one('select id from users where ' + visible + ' and id=?', u))
   const list = weeks(c, t, m)
     .filter(
       (x) =>

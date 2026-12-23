@@ -10,10 +10,13 @@ import type {
   SnapshotRevisionRequest,
 } from '../shared/types'
 import Modal from './Modal.vue'
-const props = defineProps<{ week: WorkbenchWeekDTO; target: MemberDTO }>()
+const props = defineProps<{ week: WorkbenchWeekDTO; target: MemberDTO; invalid?: boolean }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
+const week = { ...props.week },
+  target = { ...props.target }
 const s = useSession(),
-  url = '/reports/' + s.code + '/snapshots/' + props.week.snapshotId + '/revisions'
+  moduleCode = s.code,
+  url = '/reports/' + s.code + '/snapshots/' + week.snapshotId + '/revisions'
 const data = ref<RevisionHistoryDTO>(),
   tab = ref('current'),
   preview = ref<RevisionPreviewDTO>(),
@@ -56,7 +59,7 @@ async function save() {
   try {
     if (!preview.value) {
       body = {
-        snapshotId: props.week.snapshotId!,
+        snapshotId: week.snapshotId!,
         prevRevisionNo: data.value!.revisionNo,
         ...goals.value,
         reason: reason.value.trim(),
@@ -82,6 +85,13 @@ async function save() {
 </script>
 <template>
   <Modal
+    :invalid="
+      invalid ||
+      moduleCode !== s.code ||
+      target.id !== props.target.id ||
+      week.snapshotId !== props.week.snapshotId ||
+      !props.week.permissions.canRevise
+    "
     title="历史修订"
     :save="save"
     :ok="tab !== 'edit' ? '关闭' : preview ? '确认追加版本' : '试算成绩影响'"

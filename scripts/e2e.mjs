@@ -46,10 +46,11 @@ try {
   assert.equal(instance.db.one('select count(*) n from users where is_student=1').n, 0)
   const base = await app.listen({ host: '127.0.0.1', port: 0 })
   browser = await chromium.launch(
-    existsSync(chromium.executablePath())
+    process.env.PLAYWRIGHT_CHANNEL !== 'chrome' && existsSync(chromium.executablePath())
       ? { headless: true, channel: 'chromium' }
       : { channel: 'chrome' },
   )
+  console.log('Browser', process.env.PLAYWRIGHT_CHANNEL || browser.browserType().name(), browser.version())
   for (const width of [1440, 375]) await verifyPhase2(browser, width)
   page = await browser.newPage({
     viewport: { width: 1440, height: 1000 },

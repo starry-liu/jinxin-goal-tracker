@@ -184,6 +184,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
   const { db, now } = c,
     u = target(c, w.moduleCode, b),
     s = writable(c, w, u)
+  version(b.revision === s.revision, { revision: s.revision })
   const mode = planWindow(now, w, s),
     locks = evaluate(c, w, u, s)
   const behalf = submit && b.confirmSubmit === true
@@ -205,7 +206,6 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
   )
     check(false, mode, 409)
   const confirming = b.confirmationVersion !== undefined || !!b.confirmedTaskIds?.length
-  if (!confirming) version(b.revision === s.revision, { revision: s.revision })
   const old = lower(c, s),
     dates = editableDates(w, s, now)
   // Exempt tasks on an already submitted plan are evidence, never draft removals.
@@ -298,7 +298,6 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
       details,
     ])
     check(
-      b.revision === s.revision &&
         b.confirmationVersion === confirmationVersion &&
         Array.isArray(b.confirmedTaskIds) &&
         b.confirmedTaskIds.length === affected.length &&

@@ -320,14 +320,15 @@ test('V24-08 A08/A09 分层变更、确认清单、并发打卡、调序及代�
       d.token,
       409,
     ),
-  ).toBe('TASK_CHANGE_CONFIRMATION_REQUIRED')
+  ).toBe('VERSION_CONFLICT')
   await f.toggle(token, await f.read(token))
   const cur = await f.read(token)
   const reorder = edit(cur)
   reorder.dailyTasks.reverse()
   const ordered = await f.put(path, { ...reorder, targetUserId: id, reason: '排序' }, d.token)
   expect(ordered.dailyTasks.at(-1).completedAt).toBe(cur.dailyTasks[0].completedAt)
-  const next = { ...change, revision: ordered.revision }
+  const next = { ...edit(ordered), targetUserId: id, reason: '更正' }
+  next.dailyTasks.at(-1)!.content = '修订'
   const confirmation = await preview(next)
   const result = await f.put(
     path,
@@ -339,7 +340,11 @@ test('V24-08 A08/A09 分层变更、确认清单、并发打卡、调序及代�
     d.token,
   )
   expect(result.submission.submittedAt).toBe(before.submission.submittedAt)
-  expect(result.dailyTasks[0].isCompleted).toBe(false)
+  expect(result.dailyTasks.at(-1)).toMatchObject({
+    id: before.dailyTasks[0].id,
+    isCompleted: false,
+    content: '修订',
+  })
   const behalf = { ...plan(await f.read(b.token)), targetUserId: b.id, reason: '协助补录' }
   await f.post(path + '/submit', behalf, d.token, 403)
   const recorded = await f.put(path, { ...behalf, saveUpper: true }, d.token)

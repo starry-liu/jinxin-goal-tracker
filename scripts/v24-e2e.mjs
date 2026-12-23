@@ -6,6 +6,10 @@ import { createApp } from '../dist/server/app.js'
 import { issueAdmin } from '../dist/server/db/migrate.js'
 
 export async function verifyPhase2(browser, width) {
+  await runScenario(browser, width, false)
+  await runScenario(browser, width, true)
+}
+async function runScenario(browser, width, gateB) {
   const dir = mkdtempSync(join(tmpdir(), 'lp-v24-'))
   let now = Date.parse('2027-01-18T08:30:00+08:00')
   const { app, db } = await createApp({
@@ -120,6 +124,206 @@ export async function verifyPhase2(browser, width) {
       await confirm(ok)
       await seen(value, root)
     }
+    if (gateB) {
+      const other = await browser.newPage({
+        viewport: page.viewportSize(),
+        locale: 'zh-CN',
+        timezoneId: 'Asia/Shanghai',
+      })
+      other.setDefaultTimeout(8000)
+      other.on('pageerror', (e) => errors.push(e.message))
+      other.on('response', (r) => {
+        if (r.status() >= 400) errors.push(r.status() + ' ' + r.url())
+      })
+      const second = other.getByRole('dialog')
+      async function loginOther(username, path) {
+        await other.goto(base + '/login?redirect=' + encodeURIComponent(path))
+        await other.getByLabel('登录账号').fill(username)
+        await other.getByLabel('密码', { exact: true }).fill(fresh)
+        await click('登录', other)
+        await b('退出登录', other).waitFor()
+      }
+      const week = '/workbench/career/week/2027-01-18'
+      const read = (t) => request(t, '/workbench/career?termId=1&weekStart=2027-01-18')
+      const plan = async (t, contents, submit) => {
+        const x = await read(t)
+        return request(
+          t,
+          week + (submit ? '/submit' : ''),
+          {
+            termId: 1,
+            revision: x.revision,
+            termGoalsVersion: x.termGoalsVersion,
+            monthGoalsVersion: x.monthGoalsVersion,
+            termGoals: ['本期成长'],
+            monthGoals: ['一月目标'],
+            saveUpper: true,
+            weekGoals: ['走访客户'],
+            dailyTasks: contents.map((content) => ({
+              content,
+              taskDate: x.participation.editableDates[0],
+            })),
+          },
+          submit ? 'POST' : 'PUT',
+        )
+      }
+      try {
+        const alice = await token('alice')
+        const x = await plan(alice, ['原行动甲', '原行动乙'], true)
+        await request(
+          alice,
+          '/workbench/career/daily-tasks/' + x.dailyTasks[0].id + '/toggle',
+          { completed: true, revision: x.revision },
+          'PATCH',
+        )
+        await login('alice', '/workbench')
+        await loginOther('alice', '/workbench')
+        for (const add of [false, true]) {
+          console.log(width, add ? 'B02-B 并发新增' : 'B02-A 并发修改')
+          await page.bringToFront()
+          await click('编辑行动 原行动甲', current)
+          const input = dialog.getByLabel(/具体行动内容/)
+          await input.fill('窗口甲未保存')
+          const post = () =>
+            page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(week))
+          const pending = post()
+          await click('保存修改', dialog)
+          const first = await pending
+          assert.equal((await first.json()).code, 'TASK_CHANGE_CONFIRMATION_REQUIRED')
+          await b('确认清除并保存', dialog).waitFor()
+          await other.bringToFront()
+          const row = other.locator('#week-2027-01-18')
+          await click(add ? '+ 添周一任务' : '编辑行动 原行动乙', row)
+          await second.getByLabel(/具体行动内容/).fill(add ? '新增行动丙' : '窗口乙修改')
+          await click(add ? '添加行动项' : '保存修改', second)
+          await second.waitFor({ state: 'hidden' })
+          await seen(add ? '新增行动丙' : '窗口乙修改', row)
+          const after = await read(alice)
+          assert(after.dailyTasks.some((t) => t.content === '窗口乙修改'))
+          assert.equal(after.dailyTasks.length, add ? 3 : 2)
+          if (add) assert(after.dailyTasks.some((t) => t.content === '新增行动丙'))
+          await page.bringToFront()
+          const retry = post()
+          await click('确认清除并保存', dialog)
+          const stale = await retry
+          assert.equal(stale.request().postDataJSON().revision, first.request().postDataJSON().revision)
+          assert.equal(stale.status(), 409)
+          const res = await stale.json()
+          assert.equal(res.code, 'VERSION_CONFLICT')
+          assert(!res.data?.confirmationVersion)
+          await seen(/VERSION_CONFLICT/, dialog)
+          assert.equal(await input.inputValue(), '窗口甲未保存')
+          assert(await b('保存修改', dialog).isDisabled())
+          assert.equal(await b('确认清除并保存', dialog).count(), 0)
+          await layout()
+          await click('取消', dialog)
+          await seen(add ? '新增行动丙' : '窗口乙修改', current)
+          assert(await label('打卡任务 原行动甲').isChecked())
+          assert.deepEqual((await read(alice)).dailyTasks, after.dailyTasks)
+        }
+        await logout()
+        // 第一页退出会注销该账号全部会话，第二页重新进入登录页。
+        await other.evaluate(() => sessionStorage.removeItem('jwt'))
+        const observer = await token('alice')
+        const victim = await create('second', '小唐')
+        now = Date.parse('2027-01-18T11:00:00+08:00')
+        await loginOther('admin', '/admin')
+        // 首次读取名单未返回就切回前台，校准仍应打开链接指定的学员。
+        let release
+        const paused = new Promise((resolve) => {
+          release = resolve
+        })
+        const firstReport = page.waitForRequest('**/api/v1/reports/career/panorama*')
+        await page.route(
+          '**/api/v1/reports/career/panorama*',
+          async (route) => {
+            await paused
+            await route.continue()
+          },
+          { times: 1 },
+        )
+        try {
+          await login('owner', '/workbench?userId=' + late)
+          await firstReport
+          await page.evaluate(() => window.dispatchEvent(new Event('online')))
+          await seen('小周 · 个人目标')
+        } finally {
+          release()
+        }
+        const writes = []
+        page.on('request', (r) => {
+          if (/(upper-goals|unlock)$/.test(r.url())) writes.push(r.url())
+        })
+        for (const unlock of [false, true]) {
+          console.log(width, unlock ? 'B01-B 补交授权' : 'B01-A 上级目标')
+          if (unlock) await go('/workbench?userId=' + victim.id)
+          await page.bringToFront()
+          const name = unlock ? '小唐' : '小周'
+          await seen(name + ' · 个人目标')
+          await click(unlock ? /🔓 授权补交/ : /总监修改 .*补录学期目标/)
+          const reason = dialog.getByLabel(unlock ? /解锁备注原因/ : /修改原因/)
+          await reason.fill('原学员核对原因')
+          if (unlock) {
+            await click('预览授权', dialog)
+            await seen(/实际到期/, dialog)
+          } else {
+            await dialog.getByLabel(/第一级/).fill('仅属于小周')
+            await label('月目标').fill('小周月份')
+          }
+          const save = b(unlock ? '确认授权补交' : '保存目标设定', dialog)
+          assert(await save.isEnabled())
+          if (unlock) assert.equal(await dialog.getByText(/小唐/).count(), 1)
+          const before = await read(observer)
+          await other.bringToFront()
+          const member = other.locator('tbody tr').filter({ hasText: name })
+          await click('停用', member)
+          await click('确认', second)
+          await seen('DISABLED 已停用', member)
+          await page.bringToFront()
+          await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+          await seen('原学员已不可操作，请重新选择', dialog)
+          assert(await save.isDisabled())
+          assert.equal(await reason.inputValue(), '原学员核对原因')
+          if (!unlock) assert.equal(await dialog.getByLabel(/第一级/).inputValue(), '仅属于小周')
+          await layout()
+          await dialog.evaluate((e) => e.requestSubmit())
+          await click('取消', dialog)
+          assert.deepEqual(writes, [])
+          assert.deepEqual(await read(observer), before)
+        }
+        await logout()
+        console.log(width, 'B03 宽限跨日免考')
+        now = Date.parse('2027-01-22T14:00:00+08:00')
+        const fri = await request(await token('admin'), '/admin/users', {
+          username: 'friday',
+          displayName: '周五新人',
+          password: pass,
+        })
+        assert(fri.id)
+        const session = await request(await token('friday', pass), '/auth/change-password', {
+          oldPassword: pass,
+          newPassword: fresh,
+        })
+        await plan(session.token, ['周五最后行动'], false)
+        now = Date.parse('2027-01-22T22:01:00+08:00')
+        await login('friday', '/workbench')
+        await click('✓ 正式提交', current)
+        await click('确认正式提交', dialog)
+        await seen(/周五最后行动/, dialog)
+        await confirm('确认清除并保存')
+        await seen('本周已无剩余执行日，已自动免考，不计入个人考核')
+        await seen(/免考核/, current)
+        assert.equal(await page.getByText(/正式提交成功/).count(), 0)
+        const result = await read(session.token)
+        assert(result.submission.isExempt && result.submission.submittedAt === null)
+        assert.equal(conflicts.length, 5)
+        assert.deepEqual(errors, [])
+        console.log('PASS Gate B', width)
+      } finally {
+        await other.close()
+      }
+      return
+    }
     console.log(width, 'V24-01/10/11 教练角色转换、管理员调序')
     await login('admin', '/admin')
     await click(/编辑身份/, row('小马'))
@@ -151,12 +355,17 @@ export async function verifyPhase2(browser, width) {
     await label('月目标').fill('二月跟进')
     await confirm('保存目标设定')
     await seen('二月跟进')
+    console.log(width, 'B04 未来草稿状态')
+    await seen(/待执行 · 待编排/, future)
     await edit('+ 周目标', /周目标内容/, '未来周计划', '确认添加', future)
+    await seen(/待执行 · 草稿/, future)
     await edit('+ 添周一任务', /具体行动内容/, '未来行动', '添加行动项', future)
     await click('保存草稿', future)
     await confirm('保存草稿')
+    await seen(/待执行 · 草稿/, future)
     await click('✓ 正式提交', future)
     await confirm('确认正式提交')
+    await seen('计划已提前提交，到执行日后可打卡')
     await seen(/待执行 · 已提交/, future)
     await edit('编辑行动 未来行动', /具体行动内容/, '未来微调', '保存修改', future)
     const premature = label('打卡任务 未来微调')
@@ -172,6 +381,7 @@ export async function verifyPhase2(browser, width) {
     await edit('+ 添周一任务', /具体行动内容/, '当日回访', '添加行动项', current)
     await click('✓ 正式提交', current)
     await confirm('确认正式提交')
+    await seen('正式提交成功，可执行当日及以前的有效任务')
     await seen(/已交可微调/, current)
     await label('打卡任务 当日回访').check()
     await seen(/打卡成功/)
@@ -341,7 +551,7 @@ export async function verifyPhase2(browser, width) {
     await click('确认代为提交', current)
     await dialog.getByLabel(/操作原因/).fill('明确代交')
     await confirm('确认代为提交')
-    await seen('已按补交处理')
+    await seen('补交成功，已按补交记录')
     await logout()
     await login('alice', '/workbench')
     await label('打卡任务 修正回访').check()

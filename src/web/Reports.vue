@@ -1031,6 +1031,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
       <Unlock
         v-if="unlock"
         :user="unlock"
+        :invalid="!data.rows.some((r) => r.user.id === unlock?.id && r.focusWeek.canUnlock)"
         :term-id="data.term.id"
         :week-start="focus.weekStart"
         @close="unlock = undefined"

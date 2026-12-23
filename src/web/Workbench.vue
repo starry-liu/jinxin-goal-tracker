@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { watch, computed, ref, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import axios from 'axios'
 import { useRoute } from 'vue-router'
 import { useSession, request, pct, month, yearMonth, tone, dots, toast, warn, problem } from './session'
 import type {
@@ -19,6 +20,7 @@ const route = useRoute(),
   s = useSession(),
   base = '/workbench/' + s.code,
   termId = s.termId
+const unavailable = ref(false)
 const board = ref<Board>(),
   loading = ref(false),
   error = ref(''),
@@ -95,11 +97,17 @@ const visible = computed(() =>
       u.displayName.toLowerCase().includes(search.value.trim().toLowerCase()),
   ),
 )
+const initialUserId =
+  s.inspect && route.query.userId
+    ? Number(route.query.userId)
+    : s.user?.isStudent
+      ? s.user.id
+      : undefined
 const progress = ref<Record<number, number | null>>({})
 watch(
   () => s.syncKey,
   () => {
-    if (!loading.value) void load(target.value?.id, true)
+    void load(target.value?.id ?? initialUserId, true)
   },
 )
 watch(
@@ -126,18 +134,26 @@ watch(
 )
 let seq = 0
 async function load(userId?: number, recheck = false) {
-  if (!s.term || !s.code) return
+  if (!s.term || !s.code || unavailable.value) return
   const id = ++seq
   loading.value = true
   error.value = ''
   try {
+    if (userId && userId !== s.user?.id && !s.inspect) {
+      unavailable.value = true
+      return
+    }
     if (s.inspect && (!board.value || recheck)) {
       const report = await request<Report>('/reports/' + s.code + '/panorama', 'GET', { termId })
       if (id !== seq) return
       for (const r of report.rows)
         progress.value[r.user.id] =
           r.months.find((m) => m.yearMonth === report.focusWeek.yearMonth)?.progress ?? null
-      userId = report.rows.find((r) => r.user.id === userId)?.user.id ?? report.rows[0]?.user.id
+      if (userId && !report.rows.some((r) => r.user.id === userId && r.canViewDetail)) {
+        unavailable.value = true
+        return
+      }
+      userId ??= report.rows[0]?.user.id
     }
     if (!userId) {
       board.value = undefined
@@ -145,6 +161,13 @@ async function load(userId?: number, recheck = false) {
     }
     const data = await request<Board>(base + '/panorama', 'GET', { termId, userId })
     if (id !== seq) return
+    if (
+      data.targetUser.id !== userId ||
+      (target.value && target.value.id !== userId && document.querySelector('[role=dialog]'))
+    ) {
+      unavailable.value = true
+      return
+    }
     const init = !board.value
     if (target.value?.id !== userId) highlight.value = undefined
     board.value = data
@@ -161,6 +184,7 @@ async function load(userId?: number, recheck = false) {
       pill.parentElement.scrollLeft = pill.offsetLeft - pill.parentElement.offsetLeft - 16
   } catch (e) {
     if (id === seq) {
+      if (axios.isAxiosError(e) && [403, 404].includes(e.response?.status ?? 0)) unavailable.value = true
       error.value = problem(e)
       warn(e)
     }
@@ -168,14 +192,9 @@ async function load(userId?: number, recheck = false) {
     if (id === seq) loading.value = false
   }
 }
-void load(
-  s.inspect && route.query.userId
-    ? Number(route.query.userId)
-    : s.user?.isStudent
-      ? s.user.id
-      : undefined,
-)
+void load(initialUserId)
 function change(id: number) {
+  if (document.querySelector('[role=dialog]')) return
   if (id !== target.value?.id || loading.value) void load(id)
 }
 function step(delta: number) {
@@ -219,6 +238,8 @@ async function show(m: string, n: string) {
   await nextTick()
   locate(n)
 }
+const owner = ref<Board['targetUser']>()
+const moduleCode = s.code
 const upper = ref(''),
   termText = ref(''),
   monthText = ref<Record<string, string>>({})
@@ -231,6 +252,8 @@ const allowedMonth = computed(() =>
   correction.value ? monthLock(upper.value)?.canCorrect : monthLock(upper.value)?.canEdit,
 )
 function edit(m?: string, correct = false) {
+  if (!target.value) return
+  owner.value = { ...target.value }
   correction.value = correct
   reason.value = ''
   originals.value = editable.value.filter((x) =>
@@ -268,16 +291,19 @@ async function save() {
     yearMonth: m.yearMonth,
     termGoalsVersion: m.termGoalsVersion,
     monthGoalsVersion: m.monthGoalsVersion,
-    ...(correction.value ? { targetUserId: target.value!.id, reason: reason.value.trim() } : {}),
+    ...(correction.value ? { targetUserId: owner.value!.id, reason: reason.value.trim() } : {}),
     termGoals: allowedTerm.value ? parse(termText.value, m.termGoals) : undefined,
     monthGoals: allowedMonth.value ? parse(monthText.value[m.yearMonth], m.monthGoals) : undefined,
   })
   toast('已保存目标设定 · ' + m.yearMonth)
-  await load(target.value?.id)
+  await load(owner.value!.id)
 }
 </script>
 <template>
-  <div class="space-y-3 fade-in" v-if="board && target && focus">
+  <div v-if="unavailable" class="panel">
+    原学员已不可操作，请重新选择 <RouterLink class="btn" to="/reports">返回总报表</RouterLink>
+  </div>
+  <div v-show="!unavailable" class="space-y-3 fade-in" v-if="board && target && focus">
     <div
       class="bg-white rounded-xl border border-indigo-200/90 shadow-sm px-3.5 py-2.5 space-y-2"
       v-if="s.inspect"
@@ -695,6 +721,7 @@ async function save() {
                 :key="target.id + '-' + w.weekStart"
                 :w="w"
                 :target="target"
+                :invalid="unavailable"
                 :days="m.days"
                 :self="self"
                 :month="m"
@@ -710,6 +737,13 @@ async function save() {
     <LockPanel v-if="records" :week="focus.rule" :users="[target]" read-only @close="records = false" />
     <Modal
       v-if="upper"
+      :invalid="
+        unavailable ||
+        (correction && !s.director) ||
+        owner?.id !== target.id ||
+        moduleCode !== s.code ||
+        termId !== s.termId
+      "
       title="维护学期总目标 & 各月目标 (支持未到月份提前规划)"
       :disabled="(!allowedTerm && !allowedMonth) || (correction && !reason)"
       ok="保存目标设定"
@@ -717,7 +751,7 @@ async function save() {
       @close="upper = ''"
     >
       <div v-if="correction" class="hint">
-        {{ target.displayName }} · {{ s.mod?.moduleName }} · 总监修改
+        {{ owner?.displayName }} · {{ s.mod?.moduleName }} · 总监修改
         <p>原学期目标 {{ lines(board.termGoals) }}</p>
         <p>原月目标 {{ lines(board.monthGoals[upper] || []) }}</p>
         <label>修改原因<input required class="field" v-model.trim="reason" /></label>
@@ -756,6 +790,7 @@ async function save() {
     </Modal>
     <Unlock
       v-if="unlock"
+      :invalid="unavailable || !focus.permissions.canUnlock"
       :user="target"
       :week-start="focus.weekStart"
       :term-id="termId"
@@ -764,5 +799,5 @@ async function save() {
     />
   </div>
   <div v-else-if="loading" class="panel">正在读取工作台…</div>
-  <Empty v-else :text="error" />
+  <Empty v-else-if="!unavailable" :text="error" />
 </template>

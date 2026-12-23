@@ -3,12 +3,16 @@ import { ref, computed, watch } from 'vue'
 import { useSession, request, dateTime, toast, warn } from './session'
 import type { LockRequest, LockPreviewDTO, GrantLogDTO, MemberDTO, Level, Week } from '../shared/types'
 import Modal from './Modal.vue'
-const p = defineProps<{ week: Week; users: MemberDTO[]; readOnly?: boolean }>()
+const p = defineProps<{ week: Week; users: MemberDTO[]; readOnly?: boolean; invalid?: boolean }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
 const s = useSession(),
   path = '/locks/' + s.code
+const week = { ...p.week },
+  users = p.users.map((u) => ({ ...u })),
+  moduleCode = s.code
+let pinned: LockRequest
 const scope = ref<'USER' | 'ALL'>('USER'),
-  target = ref(p.users[0]?.id),
+  target = ref(users[0]?.id),
   layers = ref('L3,L4'),
   action = ref<LockRequest['action']>('LOCKED'),
   hours = ref<12 | 24 | null>(12),
@@ -33,7 +37,7 @@ watch(
     if (!history.value || !target.value) return
     try {
       const data = await request<typeof logs.value>(path, 'GET', {
-        termId: p.week.termId,
+        termId: week.termId,
         targetUserId: target.value,
       })
       if (i === seq) logs.value = data
@@ -44,9 +48,9 @@ watch(
   { immediate: true },
 )
 const body = computed<LockRequest>(() => ({
-  termId: p.week.termId,
-  weekStart: p.week.weekStart,
-  yearMonth: p.week.yearMonth,
+  termId: week.termId,
+  weekStart: week.weekStart,
+  yearMonth: week.yearMonth,
   targetScope: scope.value,
   ...(scope.value === 'USER' ? { targetUserId: target.value } : {}),
   levels: layers.value.split(',') as Level[],
@@ -59,10 +63,11 @@ async function save() {
   busy.value = true
   try {
     if (!preview.value) {
-      preview.value = await request(path + '/preview', 'POST', body.value)
+      pinned = body.value
+      preview.value = await request(path + '/preview', 'POST', pinned)
       return false
     }
-    await request(path, 'POST', { ...body.value, previewVersion: preview.value.previewVersion })
+    await request(path, 'POST', { ...pinned, previewVersion: preview.value.previewVersion })
     toast(
       '已更新锁控' +
         (preview.value.exceptions.length
@@ -80,6 +85,15 @@ async function save() {
 </script>
 <template>
   <Modal
+    :invalid="
+      !history &&
+      (invalid ||
+        !s.director ||
+        moduleCode !== s.code ||
+        p.week.termId !== week.termId ||
+        p.week.weekStart !== week.weekStart ||
+        (scope === 'USER' && !p.users.some((u) => u.id === target)))
+    "
     :title="history ? '授权记录' : '手动锁定 / 开放学员修改'"
     :ok="history ? '关闭' : preview ? '确认执行' : '试算影响'"
     :save="save"

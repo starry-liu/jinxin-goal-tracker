@@ -320,6 +320,7 @@ async function save() {
     <Unlock
       v-if="dialog === 'unlock' && s.current?.currentWeek"
       :user="u"
+      :invalid="!users.some((x) => x.id === u.id && x.canUnlock)"
       :term-id="s.current.id"
       :week-start="s.current.currentWeek.weekStart"
       @saved="load"

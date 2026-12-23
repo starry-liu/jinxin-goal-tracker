@@ -6,6 +6,7 @@ const props = defineProps<{
   user: { id: number; displayName: string }
   weekStart: string
   termId: number
+  invalid?: boolean
 }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const hours = ref(12),
@@ -20,12 +21,15 @@ type Result = {
   missing: string[]
 }
 const preview = ref<Result>()
+const { termId, weekStart } = props
+const user = { ...props.user },
+  moduleCode = s.code
 const url = '/locks/' + s.code + '/unlock'
 async function save() {
   const body = {
-    termId: props.termId,
-    weekStart: props.weekStart,
-    userIds: [props.user.id],
+    termId,
+    weekStart,
+    userIds: [user.id],
     durationHours: hours.value,
     reason: reason.value.trim(),
     openLockedLevels: open.value,
@@ -42,6 +46,14 @@ async function save() {
 </script>
 <template>
   <Modal
+    :invalid="
+      invalid ||
+      props.user.id !== user.id ||
+      moduleCode !== s.code ||
+      props.termId !== termId ||
+      props.weekStart !== weekStart ||
+      !s.director
+    "
     :title="'临时解锁逾期补交 · ' + user.displayName"
     :save="save"
     :ok="preview ? '确认授权补交' : '预览授权'"

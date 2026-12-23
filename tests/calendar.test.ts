@@ -87,8 +87,12 @@ test('B06 周一 09:59:59 至截止后 1 秒，结构冻结，允许打卡', asy
   const draft = plan(await f.read(b.token))
   for (let i = 0; i < 2; i++) {
     f.advance(1000)
-    expect(await f.put(path, draft, b.token, 409)).toBe('PLAN_LOCKED')
-    expect(await f.post(path + '/submit', draft, b.token, 409)).toBe('PLAN_LOCKED')
+    // 到点生成逾期记录后旧草稿先报版本冲突，重新读取也不能越过结构锁。
+    expect(await f.put(path, draft, b.token, 409)).toBe('VERSION_CONFLICT')
+    expect(await f.post(path + '/submit', draft, b.token, 409)).toBe('VERSION_CONFLICT')
+    const latest = plan(await f.read(b.token))
+    expect(await f.put(path, latest, b.token, 409)).toBe('PLAN_LOCKED')
+    expect(await f.post(path + '/submit', latest, b.token, 409)).toBe('PLAN_LOCKED')
     expect(await f.put(path, edit(x), token, 409)).toBe('PLAN_LOCKED')
   }
   expect((await f.toggle(token, x)).progress.weekDoneCount).toBe(1)

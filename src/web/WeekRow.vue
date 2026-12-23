@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { submitMessage, futureStatus } from './planFeedback'
 import axios from 'axios'
 import Modal from './Modal.vue'
 import LockPanel from './LockPanel.vue'
@@ -9,6 +10,7 @@ import Light from './Light.vue'
 import { request, toast, warn, useSession, weekday, pct, dateTime, range } from './session'
 import type { WorkbenchWeekDTO as Week, UpperGoalsDTO } from '../shared/types'
 const props = defineProps<{
+  invalid?: boolean
   w: Week
   target: import('../shared/types').MemberDTO
   self: boolean
@@ -39,6 +41,9 @@ const confirmation = ref<{
   revision: number
   confirmationVersion: string
 }>()
+const conflict = ref(false),
+  owner = ref<typeof props.target>(),
+  moduleCode = s.code
 const baseWeek = ref<Week>(),
   baseMonth = ref<UpperGoalsDTO>()
 const goalEdit = computed(() => (correct.value ? props.w.locks.L3.canCorrect : props.w.locks.L3.canEdit))
@@ -91,8 +96,10 @@ function edit(kind: string, task?: Action, date?: string, goalId?: number) {
   goal.value = task ? task.weekGoalId : (props.w.weekGoals[0]?.id ?? null)
   mode.value = kind
   confirmation.value = undefined
-  baseWeek.value = props.w
-  baseMonth.value = props.month
+  conflict.value = false
+  owner.value = { ...props.target }
+  baseWeek.value = JSON.parse(JSON.stringify(props.w))
+  baseMonth.value = JSON.parse(JSON.stringify(props.month))
   reason.value = ''
   message.value = ''
 }
@@ -125,6 +132,7 @@ const ok = computed(
     )[mode.value],
 )
 async function save() {
+  if (conflict.value) return false
   const w = baseWeek.value!,
     m = baseMonth.value!
   const text = content.value.trim()
@@ -155,49 +163,63 @@ async function save() {
     tasks.push({ content: text, weekGoalId: goal.value, taskDate: day.value })
   const behalf = mode.value === 'behalf',
     submit = mode.value === 'submit' || behalf
-  if ((submit || w.submitted) && allowed.value.length && !confirmation.value) {
+  if ((submit || w.submitted) && w.participation.editableDates.length && !confirmation.value) {
     const missing = [
       !m.termGoals.length && '学期总目标',
       !m.monthGoals.length && '月目标',
       !weekGoals.length && '周目标',
       !tasks.length && '每日行动',
       ...(w.rule.requireDailyEachDay
-        ? allowed.value.filter((d) => !tasks.some((t) => t.taskDate === d))
+        ? w.participation.editableDates.filter((d) => !tasks.some((t) => t.taskDate === d))
         : []),
     ].filter(Boolean)
     if (missing.length) throw Error('PLAN_INCOMPLETE · 请补全 ' + missing.join('、'))
   }
   try {
-    await request(path + '/week/' + w.weekStart + (submit ? '/submit' : ''), submit ? 'POST' : 'PUT', {
-      termId,
-      revision: confirmation.value?.revision ?? w.revision,
-      ...(correct.value || behalf
-        ? { targetUserId: props.target.id, reason: reason.value.trim(), confirmSubmit: behalf }
-        : {}),
-      weekGoals,
-      dailyTasks: tasks,
-      termGoals: m.termGoals,
-      monthGoals: m.monthGoals,
-      termGoalsVersion: m.termGoalsVersion,
-      monthGoalsVersion: m.monthGoalsVersion,
-      confirmedTaskIds: confirmation.value?.taskIds,
-      confirmationVersion: confirmation.value?.confirmationVersion,
-    })
+    const result = await request<Week>(
+      path + '/week/' + w.weekStart + (submit ? '/submit' : ''),
+      submit ? 'POST' : 'PUT',
+      {
+        termId,
+        revision: w.revision,
+        ...(correct.value || behalf
+          ? { targetUserId: owner.value!.id, reason: reason.value.trim(), confirmSubmit: behalf }
+          : {}),
+        weekGoals,
+        dailyTasks: tasks,
+        termGoals: m.termGoals,
+        monthGoals: m.monthGoals,
+        termGoalsVersion: m.termGoalsVersion,
+        monthGoalsVersion: m.monthGoalsVersion,
+        confirmedTaskIds: confirmation.value?.taskIds,
+        confirmationVersion: confirmation.value?.confirmationVersion,
+      },
+    )
     if (mode.value === 'removeGoal') highlight.value = undefined
     emit('refresh')
     toast(
-      behalf
-        ? '已按补交处理'
+      submit
+        ? submitMessage(result)
         : correct.value
           ? '总监修改已保存'
-          : submit
-            ? '正式提交成功，可以开始每日行动打卡'
-            : w.submitted
-              ? '计划已更新'
-              : '草稿已保存',
+          : w.submitted
+            ? '计划已更新'
+            : '草稿已保存',
     )
   } catch (e) {
     const err = axios.isAxiosError(e) ? e.response?.data : null
+    if (
+      err?.code === 'VERSION_CONFLICT' ||
+      (err?.code === 'TASK_CHANGE_CONFIRMATION_REQUIRED' && err.data?.revision !== w.revision)
+    ) {
+      conflict.value = true
+      confirmation.value = undefined
+      message.value = ''
+      emit('refresh')
+      throw Error(
+        'VERSION_CONFLICT · 周单已更新，输入已保留，请复制后关闭弹窗，核对最新周单并重新编辑。',
+      )
+    }
     if (err?.code !== 'TASK_CHANGE_CONFIRMATION_REQUIRED') throw e
     confirmation.value = err.data
     message.value = '以下行动将清除完成记录或因宽限跨日移除，请逐项核对。'
@@ -326,9 +348,7 @@ async function check(t: Action) {
           >
         </div>
         <div class="text-[11px] text-slate-500">
-          <span v-if="w.isFuture" class="badge"
-            >待执行 · {{ w.submitted ? '已提交' : w.submission.id ? '草稿' : '待编排' }}</span
-          >
+          <span v-if="w.isFuture" class="badge">待执行 · {{ futureStatus(w) }}</span>
           <span v-if="w.revisionNo" class="badge">已修订 v{{ w.revisionNo }}</span>
           <p>
             个人截止 {{ dateTime(w.submission.deadlineAt) }} · 封周 {{ dateTime(w.rule.weekLockAt) }}
@@ -568,6 +588,7 @@ async function check(t: Action) {
     >
   </tr>
   <LockPanel
+    :invalid="invalid"
     v-if="control"
     :week="w.rule"
     :users="[target]"
@@ -575,6 +596,7 @@ async function check(t: Action) {
     @saved="emit('refresh')"
   />
   <HistoryEditor
+    :invalid="invalid"
     v-if="history"
     :week="w"
     :target="target"
@@ -583,7 +605,15 @@ async function check(t: Action) {
   />
   <Modal
     v-if="mode"
-    :disabled="!maySave || ((correct || mode === 'behalf') && !reason.trim())"
+    :invalid="
+      invalid ||
+      ((correct || mode === 'behalf') && !s.director) ||
+      target.id !== owner?.id ||
+      moduleCode !== s.code ||
+      termId !== s.termId ||
+      w.weekStart !== baseWeek?.weekStart
+    "
+    :disabled="conflict || !maySave || ((correct || mode === 'behalf') && !reason.trim())"
     :title="message ? '确认清除完成状态' : title"
     :ok="message ? '确认清除并保存' : correct && mode !== 'behalf' ? '保存内容' : ok"
     :save="save"
@@ -591,7 +621,7 @@ async function check(t: Action) {
   >
     <p v-if="!maySave" class="hint">权限已变化，已保留输入，请核对当前锁状态。</p>
     <div v-if="correct || mode === 'behalf'" class="hint">
-      {{ target.displayName }} · {{ s.mod?.moduleName }} · {{ w.weekLabel }}
+      {{ owner?.displayName }} · {{ s.mod?.moduleName }} · {{ baseWeek?.weekLabel }}
       <p v-if="mode === 'behalf'">明确代为提交，按补交处理，不能代为打卡。</p>
       <p v-else-if="id">
         原内容
@@ -620,7 +650,9 @@ async function check(t: Action) {
           v-model="day"
           required
         >
-          <option v-for="d in allowed" :key="d" :value="d">{{ weekday(d) }} {{ d }}</option>
+          <option v-for="d in baseWeek?.participation.editableDates" :key="d" :value="d">
+            {{ weekday(d) }} {{ d }}
+          </option>
         </select></label
       >
       <label class="block"
@@ -629,8 +661,8 @@ async function check(t: Action) {
           v-model="goal"
         >
           <option :value="null">-- 不绑定特定周目标 --</option>
-          <option v-for="g in goals" :key="g.id" :value="g.id">
-            周目标 #{{ g.num }}：{{ g.content }}
+          <option v-for="(g, i) in baseWeek?.weekGoals" :key="g.id" :value="g.id">
+            周目标 #{{ i + 1 }}：{{ g.content }}
           </option>
         </select></label
       >

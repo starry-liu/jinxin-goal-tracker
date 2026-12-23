@@ -1,6 +1,6 @@
 import type { Week } from '../../shared/types.js'
 import { evaluate, setOverride, missingLevels } from './layers.service.js'
-import { isModuleDirector, str, audit, found, iso, type Ctx, type Row, check, id } from '../core.js'
+import { visible, isModuleDirector, str, audit, found, iso, type Ctx, type Row, check, id } from '../core.js'
 import { at, date } from './calendar.service.js'
 import {
   weeks,
@@ -168,6 +168,11 @@ export function unlock(c: Ctx, b: Row) {
       new Set(ids.map(id)).size === ids.length &&
       typeof (b.reason ?? '') === 'string',
   )
+  const eligible = c.db.one(
+    'select count(*) n from users where ' + visible + ' and id in (select value from json_each(?))',
+    JSON.stringify(ids.map(id)),
+  )
+  check(eligible?.n === ids.length, 'NOT_FOUND', 404)
   const people = roster(c, w)
   return ids.map((v: any) => {
     const userId = id(v),

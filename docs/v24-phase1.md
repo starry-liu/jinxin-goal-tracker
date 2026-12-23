@@ -14,7 +14,7 @@
 
 ## Gate A 接口补充
 
-- 阶段二前端和浏览器脚本需同步处理学员与总监的二次确认，包括宽限期内已过日截止的任务。收到 `409 TASK_CHANGE_CONFIRMATION_REQUIRED` 后，展示 data 中的 details、taskIds 和 requiredDates。核对 revision 后，用同一份修改内容、对应 revision、完整的 confirmedTaskIds 和 confirmationVersion 重试。修改内容、勾选状态或版本变化后必须重新核对最新确认信息，不能自动重试。普通保存遇到 VERSION_CONFLICT 时保留输入并刷新核对。
+- 阶段二前端和浏览器脚本需同步处理学员与总监的二次确认，包括宽限期内已过日截止的任务。收到 `409 TASK_CHANGE_CONFIRMATION_REQUIRED` 后，展示 data 中的 details、taskIds 和 requiredDates。核对 revision 后，用同一份修改内容、对应 revision、完整的 confirmedTaskIds 和 confirmationVersion 重试。修改内容、勾选状态或版本变化后必须重新核对最新确认信息，不能自动重试。保存和二次确认均先校验整单基准 revision。遇到 VERSION_CONFLICT 时清除旧确认、保留输入并刷新核对，禁止将新版本号套到旧整单重发。
 - 远期预交周在开放前切走后，按恢复时仍适用的应做日计分。保留原始提交时间与任务记录，已无应做日的预交单以空日期集表示免考，接口返回 isExempt，锁控原因为 EXEMPT。已实际开展的周保留原考核义务。
 - 已生效的学期、月目标锁不因切换学期或修改默认规则而推迟。学期和月目标临时权限分别按该学期、该月首个参与周判断，切换查看周次不改变权限。
 - v3 升级时，已延期周从最早可靠延期审计恢复正常截止。缺少依据时 normalDeadlineAt 为 null，界面应显示原截止未知，extendedDeadlineAt 仍为有效延期截止。未交者沿用延期窗口，已交者按个人结构锁执行。已为 v4 的数据库不会自动重跑 004。
