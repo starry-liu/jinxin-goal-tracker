@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { request, download, toast, warn, dateTime } from './session'
 import type { AuditLogDTO, BackupDTO } from '../shared/types'
 import Modal from './Modal.vue'
+const emit = defineEmits<{ health: [] }>()
 const backups = ref<BackupDTO[]>([]),
   logs = ref<AuditLogDTO[]>([]),
   busy = ref(false),
@@ -21,6 +22,7 @@ async function create() {
   busy.value = true
   try {
     await request('/admin/backups', 'POST')
+    emit('health')
     toast('在线热备已创建')
     await load()
   } catch (e) {

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import ReviewModal from './ReviewModal.vue'
+import { review } from './reviews'
 import InstallButton from './InstallButton.vue'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSession, request, toast, messages, local, weekday } from './session'
 defineProps<{ offlineStart: boolean }>()
@@ -13,8 +15,12 @@ const s = useSession(),
 const main = computed(
   () => s.user && !s.user.mustChangePassword && !['/login', '/change-password'].includes(route.path),
 )
+watch(main, (visible) => {
+  if (!visible) review.value = undefined
+})
 const nav = computed(() => [
   { path: '/reports', label: '📊 总报表 (月/周全景)' },
+  ...(s.user?.isStudent ? [{ path: '/today', label: '⚡ 今日行动' }] : []),
   ...(s.canEnter
     ? [
         {
@@ -42,6 +48,8 @@ async function logout() {
   await router.replace('/login')
 }
 function change(moduleCode: string, termId = s.termId) {
+  if (route.path === '/today')
+    return router.push({ path: '/workbench', query: { moduleCode, termId: s.current?.id } })
   const path =
     route.path === '/workbench' &&
     !s.user?.isStudent &&
@@ -62,11 +70,14 @@ function change(moduleCode: string, termId = s.termId) {
       <button class="primary" @click="retry">重新连接</button>
     </div>
   </section>
-  <header v-if="main && s.user" class="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm">
+  <header
+    v-if="main && s.user"
+    class="[overflow-wrap:anywhere] sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm"
+  >
     <div class="max-w-[1440px] mx-auto px-4 sm:px-6">
       <div class="flex flex-wrap items-center justify-between gap-3 py-2.5">
         <div class="flex items-center gap-4 flex-wrap min-w-0 max-w-full">
-          <div class="flex items-center gap-2.5">
+          <div class="flex min-w-0 items-center gap-2.5">
             <div
               class="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shadow-sm shrink-0"
             >
@@ -107,11 +118,13 @@ function change(moduleCode: string, termId = s.termId) {
               ><span class="sm:hidden">{{
                 n.path === '/reports'
                   ? '📊 总报表'
-                  : n.path === '/admin'
-                    ? '⚙️ 系统设定'
-                    : s.user.isStudent
-                      ? '🎯 工作台'
-                      : '👁️ 巡检'
+                  : n.path === '/today'
+                    ? n.label
+                    : n.path === '/admin'
+                      ? '⚙️ 系统设定'
+                      : s.user.isStudent
+                        ? '🎯 工作台'
+                        : '👁️ 巡检'
               }}</span></RouterLink
             >
           </nav>
@@ -164,7 +177,10 @@ function change(moduleCode: string, termId = s.termId) {
     </div>
   </header>
   <main :class="main ? 'flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5' : ''">
-    <div v-if="main && s.terms.length > 1 && route.path !== '/admin'" class="text-right mb-2">
+    <div
+      v-if="main && s.terms.length > 1 && !['/admin', '/today'].includes(route.path)"
+      class="text-right mb-2"
+    >
       <select
         class="btn"
         aria-label="选择学期"
@@ -184,6 +200,7 @@ function change(moduleCode: string, termId = s.termId) {
         :key="route.path === '/admin' ? 'admin' : route.fullPath + '|' + s.code + '|' + s.termId"
     /></RouterView>
   </main>
+  <ReviewModal v-if="main && review" :context="review" @close="review = undefined" />
   <Teleport to="body"
     ><div
       class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-[min(24rem,90vw)] pointer-events-none"

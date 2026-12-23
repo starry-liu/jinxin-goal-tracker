@@ -2,12 +2,20 @@
 import { watch, computed, ref, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import axios from 'axios'
 import { useRoute } from 'vue-router'
-import { useSession, request, pct, month, yearMonth, tone, dots, toast, warn, problem } from './session'
-import type {
-  WorkbenchPanoramaDTO as Board,
-  ReportPanoramaDTO as Report,
-  GoalDTO,
-} from '../shared/types'
+import {
+  useSession,
+  request,
+  due,
+  pct,
+  month,
+  yearMonth,
+  tone,
+  dots,
+  toast,
+  warn,
+  problem,
+} from './session'
+import type { WorkbenchPanoramaDTO as Board, GoalDTO } from '../shared/types'
 import Roster from './Roster.vue'
 import LayerState from './LayerState.vue'
 import LockPanel from './LockPanel.vue'
@@ -97,17 +105,11 @@ const visible = computed(() =>
       u.displayName.toLowerCase().includes(search.value.trim().toLowerCase()),
   ),
 )
-const initialUserId =
-  s.inspect && route.query.userId
-    ? Number(route.query.userId)
-    : s.user?.isStudent
-      ? s.user.id
-      : undefined
-const progress = ref<Record<number, number | null>>({})
+const initialUserId = s.inspect && route.query.userId ? Number(route.query.userId) : undefined
 watch(
   () => s.syncKey,
   () => {
-    void load(target.value?.id ?? initialUserId, true)
+    void load(target.value?.id ?? initialUserId)
   },
 )
 watch(
@@ -133,7 +135,7 @@ watch(
   },
 )
 let seq = 0
-async function load(userId?: number, recheck = false) {
+async function load(userId?: number) {
   if (!s.term || !s.code || unavailable.value) return
   const id = ++seq
   loading.value = true
@@ -143,26 +145,10 @@ async function load(userId?: number, recheck = false) {
       unavailable.value = true
       return
     }
-    if (s.inspect && (!board.value || recheck)) {
-      const report = await request<Report>('/reports/' + s.code + '/panorama', 'GET', { termId })
-      if (id !== seq) return
-      for (const r of report.rows)
-        progress.value[r.user.id] =
-          r.months.find((m) => m.yearMonth === report.focusWeek.yearMonth)?.progress ?? null
-      if (userId && !report.rows.some((r) => r.user.id === userId && r.canViewDetail)) {
-        unavailable.value = true
-        return
-      }
-      userId ??= report.rows[0]?.user.id
-    }
-    if (!userId) {
-      board.value = undefined
-      return
-    }
     const data = await request<Board>(base + '/panorama', 'GET', { termId, userId })
     if (id !== seq) return
     if (
-      data.targetUser.id !== userId ||
+      (userId != null && data.targetUser.id !== userId) ||
       (target.value && target.value.id !== userId && document.querySelector('[role=dialog]'))
     ) {
       unavailable.value = true
@@ -171,19 +157,16 @@ async function load(userId?: number, recheck = false) {
     const init = !board.value
     if (target.value?.id !== userId) highlight.value = undefined
     board.value = data
-    // switcher 每次返回最新周进度，月进度则随当前学员的工作台数据更新。
-    if (s.inspect)
-      progress.value[data.targetUser.id] =
-        data.months.find((m) => m.yearMonth === current.value)?.progress ?? null
     const w = data.weeks.find((w) => w.weekStart === (route.query.weekStart || route.query.focusWeek))
     if (init) expanded.value = [w?.yearMonth || current.value]
     await nextTick()
     if (init && w) locate(w.weekStart)
-    const pill = document.getElementById('student-' + userId)
+    const pill = document.getElementById('student-' + data.targetUser.id)
     if (pill?.parentElement)
       pill.parentElement.scrollLeft = pill.offsetLeft - pill.parentElement.offsetLeft - 16
   } catch (e) {
     if (id === seq) {
+      if (userId == null && !board.value && axios.isAxiosError(e) && e.response?.status === 404) return
       if (axios.isAxiosError(e) && [403, 404].includes(e.response?.status ?? 0)) unavailable.value = true
       error.value = problem(e)
       warn(e)
@@ -315,7 +298,7 @@ async function save() {
               visible.length
             }}人)</span
           >
-          <Roster @saved="load(target.id, true)" /><button class="btn" @click="warning = !warning">
+          <Roster @saved="load(target.id)" /><button class="btn" @click="warning = !warning">
             排序：{{ warning ? '预警优先' : '自定义序' }} ⇅
           </button>
           <div class="flex items-center gap-1">
@@ -386,7 +369,8 @@ async function save() {
             </div>
             <div class="text-[10px] text-slate-500 tabular-nums">
               本周 <strong>{{ pct(u.weekProgress) }}</strong> · {{ month(current) }}
-              {{ pct(progress[u.id]) }}
+              {{ pct(u.monthProgress) }} {{ u.hasReflection ? '📝' : '' }}
+              {{ u.followupCount ? '💬' + u.followupCount : '' }}
             </div>
           </div>
         </button>
@@ -459,7 +443,8 @@ async function save() {
                   ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
                   : 'bg-white/10 text-white'
               "
-              >{{ focus.weekLabel }} <b class="text-sm">{{ pct(focus.weekProgress) }}</b></span
+              >{{ focus.weekLabel }} <b class="text-sm">{{ pct(focus.weekProgress) }}</b>
+              <small>{{ due(focus) }}</small></span
             >
           </div>
           <button

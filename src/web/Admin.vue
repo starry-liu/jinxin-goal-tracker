@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { useSession } from './session'
+import type { AdminHealthDTO } from '../shared/types'
+import { useSession, request, warn, dateTime } from './session'
 import Members from './Members.vue'
 import Rules from './Rules.vue'
 import Terms from './Terms.vue'
@@ -14,7 +15,7 @@ const tabs = [
   { key: 'wecom', label: '🤖 企微双通道与分片日志' },
   { key: 'backups', label: '💾 SQLite 在线热备与审计' },
 ]
-const views = [Members, Rules, Terms, Wecom, Backups]
+const views = [Members, Rules, Terms, Wecom]
 const route = useRoute(),
   s = useSession(),
   tab = ref(
@@ -23,6 +24,18 @@ const route = useRoute(),
       tabs.findIndex((t) => t.key === route.query.tab),
     ),
   )
+const h = ref<AdminHealthDTO>()
+let seq = 0
+async function health() {
+  const id = ++seq
+  try {
+    const result = await request<AdminHealthDTO>('/admin/health')
+    if (id === seq) h.value = result
+  } catch (e) {
+    warn(e)
+  }
+}
+void health()
 </script>
 <template>
   <div class="space-y-4 fade-in">
@@ -49,6 +62,41 @@ const route = useRoute(),
         </button>
       </div>
     </div>
-    <component :is="views[tab]" :key="s.code" />
+    <section class="panel flex flex-wrap gap-2 items-center text-xs p-3" aria-label="系统运行健康摘要">
+      <strong>系统运行健康摘要</strong>
+      <template v-if="h"
+        ><span>{{ h.dbStatus === 'ok' ? '🟢 SQLite 正常' : '🔴 异常' }}</span>
+        <button class="btn" @click="tab = 4">
+          最近已验证热备 ·
+          {{ h.latestVerifiedBackupAt ? dateTime(h.latestVerifiedBackupAt) : '⚠️ 尚未验证' }}
+        </button>
+        <button
+          class="btn"
+          :class="{ 'bg-amber-50 text-amber-800': h.pendingSealWeeksCount }"
+          @click="tab = 2"
+        >
+          待补封历史周 {{ h.pendingSealWeeksCount }} 周
+        </button>
+        <button
+          class="btn"
+          :class="{
+            'bg-amber-50 text-amber-800': h.failedNotificationsCount + h.reviewNotificationsCount,
+          }"
+          @click="tab = 3"
+        >
+          企微失败 {{ h.failedNotificationsCount }} 条 · 待核对 {{ h.reviewNotificationsCount }} 条
+        </button>
+        <button
+          class="btn"
+          :class="{ 'bg-amber-50 text-amber-800': h.missingDirectorModules.length }"
+          @click="tab = 0"
+        >
+          缺任总监 · {{ h.missingDirectorModules.map((m) => m.moduleName).join('、') || '全部已指派' }}
+        </button></template
+      >
+      <button class="btn ml-auto" @click="health">↻ 刷新状态</button>
+    </section>
+    <Backups v-if="tab === 4" @health="health" :key="s.code" />
+    <component v-else :is="views[tab]" :key="s.code" />
   </div>
 </template>

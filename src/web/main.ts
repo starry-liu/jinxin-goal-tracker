@@ -15,6 +15,7 @@ const router = createRouter({
   routes: [
     { path: '/login', component: Auth },
     { path: '/change-password', component: Auth },
+    { path: '/today', component: () => import('./Today.vue') },
     { path: '/reports', component: () => import('./Reports.vue') },
     { path: '/workbench', component: () => import('./Workbench.vue') },
     { path: '/admin', component: () => import('./Admin.vue') },
@@ -41,6 +42,7 @@ router.beforeEach(async (to) => {
   if (to.path === '/login') return '/reports'
   session.select(to.query)
   if (
+    (to.path === '/today' && !session.user?.isStudent) ||
     (to.path === '/admin' && !session.user?.isAdmin) ||
     (to.path === '/workbench' && !session.canEnter)
   ) {

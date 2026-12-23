@@ -97,6 +97,11 @@ export function range(start: string) {
 export const month = (ym: string) => Number(ym.slice(5)) + '月'
 export const yearMonth = (ym: string) => ym.slice(0, 4) + '年' + month(ym)
 export const pct = (v?: number | null) => (v == null ? '—' : v.toFixed(1) + '%')
+export function due(w: import('../shared/types').DueDTO) {
+  return w.dueProgress == null
+    ? '已到期：暂无到期任务'
+    : `已到期 ${pct(w.dueProgress)} (${w.dueDone}/${w.dueTotal})`
+}
 export const tone = (v?: number | null) =>
   v == null
     ? 'text-slate-400 bg-slate-100'

@@ -9,6 +9,7 @@ import {
   warn,
   useSession,
   pct,
+  due,
   range,
   month,
   yearMonth,
@@ -16,6 +17,8 @@ import {
   dateTime,
   tone,
 } from './session'
+import { useReview, statuses } from './reviews'
+import type { QueueCardDTO } from '../shared/types'
 import Empty from './Empty.vue'
 import Light from './Light.vue'
 import Unlock from './Unlock.vue'
@@ -197,6 +200,42 @@ function switchMode(value: boolean) {
   single.value = value
 }
 const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督导明细']
+const showReview = useReview(() => load(focus.value?.weekStart))
+type Row = Report['rows'][number]
+function review(r: Row) {
+  const id = r.user.id,
+    week = r.focusWeek.weekStart
+  showReview(
+    r.user,
+    r.focusWeek,
+    () =>
+      !!data.value?.rows.some(
+        (x) =>
+          x.user.id === id &&
+          x.canViewDetail &&
+          x.focusWeek.weekStart === week &&
+          x.focusWeek.participating &&
+          !x.focusWeek.isFuture,
+      ),
+  )
+}
+const queue = computed(() => {
+  const byId = new Map(data.value?.rows.map((r) => [r.user.id, r]))
+  return data.value?.followupsQueue?.flatMap((q) => {
+    const r = byId.get(q.userId)
+    return r && r.canViewDetail ? [{ q, r }] : []
+  })
+})
+function labels(q: QueueCardDTO) {
+  const reasons = {
+    OVERDUE_UNSUBMITTED: '逾期未交 ' + Math.ceil((q.overdueMs ?? 0) / 60000) + ' 分钟',
+    MAKEUP_EXPIRING: '补交临期 · 剩 ' + Math.ceil((q.remainingMs ?? 0) / 60000) + ' 分钟',
+    CONSECUTIVE_OVERDUE: '连续欠项 ' + q.consecutiveDays + ' 天',
+    PAST_TASK_OVERDUE: '往日欠项 ' + q.overdueCount + ' 项',
+    TODAY_CUTOFF_SOON: '今日临期 · 剩 ' + q.remainingMinutes + ' 分钟',
+  }
+  return q.reasons.map((k) => reasons[k])
+}
 </script>
 <template>
   <div class="space-y-4 fade-in">
@@ -332,6 +371,49 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
           @close="control = false"
           @saved="load(focus.weekStart)"
         />
+      </section>
+      <section class="panel p-3 text-xs" v-if="queue" aria-label="待跟进异常名单">
+        <details v-if="queue.length" open>
+          <summary class="font-bold text-rose-800 cursor-pointer">
+            🚨 待跟进异常名单（按人聚合 · 共 {{ queue.length }} 人）
+          </summary>
+          <div class="grid sm:grid-cols-2 xl:grid-cols-3 gap-2 mt-3">
+            <article
+              v-for="{ q, r } in queue"
+              :key="q.userId"
+              class="rounded-lg border border-rose-100 p-3 space-y-2"
+            >
+              <div class="flex flex-wrap gap-1 items-center">
+                <b>{{ q.displayName }}</b
+                ><span
+                  class="badge bg-rose-50 text-rose-800"
+                  v-for="reason in labels(q)"
+                  :key="reason"
+                  >{{ reason }}</span
+                >
+              </div>
+              <p>{{ q.suggestedAction }}</p>
+              <p class="text-slate-500">
+                {{ q.followupStatus ? statuses[q.followupStatus] : '未写评语' }} · 共
+                {{ q.followupCount }} 条
+              </p>
+              <div class="flex flex-wrap gap-1">
+                <button class="btn" @click="review(r)">
+                  {{ s.director || s.user?.isCoach ? '💬 写评语 / 查看复盘' : '💬 查看评语 / 复盘' }}
+                </button>
+                <button class="btn" @click="open(r, r.focusWeek)">进入工作台 →</button>
+                <button
+                  class="btn text-rose-700"
+                  v-if="s.director && r.focusWeek.canUnlock"
+                  @click="unlock = r.user"
+                >
+                  🔓 授权补交
+                </button>
+              </div>
+            </article>
+          </div>
+        </details>
+        <p v-else>✅ 当前暂无待跟进异常学员</p>
       </section>
       <button v-if="group" class="badge" @click="filter()">清除筛选 · {{ groups[group] }} ✕</button>
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
@@ -869,14 +951,19 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                 <td class="py-3 px-3 text-right border-l border-slate-200 whitespace-nowrap">
                   <div class="flex flex-col items-end gap-1">
                     <button
+                      class="badge mr-1"
+                      v-if="r.canViewDetail && r.focusWeek.participating && !r.focusWeek.isFuture"
+                      @click="review(r)"
+                    >
+                      📝 {{ r.focusWeek.hasReflection ? '已复盘' : '心得' }} · 💬
+                      {{ r.focusWeek.followupCount }}</button
+                    ><button
                       v-if="r.canViewDetail"
                       class="px-2.5 py-1 rounded-md text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition"
                       @click="open(r, r.focusWeek)"
                     >
-                      {{ s.user?.id === r.user.id ? '进入我的工作台' : '查看维护/复盘 →' }}</button><span
-                      v-else
-                      class="text-[11px] text-slate-400"
-                      >明细受限</span
+                      {{ s.user?.id === r.user.id ? '进入我的工作台' : '查看维护/复盘 →' }}</button
+                    ><span v-else class="text-[11px] text-slate-400">明细受限</span
                     ><button
                       v-if="s.director && r.focusWeek.canUnlock"
                       class="px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200"
@@ -999,6 +1086,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                 </td>
                 <td class="py-3 px-3 text-center font-bold tabular-nums border-l border-slate-200">
                   {{ pct(r.focusWeek.weekProgress) }}
+                  <p class="text-[11px] font-normal text-slate-500">{{ due(r.focusWeek) }}</p>
                 </td>
                 <td class="py-3 px-3 text-center font-semibold tabular-nums text-slate-700">
                   {{ pct(r.focusWeek.progress.monthProgress) }}
@@ -1008,6 +1096,13 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                 </td>
                 <td class="py-3 px-4 text-right whitespace-nowrap">
                   <button
+                    class="badge mr-1"
+                    v-if="r.canViewDetail && r.focusWeek.participating && !r.focusWeek.isFuture"
+                    @click="review(r)"
+                  >
+                    📝 {{ r.focusWeek.hasReflection ? '已复盘' : '心得' }} · 💬
+                    {{ r.focusWeek.followupCount }}</button
+                  ><button
                     v-if="r.canViewDetail"
                     class="px-2.5 py-1 rounded-md text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200"
                     @click="open(r, r.focusWeek)"

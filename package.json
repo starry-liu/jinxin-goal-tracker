@@ -8,7 +8,7 @@
     "dev:server": "tsx watch src/server/index.ts",
     "dev:web": "vite",
     "build:web": "vue-tsc --noEmit && vite build",
-    "test:e2e": "node scripts/e2e.mjs",
+    "test:e2e": "node scripts/e2e.mjs && node scripts/v25-e2e.mjs",
     "build:server": "tsc -p tsconfig.server.json && node scripts/copy-sql.mjs",
     "build": "npm run build:web && npm run build:server",
     "start": "node dist/server/index.js",

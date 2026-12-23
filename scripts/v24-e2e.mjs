@@ -28,11 +28,29 @@ async function runScenario(browser, width, gateB) {
   page.setDefaultTimeout(8000)
   const errors = [],
     conflicts = []
+  // B01 校准直接请求原学员工作台，停用后预期返回 404。
+  const disabledTargets = new Set(),
+    verifiedDisabled = new Set()
+  function disabledBoard(url) {
+    const u = new URL(url)
+    return (
+      u.pathname === '/api/v1/workbench/career/panorama' &&
+      disabledTargets.has(u.searchParams.get('userId'))
+    )
+  }
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
+    if (
+      /^Failed to load resource:.*404/.test(m.text()) &&
+      m.location().url &&
+      disabledBoard(m.location().url)
+    )
+      return
     if (m.type() === 'error' && !/^Failed to load resource:.*409/.test(m.text())) errors.push(m.text())
   })
   page.on('response', (r) => {
+    if (r.status() === 404 && disabledBoard(r.url()))
+      return verifiedDisabled.add(new URL(r.url()).searchParams.get('userId'))
     if (r.status() === 409) conflicts.push(r.url())
     else if (r.status() >= 400) errors.push(r.status() + ' ' + r.url())
   })
@@ -233,9 +251,9 @@ async function runScenario(browser, width, gateB) {
         const paused = new Promise((resolve) => {
           release = resolve
         })
-        const firstReport = page.waitForRequest('**/api/v1/reports/career/panorama*')
+        const firstBoard = page.waitForRequest('**/api/v1/workbench/career/panorama*')
         await page.route(
-          '**/api/v1/reports/career/panorama*',
+          '**/api/v1/workbench/career/panorama*',
           async (route) => {
             await paused
             await route.continue()
@@ -244,7 +262,7 @@ async function runScenario(browser, width, gateB) {
         )
         try {
           await login('owner', '/workbench?userId=' + late)
-          await firstReport
+          await firstBoard
           await page.evaluate(() => window.dispatchEvent(new Event('online')))
           await seen('小周 · 个人目标')
         } finally {
@@ -276,6 +294,7 @@ async function runScenario(browser, width, gateB) {
           const before = await read(observer)
           await other.bringToFront()
           const member = other.locator('tbody tr').filter({ hasText: name })
+          disabledTargets.add(String(unlock ? victim.id : late))
           await click('停用', member)
           await click('确认', second)
           await seen('DISABLED 已停用', member)
@@ -316,6 +335,7 @@ async function runScenario(browser, width, gateB) {
         assert.equal(await page.getByText(/正式提交成功/).count(), 0)
         const result = await read(session.token)
         assert(result.submission.isExempt && result.submission.submittedAt === null)
+        assert.deepEqual(verifiedDisabled, new Set([String(late), String(victim.id)]))
         assert.equal(conflicts.length, 5)
         assert.deepEqual(errors, [])
         console.log('PASS Gate B', width)

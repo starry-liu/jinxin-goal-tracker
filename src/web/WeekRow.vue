@@ -2,12 +2,14 @@
 import { computed, ref } from 'vue'
 import { submitMessage, futureStatus } from './planFeedback'
 import axios from 'axios'
+import CopyWeekModal from './CopyWeekModal.vue'
+import { useReview, statuses } from './reviews'
 import Modal from './Modal.vue'
 import LockPanel from './LockPanel.vue'
 import HistoryEditor from './HistoryEditor.vue'
 import LayerState from './LayerState.vue'
 import Light from './Light.vue'
-import { request, toast, warn, useSession, weekday, pct, dateTime, range } from './session'
+import { request, toast, warn, useSession, weekday, due, pct, dateTime, range } from './session'
 import type { WorkbenchWeekDTO as Week, UpperGoalsDTO } from '../shared/types'
 const props = defineProps<{
   invalid?: boolean
@@ -19,6 +21,22 @@ const props = defineProps<{
   month: UpperGoalsDTO
 }>()
 const emit = defineEmits<{ refresh: [] }>()
+const copy = ref(false)
+const show = useReview(() => emit('refresh'))
+function review() {
+  const id = props.target.id,
+    week = props.w.weekStart
+  show(
+    props.target,
+    props.w,
+    () =>
+      !props.invalid &&
+      props.target.id === id &&
+      props.w.weekStart === week &&
+      props.w.participating &&
+      !props.w.isFuture,
+  )
+}
 const highlight = defineModel<number>('highlight')
 const s = useSession(),
   path = '/workbench/' + s.code,
@@ -326,6 +344,19 @@ async function check(t: Action) {
             :style="{ width: (w.weekProgress || 0) + '%' }"
           ></div>
         </div>
+        <p class="text-[11px] text-slate-500">{{ due(w) }}</p>
+        <button class="btn" v-if="!w.isFuture" @click="review">
+          📝 {{ w.hasReflection ? '已复盘' : '本周心得复盘' }} · 💬 {{ w.followupCount }}条评语
+          <span
+            class="badge"
+            v-if="w.latestFollowupStatus"
+            :class="{
+              'bg-amber-50 text-amber-700': w.latestFollowupStatus === 'FOLLOWING',
+              'bg-emerald-50 text-emerald-700': w.latestFollowupStatus === 'RESOLVED',
+            }"
+            >{{ statuses[w.latestFollowupStatus] }}</span
+          >
+        </button>
         <div class="flex flex-wrap items-center gap-1">
           <Light :light="w.light" :label="w.label" /><span
             v-if="w.isSealed"
@@ -441,6 +472,15 @@ async function check(t: Action) {
             @click="edit('task')"
           >
             + 行动
+          </button>
+          <button
+            class="btn"
+            v-if="
+              self && !w.submitted && !w.isSealed && !correct && goalEdit && taskEdit && w.weekNo > 1
+            "
+            @click="copy = true"
+          >
+            📋 复制上周计划
           </button>
           <template v-if="!correct && !w.submitted"
             ><button
@@ -587,6 +627,14 @@ async function check(t: Action) {
       </td></template
     >
   </tr>
+  <CopyWeekModal
+    v-if="copy"
+    :w="w"
+    :user-id="target.id"
+    :invalid="invalid"
+    @close="copy = false"
+    @saved="emit('refresh')"
+  />
   <LockPanel
     :invalid="invalid"
     v-if="control"

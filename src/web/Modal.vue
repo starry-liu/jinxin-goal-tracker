@@ -4,7 +4,7 @@ import { problem } from './session'
 const props = defineProps<{
   title: string
   ok?: string
-  save: () => unknown
+  save?: () => unknown
   disabled?: boolean
   invalid?: boolean
 }>()
@@ -35,7 +35,7 @@ onMounted(() => {
 })
 onUnmounted(() => document.removeEventListener('keydown', esc))
 async function confirm() {
-  if (busy.value || props.disabled || invalidated.value) return
+  if (!props.save || busy.value || props.disabled || invalidated.value) return
   busy.value = true
   err.value = ''
   try {
@@ -80,8 +80,12 @@ async function confirm() {
         </p>
         <p v-else-if="err" role="alert" class="px-5 pb-3 text-xs text-rose-600">{{ err }}</p>
         <div class="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
-          <button type="button" class="btn" :disabled="busy" @click="emit('close')">取消</button
-          ><button class="primary" :disabled="busy || disabled || invalidated">
+          <button type="button" class="btn" :disabled="busy" @click="emit('close')">
+            {{ save ? '取消' : '关闭' }}</button><button
+            v-if="save"
+            class="primary"
+            :disabled="busy || disabled || invalidated"
+          >
             {{ ok || '确认' }}
           </button>
         </div>
