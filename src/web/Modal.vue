@@ -57,7 +57,9 @@ async function confirm() {
             ✕
           </button>
         </div>
-        <div class="p-5 text-sm text-slate-700 max-h-[75vh] overflow-y-auto space-y-3"><slot /></div>
+        <div :inert="busy" class="p-5 text-sm text-slate-700 max-h-[75vh] overflow-y-auto space-y-3">
+          <slot />
+        </div>
         <p v-if="err" role="alert" class="px-5 pb-3 text-xs text-rose-600">{{ err }}</p>
         <div class="px-5 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
           <button type="button" class="btn" :disabled="busy" @click="emit('close')">取消</button

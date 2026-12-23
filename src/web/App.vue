@@ -19,11 +19,13 @@ const nav = computed(() => [
     ? [
         {
           path: '/workbench',
-          label: s.user?.isStudent
-            ? s.inspect
-              ? '🎯 个人维护与督导巡检'
-              : '🎯 我的目标维护与复盘'
-            : '👁️ 学员维护页巡检 (总监视角)',
+          label: s.user?.isCoach
+            ? '👁️ 教练只读巡检'
+            : s.user?.isStudent
+              ? s.inspect
+                ? '🎯 个人维护与督导巡检'
+                : '🎯 我的目标维护与复盘'
+              : '👁️ 学员维护页巡检 (总监视角)',
         },
       ]
     : []),
@@ -44,6 +46,7 @@ function change(moduleCode: string, termId = s.termId) {
     route.path === '/workbench' &&
     !s.user?.isStudent &&
     !s.user?.isAdmin &&
+    !s.user?.isCoach &&
     !s.user?.directorModules.includes(moduleCode)
       ? '/reports'
       : route.path
@@ -79,11 +82,7 @@ function change(moduleCode: string, termId = s.termId) {
                     s.current.weekCount
                   }}周) ·
                   {{
-                    week
-                      ? '当前第' + week.weekNo + '周'
-                      : s.today < s.current.startDate
-                        ? '待开学'
-                        : '已结束'
+                    week ? '当前' + week.weekLabel : s.today < s.current.startDate ? '待开学' : '已结束'
                   }}
                   · 北京时间 {{ weekday(s.today) }} {{ local(s.now).slice(11) }}</template
                 ><template v-else>当前尚无活跃学期 · 请管理员在系统设定后台确认排期</template>
@@ -148,7 +147,8 @@ function change(moduleCode: string, termId = s.termId) {
             :class="s.user.avatarBg"
             class="w-8 h-8 rounded-full grid place-items-center font-bold text-white"
             >{{ s.user.displayName[0] }}</span><strong>{{ s.user.displayName }}</strong>
-          <span v-if="s.user.isAdmin" class="badge">管理员</span
+          <span v-if="s.user.isCoach" class="badge">教练</span
+          ><span v-if="s.user.isAdmin" class="badge">管理员</span
           ><span
             v-for="m in s.modules.filter((m) => s.user?.directorModules.includes(m.moduleCode))"
             :key="m.moduleCode"
@@ -179,7 +179,9 @@ function change(moduleCode: string, termId = s.termId) {
     <RouterView
       v-if="main || route.path === '/login' || route.path === '/change-password'"
       v-slot="{ Component }"
-      ><component :is="Component" :key="route.path === '/admin' ? 'admin' : route.fullPath"
+      ><component
+        :is="Component"
+        :key="route.path === '/admin' ? 'admin' : route.fullPath + '|' + s.code + '|' + s.termId"
     /></RouterView>
   </main>
   <Teleport to="body"

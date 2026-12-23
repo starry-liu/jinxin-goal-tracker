@@ -2,11 +2,15 @@
 import { computed, ref } from 'vue'
 import axios from 'axios'
 import Modal from './Modal.vue'
+import LockPanel from './LockPanel.vue'
+import HistoryEditor from './HistoryEditor.vue'
+import LayerState from './LayerState.vue'
 import Light from './Light.vue'
 import { request, toast, warn, useSession, weekday, pct, dateTime, range } from './session'
 import type { WorkbenchWeekDTO as Week, UpperGoalsDTO } from '../shared/types'
 const props = defineProps<{
   w: Week
+  target: import('../shared/types').MemberDTO
   self: boolean
   days: number[]
   pending: boolean
@@ -24,13 +28,39 @@ const mode = ref(''),
   content = ref(''),
   day = ref(''),
   goal = ref<number | null>(null)
-const confirmIds = ref<number[]>([]),
+const control = ref(false),
+  history = ref(false),
+  correct = ref(false),
+  reason = ref(''),
   message = ref('')
-const editable = computed(() => props.self && props.w.permissions.canEditWeekStructure)
+const confirmation = ref<{
+  taskIds: number[]
+  details: Action[]
+  revision: number
+  confirmationVersion: string
+}>()
+const baseWeek = ref<Week>(),
+  baseMonth = ref<UpperGoalsDTO>()
+const goalEdit = computed(() => (correct.value ? props.w.locks.L3.canCorrect : props.w.locks.L3.canEdit))
+const taskEdit = computed(() => (correct.value ? props.w.locks.L4.canCorrect : props.w.locks.L4.canEdit))
+const editable = computed(() => goalEdit.value || taskEdit.value)
+const maySave = computed(() =>
+  mode.value === 'behalf'
+    ? props.w.permissions.canSubmitForUser
+    : mode.value === 'submit'
+      ? props.w.permissions.canSubmitWeek
+      : mode.value === 'draft'
+        ? editable.value
+        : mode.value.toLowerCase().includes('goal')
+          ? goalEdit.value
+          : taskEdit.value,
+)
 const allowed = computed(() => props.w.participation.editableDates)
 const goals = computed(() =>
   props.w.weekGoals.map((g, i) => {
-    const tasks = props.w.dailyTasks.filter((t) => t.weekGoalId === g.id)
+    const tasks = props.w.dailyTasks.filter(
+      (t) => t.weekGoalId === g.id && props.w.participation.requiredDates.includes(t.taskDate),
+    )
     return { ...g, num: i + 1, count: tasks.length, done: tasks.filter((t) => t.isCompleted).length }
   }),
 )
@@ -60,17 +90,21 @@ function edit(kind: string, task?: Action, date?: string, goalId?: number) {
   day.value = date || task?.taskDate || allowed.value[0]
   goal.value = task ? task.weekGoalId : (props.w.weekGoals[0]?.id ?? null)
   mode.value = kind
-  confirmIds.value = []
+  confirmation.value = undefined
+  baseWeek.value = props.w
+  baseMonth.value = props.month
+  reason.value = ''
   message.value = ''
 }
 const title = computed(
   () =>
     (
       ({
-        goal: id.value ? '编辑周目标' : '新增第 ' + props.w.weekNo + ' 周核心目标',
-        task: id.value ? '编辑每日行动项' : '新增每日行动计划 (第 ' + props.w.weekNo + ' 周)',
+        goal: id.value ? '编辑周目标' : '新增' + props.w.weekLabel + '核心目标',
+        task: id.value ? '编辑每日行动项' : '新增每日行动计划 (' + props.w.weekLabel + ')',
         removeGoal: '删除周目标',
         removeTask: '删除每日行动项',
+        behalf: '确认代为提交',
         submit: '正式提交本周计划',
         draft: '保存草稿',
       }) as Record<string, string>
@@ -84,14 +118,15 @@ const ok = computed(
         task: id.value ? '保存修改' : '添加行动项',
         removeGoal: '确认删除',
         removeTask: '确认删除',
+        behalf: '确认代为提交',
         submit: '确认正式提交',
         draft: '保存草稿',
       }) as Record<string, string>
     )[mode.value],
 )
 async function save() {
-  const w = props.w,
-    m = props.month
+  const w = baseWeek.value!,
+    m = baseMonth.value!
   const text = content.value.trim()
   if (['goal', 'task'].includes(mode.value) && !text) throw Error('请输入内容')
   const weekGoals: { id?: number; content: string }[] = w.weekGoals
@@ -102,7 +137,9 @@ async function save() {
   const tasks: { id?: number; content: string; weekGoalId: number | null; taskDate: string }[] =
     w.dailyTasks
       .filter(
-        (t) => allowed.value.includes(t.taskDate) && (mode.value !== 'removeTask' || t.id !== id.value),
+        (t) =>
+          w.participation.editableDates.includes(t.taskDate) &&
+          (mode.value !== 'removeTask' || t.id !== id.value),
       )
       .map((t) =>
         mode.value === 'task' && t.id === id.value
@@ -116,8 +153,9 @@ async function save() {
       )
   if (mode.value === 'task' && !id.value)
     tasks.push({ content: text, weekGoalId: goal.value, taskDate: day.value })
-  const submit = mode.value === 'submit'
-  if (submit || w.submitted) {
+  const behalf = mode.value === 'behalf',
+    submit = mode.value === 'submit' || behalf
+  if ((submit || w.submitted) && allowed.value.length && !confirmation.value) {
     const missing = [
       !m.termGoals.length && '学期总目标',
       !m.monthGoals.length && '月目标',
@@ -132,25 +170,37 @@ async function save() {
   try {
     await request(path + '/week/' + w.weekStart + (submit ? '/submit' : ''), submit ? 'POST' : 'PUT', {
       termId,
-      revision: w.revision,
+      revision: confirmation.value?.revision ?? w.revision,
+      ...(correct.value || behalf
+        ? { targetUserId: props.target.id, reason: reason.value.trim(), confirmSubmit: behalf }
+        : {}),
       weekGoals,
       dailyTasks: tasks,
       termGoals: m.termGoals,
       monthGoals: m.monthGoals,
       termGoalsVersion: m.termGoalsVersion,
       monthGoalsVersion: m.monthGoalsVersion,
-      confirmedTaskIds: confirmIds.value,
+      confirmedTaskIds: confirmation.value?.taskIds,
+      confirmationVersion: confirmation.value?.confirmationVersion,
     })
     if (mode.value === 'removeGoal') highlight.value = undefined
     emit('refresh')
-    toast(submit ? '正式提交成功，可以开始每日行动打卡' : w.submitted ? '计划已更新' : '草稿已保存')
+    toast(
+      behalf
+        ? '已按补交处理'
+        : correct.value
+          ? '总监修改已保存'
+          : submit
+            ? '正式提交成功，可以开始每日行动打卡'
+            : w.submitted
+              ? '计划已更新'
+              : '草稿已保存',
+    )
   } catch (e) {
     const err = axios.isAxiosError(e) ? e.response?.data : null
     if (err?.code !== 'TASK_CHANGE_CONFIRMATION_REQUIRED') throw e
-    confirmIds.value = [...new Set<number>([...confirmIds.value, ...err.data.taskIds])]
-    message.value = err.data.requiredDates
-      ? '宽限期内已过截止的行动将移除，请确认。'
-      : '将清除已完成任务的勾选和完成时间，并写入审计日志。'
+    confirmation.value = err.data
+    message.value = '以下行动将清除完成记录或因宽限跨日移除，请逐项核对。'
     return false
   }
 }
@@ -185,15 +235,22 @@ async function check(t: Action) {
 }
 </script>
 <template>
-  <tr v-if="!w.participating" :id="'week-' + w.weekNo" class="bg-slate-50/40 text-slate-400">
+  <tr v-if="!w.participating" :id="'week-' + w.weekStart" class="bg-slate-50/40 text-slate-400">
     <td class="p-3 border-r border-slate-200 align-top">
       <div class="flex items-center justify-between">
-        <span class="font-bold text-slate-500">第 {{ w.weekNo }} 周 ({{ range(w.weekStart) }})</span
+        <span class="font-bold text-slate-500">第 {{ w.monthWeekNo }} 周 ({{ range(w.weekStart) }})</span
         ><span class="px-2 py-0.5 rounded-full bg-slate-200/70 text-slate-500 text-[10px] font-semibold"
           >未参与</span
         >
       </div>
-      <div class="text-[11px] mt-1.5">该周未参与，免考核且不计入个人分母。</div>
+      <div class="text-[11px] mt-1.5">
+        该周未参与，免考核且不计入个人分母。
+        <details v-if="w.dailyTasks.length">
+          <summary>查看原计划</summary>
+          <p v-for="g in w.weekGoals" :key="g.id">{{ g.content }}</p>
+          <p v-for="t in w.dailyTasks" :key="t.id">{{ t.taskDate }} · {{ t.content }}</p>
+        </details>
+      </div>
     </td>
     <td :colspan="days.length" class="p-3 text-center align-middle text-[11px] text-slate-400">
       — 未参与周次，无每日任务要求 —
@@ -201,7 +258,7 @@ async function check(t: Action) {
   </tr>
   <tr
     v-else
-    :id="'week-' + w.weekNo"
+    :id="'week-' + w.weekStart"
     class="align-top hover:bg-slate-50/40 transition"
     :class="w.isCurrent ? 'bg-indigo-50/20' : 'bg-white'"
   >
@@ -212,7 +269,7 @@ async function check(t: Action) {
       <div class="space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-1">
           <div class="flex items-center gap-1.5">
-            <span class="font-bold text-slate-900 text-xs">W{{ w.weekNo }}</span
+            <span class="font-bold text-slate-900 text-xs">W{{ w.monthWeekNo }}</span
             ><span class="text-[11px] text-slate-500 tabular-nums">{{ range(w.weekStart) }}</span
             ><span
               v-if="w.isCurrent"
@@ -268,6 +325,38 @@ async function check(t: Action) {
             {{ dateTime(w.submission.unlockExpiresAt) }}</span
           >
         </div>
+        <div class="text-[11px] text-slate-500">
+          <span v-if="w.isFuture" class="badge"
+            >待执行 · {{ w.submitted ? '已提交' : w.submission.id ? '草稿' : '待编排' }}</span
+          >
+          <span v-if="w.revisionNo" class="badge">已修订 v{{ w.revisionNo }}</span>
+          <p>
+            个人截止 {{ dateTime(w.submission.deadlineAt) }} · 封周 {{ dateTime(w.rule.weekLockAt) }}
+          </p>
+          <LayerState level="L3" :lock="w.locks.L3" /><LayerState level="L4" :lock="w.locks.L4" />
+          <p v-if="w.permissions.blockedLevels.length && !w.isSealed" class="text-rose-700">
+            缺项已锁 {{ w.permissions.blockedLevels.join('、') }}，请联系板块总监
+          </p>
+          <div class="flex flex-wrap gap-1 mt-1" v-if="s.director && s.term?.isCurrent">
+            <button v-if="!w.isSealed" class="btn" @click="control = true">锁定与开放</button>
+            <button
+              v-if="w.locks.L3.canCorrect || w.locks.L4.canCorrect"
+              class="btn"
+              @click="correct = !correct"
+            >
+              {{ correct ? '结束总监修改' : '总监修改 / 补录' }}
+            </button>
+            <button v-if="w.permissions.canSubmitForUser" class="btn" @click="edit('behalf')">
+              确认代为提交
+            </button>
+            <button v-if="w.permissions.canRevise && w.snapshotId" class="btn" @click="history = true">
+              历史修订
+            </button>
+            <p v-if="correct" class="hint">
+              {{ target.displayName }} · {{ s.mod?.moduleName }} · 总监仅修改已锁层级，保存内容不代交
+            </p>
+          </div>
+        </div>
         <div class="space-y-1.5 pt-1">
           <div
             v-for="g in goals"
@@ -287,7 +376,7 @@ async function check(t: Action) {
                 <span class="font-bold text-emerald-700 mr-1">周目标#{{ g.num }}</span>
                 <span class="font-medium">{{ g.content }}</span>
               </button>
-              <template v-if="editable"
+              <template v-if="goalEdit"
                 ><button
                   class="text-slate-400"
                   aria-label="编辑周目标"
@@ -297,6 +386,8 @@ async function check(t: Action) {
                 ><button
                   class="text-[10px] text-slate-400 hover:text-rose-600 px-0.5"
                   aria-label="删除周目标"
+                  :disabled="!!g.count && !taskEdit"
+                  :title="g.count && !taskEdit ? '删除关联目标须先开放 L4' : undefined"
                   @click="edit('removeGoal', undefined, undefined, g.id)"
                 >
                   ✕
@@ -311,29 +402,36 @@ async function check(t: Action) {
             v-if="!goals.length"
             class="p-2 rounded-lg border border-dashed border-slate-300 text-[11px] text-slate-400"
           >
-            {{ !w.participating ? '未参与' : w.isFuture ? '尚未开启周计划' : '暂未设定周目标' }}
+            {{ !w.participating ? '未参与' : w.isFuture ? '可提前编排' : '暂未设定周目标' }}
           </div>
         </div>
-        <div class="pt-1 flex flex-wrap items-center gap-1.5" v-if="editable">
+        <div
+          class="pt-1 flex flex-wrap items-center gap-1.5"
+          v-if="editable || w.permissions.canSubmitWeek"
+        >
           <button
             class="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold"
+            v-if="goalEdit"
             @click="edit('goal')"
           >
             + 周目标</button
           ><button
             class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold"
+            v-if="taskEdit"
             @click="edit('task')"
           >
             + 行动
           </button>
-          <template v-if="w.permissions.canSubmitWeek"
+          <template v-if="!correct && !w.submitted"
             ><button
               class="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold"
+              v-if="editable && !correct"
               @click="edit('draft')"
             >
               保存草稿</button
             ><button
               class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold shadow-sm"
+              v-if="w.permissions.canSubmitWeek"
               @click="edit('submit')"
             >
               ✓ 正式提交
@@ -344,7 +442,7 @@ async function check(t: Action) {
           v-else-if="w.submission.status === 'LATE_LOCKED'"
           class="text-[11px] text-rose-600 font-semibold pt-0.5"
         >
-          🔒 错过截止已锁，需管理员解锁补交
+          🔒 错过截止已锁，需板块总监授权补交
         </div>
       </div>
     </td>
@@ -355,8 +453,9 @@ async function check(t: Action) {
       >
         <div class="text-[10px] text-slate-400 tabular-nums mb-1">{{ c.date.slice(5) }}</div>
         <span class="inline-block px-2 py-0.5 rounded bg-slate-200/60 text-slate-500 text-[10px]">{{
-          !c.date ? '非执行日' : w.participating ? '入场前免做' : '未参与'
+          !c.date ? '非执行日' : w.participating ? '免做日' : '未参与'
         }}</span>
+        <p v-for="t in c.items" :key="t.id" class="text-xs text-slate-400">{{ t.content }} · 免做</p>
       </td>
       <td
         v-else
@@ -397,12 +496,19 @@ async function check(t: Action) {
           >
             <div class="flex items-start gap-1.5">
               <input
+                v-if="self"
                 type="checkbox"
                 class="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
                 :class="self ? 'cursor-pointer' : 'opacity-70'"
                 :aria-label="'打卡任务 ' + t.content"
                 :checked="t.isCompleted"
-                :disabled="!self || busy || w.isSealed || !w.permissions.canCheckDaily"
+                :disabled="
+                  t.lockReason === 'EXEMPT' ||
+                  !self ||
+                  busy ||
+                  w.isSealed ||
+                  !w.permissions.canCheckDaily
+                "
                 :aria-disabled="!t.canCheck"
                 @change="onToggle($event, t)"
               /><span
@@ -429,7 +535,7 @@ async function check(t: Action) {
                   class="text-amber-700 font-semibold"
                   >今日待办</span
                 ><span v-else class="text-slate-400">待执行</span>
-                <template v-if="editable"
+                <template v-if="taskEdit"
                   ><button
                     class="text-indigo-600 hover:underline ml-0.5"
                     :aria-label="'编辑行动 ' + t.content"
@@ -451,7 +557,7 @@ async function check(t: Action) {
             {{ c.items.length ? '无匹配任务' : '暂无行动项' }}
           </div>
           <button
-            v-if="editable && allowed.includes(c.date)"
+            v-if="taskEdit && allowed.includes(c.date)"
             class="w-full py-1 rounded border border-dashed border-slate-200 hover:border-indigo-400 hover:text-indigo-600 text-[10px] text-slate-400 transition"
             @click="edit('task', undefined, c.date)"
           >
@@ -461,17 +567,47 @@ async function check(t: Action) {
       </td></template
     >
   </tr>
+  <LockPanel
+    v-if="control"
+    :week="w.rule"
+    :users="[target]"
+    @close="control = false"
+    @saved="emit('refresh')"
+  />
+  <HistoryEditor
+    v-if="history"
+    :week="w"
+    :target="target"
+    @close="history = false"
+    @saved="emit('refresh')"
+  />
   <Modal
     v-if="mode"
+    :disabled="!maySave || ((correct || mode === 'behalf') && !reason.trim())"
     :title="message ? '确认清除完成状态' : title"
-    :ok="message ? '确认清除并保存' : ok"
+    :ok="message ? '确认清除并保存' : correct && mode !== 'behalf' ? '保存内容' : ok"
     :save="save"
     @close="mode = ''"
   >
+    <p v-if="!maySave" class="hint">权限已变化，已保留输入，请核对当前锁状态。</p>
+    <div v-if="correct || mode === 'behalf'" class="hint">
+      {{ target.displayName }} · {{ s.mod?.moduleName }} · {{ w.weekLabel }}
+      <p v-if="mode === 'behalf'">明确代为提交，按补交处理，不能代为打卡。</p>
+      <p v-else-if="id">
+        原内容
+        {{
+          mode.toLowerCase().includes('goal')
+            ? baseWeek?.weekGoals.find((x) => x.id === id)?.content
+            : baseWeek?.dailyTasks.find((x) => x.id === id)?.content
+        }}
+      </p>
+      <label>操作原因<input class="field" v-model.trim="reason" required :disabled="!!message" /></label>
+    </div>
     <div v-if="message" class="p-3 rounded-lg bg-rose-50 text-rose-700">
       {{ message }}
-      <p v-for="t in w.dailyTasks.filter((t) => confirmIds.includes(t.id))" :key="t.id">
-        {{ t.taskDate }} · {{ t.content }}
+      <p v-if="content">本次操作 · {{ title }} · {{ content }}</p>
+      <p v-for="t in confirmation?.details" :key="t.id">
+        {{ t.taskDate }} · {{ t.content }} · {{ t.completedAt ? dateTime(t.completedAt) : '未完成' }}
       </p>
     </div>
     <template v-else-if="mode === 'task'"
@@ -513,7 +649,7 @@ async function check(t: Action) {
         placeholder="例如：完成重点客户合同终审与首付款推进..."
     /></label>
     <p v-else-if="mode === 'submit'">
-      提交第 {{ w.weekNo }} 周计划？{{
+      提交{{ w.weekLabel }}计划？{{
         w.submission.status === 'UNLOCKED'
           ? '宽限或补交期间首次提交将立即定稿。'
           : '计划截止前仍可微调，提交后即可打卡。'

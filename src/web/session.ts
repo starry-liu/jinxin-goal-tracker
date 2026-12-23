@@ -7,6 +7,7 @@ export interface Mod {
   moduleName: string
   isEnabled: boolean
   disabledTabDisplay: string
+  isMissingDirector: boolean
 }
 export interface Term extends TermDTO {
   weekCount: number
@@ -15,6 +16,8 @@ export interface Term extends TermDTO {
     weekStart: string
     weekEnd: string
     weekNo: number
+    monthWeekNo: number
+    weekLabel: string
     yearMonth: string
     isCurrent: boolean
     isFuture: boolean
@@ -25,7 +28,10 @@ export interface Term extends TermDTO {
 type User = Actor & { mustChangePassword: boolean }
 export const api = axios.create({ baseURL: '/api/v1', timeout: 30000 })
 api.interceptors.request.use((c) => {
-  const t = useSession().token
+  const state = useSession()
+  if (c.method !== 'get' && (!navigator.onLine || state.syncing))
+    throw Error('网络离线或正在校准权限，请稍后再试')
+  const t = state.token
   if (t) c.headers.Authorization = 'Bearer ' + t
   return c
 })
@@ -118,9 +124,9 @@ export const useSession = defineStore('session', () => {
   const current = computed(() => terms.value.find((t) => t.isCurrent)),
     term = computed(() => terms.value.find((t) => t.id === termId.value))
   const mod = computed(() => modules.value.find((m) => m.moduleCode === code.value))
-  const inspect = computed(
-    () => !!(user.value?.isAdmin || user.value?.directorModules?.includes(code.value)),
-  )
+  const director = computed(() => !!user.value?.enabledDirectorModules?.includes(code.value))
+  const canSort = computed(() => !!(user.value?.isAdmin || user.value?.enabledDirectorModules?.length))
+  const inspect = computed(() => !!(user.value?.isAdmin || user.value?.isCoach || director.value))
   const canEnter = computed(() => inspect.value || user.value?.isStudent)
   const now = ref(Date.now()),
     today = computed(() => local(now.value).slice(0, 10))
@@ -136,7 +142,23 @@ export const useSession = defineStore('session', () => {
     termId.value =
       terms.value.find((t) => t.id === Number(q.termId || termId.value))?.id || current.value?.id || 0
   }
+  const syncKey = ref(0),
+    syncing = ref(false)
+  let generation = 0
+  async function calibrate() {
+    if (!token.value || !navigator.onLine || syncing.value || user.value?.mustChangePassword) return
+    syncing.value = true
+    try {
+      await refresh()
+      syncKey.value++
+    } catch (e) {
+      warn(e)
+    } finally {
+      syncing.value = false
+    }
+  }
   async function refresh() {
+    const seq = ++generation
     const t = token.value
     const b = await request<{
       currentUser: User
@@ -145,7 +167,7 @@ export const useSession = defineStore('session', () => {
       systemTitle: string
       serverTime: number
     }>('/auth/bootstrap')
-    if (t !== token.value) return
+    if (seq !== generation || t !== token.value) return
     user.value = b.currentUser
     if (b.currentUser.mustChangePassword) return
     diff = b.serverTime - Date.now()
@@ -184,6 +206,11 @@ export const useSession = defineStore('session', () => {
     termId,
     mod,
     inspect,
+    director,
+    canSort,
+    syncKey,
+    syncing,
+    calibrate,
     canEnter,
     now,
     today,

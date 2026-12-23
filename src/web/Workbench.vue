@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { watch, computed, ref, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { useSession, request, pct, month, yearMonth, tone, dots, toast, warn, problem } from './session'
 import type {
@@ -7,6 +7,9 @@ import type {
   ReportPanoramaDTO as Report,
   GoalDTO,
 } from '../shared/types'
+import Roster from './Roster.vue'
+import LayerState from './LayerState.vue'
+import LockPanel from './LockPanel.vue'
 import WeekRow from './WeekRow.vue'
 import Empty from './Empty.vue'
 import Modal from './Modal.vue'
@@ -49,16 +52,41 @@ const months = computed(() =>
     ),
 )
 const all = computed(() => months.value.every((m) => expanded.value.includes(m.yearMonth)))
-const editable = computed(() => board.value?.months.filter((m) => m.canEdit) || [])
-const future = computed(() => editable.value.find((m) => m.isFuture && m.yearMonth !== current.value))
+const active = computed(() => board.value?.weeks.filter((w) => w.participating && !w.isSealed) || [])
+const termLock = computed(() => active.value[0]?.locks.L1 || focus.value?.locks.L1)
+function monthLock(key: string) {
+  return (
+    active.value.find((w) => w.yearMonth === key) ?? board.value?.weeks.find((w) => w.yearMonth === key)
+  )?.locks.L2
+}
+const editable = computed(
+  () =>
+    board.value?.months.filter(
+      (m) =>
+        active.value.some((w) => w.yearMonth === m.yearMonth) &&
+        (termLock.value?.canEdit ||
+          termLock.value?.canCorrect ||
+          monthLock(m.yearMonth)?.canEdit ||
+          monthLock(m.yearMonth)?.canCorrect),
+    ) || [],
+)
+const warning = ref(false),
+  records = ref(false),
+  correction = ref(false),
+  reason = ref('')
+const future = computed(() =>
+  editable.value.find((m) => m.canEdit && m.isFuture && m.yearMonth !== current.value),
+)
 const lights = { ALL: '全部', RED: '🔴 异常', YELLOW: '🟡 待办', GREEN: '🟢 正常' }
-const rank: Record<string, number> = { RED: 0, YELLOW: 1, GREEN: 2 }
+const rank: Record<string, number> = { RED: 0, YELLOW: 1, ORANGE: 1, GREEN: 2 }
 const list = computed(() =>
-  [...(board.value?.switcher || [])].sort(
-    (a, b) =>
-      Number(b.id === s.user?.id) - Number(a.id === s.user?.id) ||
-      (rank[a.light || ''] ?? 3) - (rank[b.light || ''] ?? 3),
-  ),
+  !warning.value
+    ? board.value?.switcher || []
+    : [...(board.value?.switcher || [])].sort(
+        (a, b) =>
+          Number(b.id === s.user?.id) - Number(a.id === s.user?.id) ||
+          (rank[a.light || ''] ?? 3) - (rank[b.light || ''] ?? 3),
+      ),
 )
 const visible = computed(() =>
   list.value.filter(
@@ -68,14 +96,42 @@ const visible = computed(() =>
   ),
 )
 const progress = ref<Record<number, number | null>>({})
+watch(
+  () => s.syncKey,
+  () => {
+    if (!loading.value) void load(target.value?.id, true)
+  },
+)
+watch(
+  () => s.now,
+  (now, old) => {
+    const crossed = (n?: number | null) => n != null && n > old && n <= now
+    if (
+      board.value?.weeks.some((w) =>
+        [
+          w.rule.weekLockAt,
+          w.submission.deadlineAt,
+          w.submission.unlockExpiresAt,
+          Date.parse(w.weekStart + 'T00:00+08:00'),
+          ...Object.values(w.locks).map((l) => l.nextChangeAt),
+          ...w.rule.dates.flatMap((d) => [
+            Date.parse(d + 'T00:00+08:00'),
+            Date.parse(d + 'T' + w.rule.dailyCutoffTime + ':00+08:00'),
+          ]),
+        ].some(crossed),
+      )
+    )
+      void s.calibrate()
+  },
+)
 let seq = 0
-async function load(userId?: number) {
+async function load(userId?: number, recheck = false) {
   if (!s.term || !s.code) return
   const id = ++seq
   loading.value = true
   error.value = ''
   try {
-    if (s.inspect && !board.value) {
+    if (s.inspect && (!board.value || recheck)) {
       const report = await request<Report>('/reports/' + s.code + '/panorama', 'GET', { termId })
       if (id !== seq) return
       for (const r of report.rows)
@@ -99,7 +155,7 @@ async function load(userId?: number) {
     const w = data.weeks.find((w) => w.weekStart === (route.query.weekStart || route.query.focusWeek))
     if (init) expanded.value = [w?.yearMonth || current.value]
     await nextTick()
-    if (init && w) locate(w.weekNo)
+    if (init && w) locate(w.weekStart)
     const pill = document.getElementById('student-' + userId)
     if (pill?.parentElement)
       pill.parentElement.scrollLeft = pill.offsetLeft - pill.parentElement.offsetLeft - 16
@@ -153,12 +209,12 @@ function toggle(m: string) {
     ? expanded.value.filter((x) => x !== m)
     : [...expanded.value, m]
 }
-function locate(n: number) {
+function locate(n: string) {
   const row = document.getElementById('week-' + n)
   const top = document.querySelector('header')?.getBoundingClientRect().height || 0
   if (row) window.scrollBy({ top: row.getBoundingClientRect().top - top - 12, behavior: 'smooth' })
 }
-async function show(m: string, n: number) {
+async function show(m: string, n: string) {
   if (!expanded.value.includes(m)) toggle(m)
   await nextTick()
   locate(n)
@@ -167,34 +223,56 @@ const upper = ref(''),
   termText = ref(''),
   monthText = ref<Record<string, string>>({})
 const lines = (goals: GoalDTO[]) => goals.map((g) => g.content).join('\n')
-function edit(m?: string) {
+const originals = ref<Board['months']>([])
+const allowedTerm = computed(() =>
+  correction.value ? termLock.value?.canCorrect : termLock.value?.canEdit,
+)
+const allowedMonth = computed(() =>
+  correction.value ? monthLock(upper.value)?.canCorrect : monthLock(upper.value)?.canEdit,
+)
+function edit(m?: string, correct = false) {
+  correction.value = correct
+  reason.value = ''
+  originals.value = editable.value.filter((x) =>
+    correct
+      ? termLock.value?.canCorrect || monthLock(x.yearMonth)?.canCorrect
+      : termLock.value?.canEdit || monthLock(x.yearMonth)?.canEdit,
+  )
   if (!board.value) return
   termText.value = lines(board.value.termGoals)
   monthText.value = Object.fromEntries(editable.value.map((x) => [x.yearMonth, lines(x.monthGoals)]))
   upper.value =
     m ||
-    editable.value.find((x) => x.yearMonth === current.value)?.yearMonth ||
-    editable.value[0]?.yearMonth
+    originals.value.find((x) => x.yearMonth === current.value)?.yearMonth ||
+    originals.value[0]?.yearMonth ||
+    ''
 }
 function parse(text: string, old: GoalDTO[]) {
   const items = text
     .split('\n')
     .map((x) => x.trim())
     .filter(Boolean)
-  if (items.length < 1 || items.length > 5) throw Error('学期总目标与月目标各需 1~5 条')
+  if (items.length > 5) throw Error('学期总目标与月目标各需 1~5 条')
   return items.map((content, i) => ({ id: old[i]?.id, content }))
 }
 async function save() {
-  const m = editable.value.find((x) => x.yearMonth === upper.value)!
+  const m = originals.value.find((x) => x.yearMonth === upper.value)!
+  if (
+    (!allowedTerm.value && termText.value !== lines(m.termGoals)) ||
+    (!allowedMonth.value && monthText.value[m.yearMonth] !== lines(m.monthGoals))
+  )
+    throw Error('编辑期间权限已变化，本地内容仍保留，请先复制核对')
+  if (!allowedTerm.value && !allowedMonth.value) throw Error('权限已变更，输入已保留，请重新核对')
   await request(base + '/upper-goals', 'PUT', {
     termId,
     yearMonth: m.yearMonth,
     termGoalsVersion: m.termGoalsVersion,
     monthGoalsVersion: m.monthGoalsVersion,
-    termGoals: parse(termText.value, m.termGoals),
-    monthGoals: parse(monthText.value[m.yearMonth], m.monthGoals),
+    ...(correction.value ? { targetUserId: target.value!.id, reason: reason.value.trim() } : {}),
+    termGoals: allowedTerm.value ? parse(termText.value, m.termGoals) : undefined,
+    monthGoals: allowedMonth.value ? parse(monthText.value[m.yearMonth], m.monthGoals) : undefined,
   })
-  toast('已保存学期总目标与 ' + m.yearMonth + ' 月度目标')
+  toast('已保存目标设定 · ' + m.yearMonth)
   await load(target.value?.id)
 }
 </script>
@@ -211,6 +289,9 @@ async function save() {
               visible.length
             }}人)</span
           >
+          <Roster @saved="load(target.id, true)" /><button class="btn" @click="warning = !warning">
+            排序：{{ warning ? '预警优先' : '自定义序' }} ⇅
+          </button>
           <div class="flex items-center gap-1">
             <button
               class="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 disabled:opacity-40"
@@ -306,7 +387,14 @@ async function save() {
               <span
                 v-if="!self"
                 class="px-2 py-0.5 rounded bg-indigo-500/30 border border-indigo-400/40 text-[11px] font-semibold text-indigo-100"
-                >👁️ {{ s.user?.isAdmin ? '管理员只读巡检' : '总监只读督导' }} (禁止代填/代勾)</span
+                >👁️
+                {{
+                  s.user?.isCoach
+                    ? '教练只读巡检'
+                    : s.director
+                      ? '总监巡检 · 仅修订已锁内容，禁止代勾'
+                      : '管理员只读巡检'
+                }}</span
               ><span
                 v-else
                 class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[11px] font-semibold"
@@ -345,15 +433,15 @@ async function save() {
                   ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
                   : 'bg-white/10 text-white'
               "
-              >本周(W{{ focus.weekNo }}) <b class="text-sm">{{ pct(focus.weekProgress) }}</b></span
+              >{{ focus.weekLabel }} <b class="text-sm">{{ pct(focus.weekProgress) }}</b></span
             >
           </div>
           <button
-            v-if="focus.permissions.canUnlock"
+            v-if="s.director && focus.permissions.canUnlock"
             class="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold shadow-sm"
             @click="unlock = true"
           >
-            🔓 解锁补交(12h)</button
+            🔓 授权补交</button
           ><button
             v-if="!self && s.user?.isStudent"
             class="px-2.5 py-1 rounded-lg bg-white text-indigo-950 hover:bg-indigo-50 text-xs font-semibold"
@@ -389,7 +477,27 @@ async function save() {
             </div>
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2 shrink-0" v-if="self && editable.length">
+        <div>
+          <LayerState v-if="termLock" level="L1" :lock="termLock" />
+          <p class="text-[11px] text-slate-500">
+            锁定后请联系本板块总监 ·
+            {{ board.directors.map((d) => d.displayName).join('、') || '暂未指派，请联系管理员' }}
+            <button
+              v-if="!s.user?.isCoach && (s.director || self)"
+              class="badge"
+              @click="records = true"
+            >
+              查看授权记录
+            </button>
+          </p>
+          <button class="btn" v-if="termLock?.canCorrect" @click="edit(undefined, true)">
+            总监修改 / 补录学期目标
+          </button>
+        </div>
+        <div
+          class="flex flex-wrap items-center gap-2"
+          v-if="self && (termLock?.canEdit || board.months.some((x) => x.canEdit))"
+        >
           <button
             class="px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold"
             @click="edit()"
@@ -507,6 +615,17 @@ async function save() {
                 ></span
               >
             </div>
+            <LayerState
+              v-if="monthLock(m.yearMonth)"
+              level="L2"
+              :lock="monthLock(m.yearMonth)!"
+            /><button
+              v-if="monthLock(m.yearMonth)?.canCorrect"
+              class="btn"
+              @click="edit(m.yearMonth, true)"
+            >
+              总监修改 / 补录月目标
+            </button>
             <div class="flex flex-wrap items-center gap-1.5 flex-1">
               <span class="text-[11px] font-bold text-slate-600 shrink-0"
                 >{{ month(m.yearMonth) }}目标：</span
@@ -534,12 +653,13 @@ async function save() {
             >
               <button
                 v-for="w in m.weeks"
-                :key="w.weekNo"
+                :key="w.weekStart"
                 class="px-1.5 py-0.5 rounded border text-[10px] font-semibold tabular-nums"
                 :class="tone(w.isFuture ? null : w.weekProgress)"
-                @click="show(m.yearMonth, w.weekNo)"
+                @click="show(m.yearMonth, w.weekStart)"
               >
-                W{{ w.weekNo }} {{ !w.participating ? '—' : w.isFuture ? '待开' : pct(w.weekProgress) }}
+                W{{ w.monthWeekNo }}
+                {{ !w.participating ? '—' : w.isFuture ? '待开' : pct(w.weekProgress) }}
               </button>
             </div>
             <button
@@ -572,8 +692,9 @@ async function save() {
             <tbody class="divide-y divide-slate-200">
               <WeekRow
                 v-for="w in m.weeks"
-                :key="target.id + '-' + w.weekNo"
+                :key="target.id + '-' + w.weekStart"
                 :w="w"
+                :target="target"
                 :days="m.days"
                 :self="self"
                 :month="m"
@@ -586,20 +707,31 @@ async function save() {
         </div>
       </section>
     </div>
+    <LockPanel v-if="records" :week="focus.rule" :users="[target]" read-only @close="records = false" />
     <Modal
       v-if="upper"
       title="维护学期总目标 & 各月目标 (支持未到月份提前规划)"
+      :disabled="(!allowedTerm && !allowedMonth) || (correction && !reason)"
       ok="保存目标设定"
       :save="save"
       @close="upper = ''"
     >
-      <div class="hint">💡 可提前设定本学期未到月份目标。本次保存学期总目标和所选月份。</div>
+      <div v-if="correction" class="hint">
+        {{ target.displayName }} · {{ s.mod?.moduleName }} · 总监修改
+        <p>原学期目标 {{ lines(board.termGoals) }}</p>
+        <p>原月目标 {{ lines(board.monthGoals[upper] || []) }}</p>
+        <label>修改原因<input required class="field" v-model.trim="reason" /></label>
+      </div>
+      <div v-else class="hint">💡 可提前设定本学期未到月份目标。本次保存学期总目标和所选月份。</div>
+      <p v-if="!allowedTerm || !allowedMonth" class="text-xs text-amber-800">
+        仅可保存具备权限的层级。灰色目标为只读。
+      </p>
       <label class="block"
         >第一级：本学期总目标 (每行 1 条，需 1~5 条)<textarea
           class="w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
           rows="3"
           v-model="termText"
-          required
+          :disabled="!allowedTerm"
         />
       </label>
       <label class="block"
@@ -608,7 +740,7 @@ async function save() {
           class="text-xs font-semibold border border-indigo-300 rounded-md px-2 py-1 bg-white text-indigo-900"
           v-model="upper"
         >
-          <option v-for="m in editable" :key="m.yearMonth" :value="m.yearMonth">
+          <option v-for="m in originals" :key="m.yearMonth" :value="m.yearMonth">
             {{ yearMonth(m.yearMonth) }} {{ m.isFuture ? '(未到月)' : '' }}
           </option>
         </select></label
@@ -618,7 +750,7 @@ async function save() {
         rows="3"
         aria-label="月目标"
         v-model="monthText[upper]"
-        required
+        :disabled="!allowedMonth"
         placeholder="每行输入 1 条月度核心目标（需 1~5 条）..."
       />
     </Modal>

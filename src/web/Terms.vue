@@ -6,7 +6,20 @@ const s = useSession(),
   terms = ref<Term[]>([]),
   settings = ref({ systemTitle: '', appBaseUrl: '' })
 const draft = ref({ id: 0, name: '', startDate: '', endDate: '', hasData: false }),
-  preview = ref<Term & { affected: { weekStartDate: string; moduleCode: string }[]; warning?: string }>()
+  preview = ref<
+    Term & {
+      affectedTasks?: {
+        id: number
+        moduleCode: string
+        userId: number
+        taskDate: string
+        weekStartDate: string
+        isCompleted: boolean
+      }[]
+      affected: { weekStartDate: string; moduleCode: string }[]
+      warning?: string
+    }
+  >()
 const action = ref(''),
   error = ref('')
 const url = '/admin/terms'
@@ -205,10 +218,10 @@ async function save() {
           <div class="space-y-1">
             <div
               v-for="w in s.current.weeks.filter((w) => w.yearMonth === ym)"
-              :key="w.weekNo"
+              :key="w.weekStart"
               class="text-xs flex items-center justify-between bg-white px-2.5 py-1.5 rounded border border-slate-200/80 tabular-nums"
             >
-              <span class="font-semibold">W{{ w.weekNo }} · {{ range(w.weekStart) }}</span
+              <span class="font-semibold">{{ w.weekLabel }} · {{ range(w.weekStart) }}</span
               ><span class="text-[10px] text-slate-500">{{
                 w.isCurrent ? '本周' : w.isFuture ? '待开启' : '已结束'
               }}</span>
@@ -289,6 +302,15 @@ async function save() {
       <div v-if="preview" class="hint">
         对齐后起日：{{ preview.startDate }} (周一) · 止日：{{ preview.endDate }} (周日)<br />合计
         {{ preview.weekCount }} 周 · {{ preview.months.join('、') }}
+        <div v-if="preview.affectedTasks?.length" class="text-amber-800">
+          切走期间已过日截止的行动 {{ preview.affectedTasks.length }} 项，请核对免做范围。
+          <p v-for="t in preview.affectedTasks" :key="t.id">
+            {{ s.modules.find((m) => m.moduleCode === t.moduleCode)?.moduleName }} · 学员 #{{
+              t.userId
+            }}
+            · {{ t.taskDate }} 行动 #{{ t.id }} {{ t.isCompleted ? '已完成' : '未完成' }}
+          </p>
+        </div>
         <p v-if="preview.warning">{{ preview.warning }}</p>
         <p v-for="w in preview.affected" :key="w.moduleCode + w.weekStartDate">
           {{ s.modules.find((m) => m.moduleCode === w.moduleCode)?.moduleName }} {{ w.weekStartDate }}

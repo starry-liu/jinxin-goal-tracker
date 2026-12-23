@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onBeforeUnmount } from 'vue'
+import { watch, ref, computed, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { ReportPanoramaDTO as Report, MemberDTO, ReportWeekDTO } from '../shared/types'
 import {
@@ -19,6 +19,8 @@ import {
 import Empty from './Empty.vue'
 import Light from './Light.vue'
 import Unlock from './Unlock.vue'
+import Roster from './Roster.vue'
+import LockPanel from './LockPanel.vue'
 import Charts from './Charts.vue'
 const s = useSession(),
   route = useRoute(),
@@ -37,10 +39,30 @@ const charts = ref(true),
 const expanded = ref<string[]>([]),
   unlock = ref<MemberDTO>(),
   span = computed(() => (expanded.value.length ? 2 : 1))
+type Group = keyof Report['execution']['groups']
+const groups: Record<Group, string> = {
+  submitted: '已交',
+  overdue: '逾期未交',
+  onboarding: '宽限待填',
+  makeup: '已授权待补交',
+  pending: '普通待交',
+  excluded: '未参与',
+}
+const panel = ref(false),
+  control = ref(false),
+  group = ref<Group>()
+const people = computed(() => data.value?.rows.map((r) => r.user) || [])
+function choose(g: Group) {
+  const clear = group.value === g
+  filter()
+  search.value = ''
+  if (!clear) group.value = g
+}
 const rows = computed(
   () =>
     data.value?.rows.filter(
       (r) =>
+        (!group.value || data.value?.execution.groups[group.value].includes(r.user.id)) &&
         (!light.value || light.value === r.focusWeek.light) &&
         (!reason.value || reason.value === r.focusWeek.reasonCode) &&
         [r.user.displayName, r.user.title].some((t) =>
@@ -81,6 +103,7 @@ function toggle(m: string) {
     : [...expanded.value, m]
 }
 function filter(l = '', r = '') {
+  group.value = undefined
   light.value = l
   reason.value = r
 }
@@ -97,8 +120,8 @@ async function load(week?: string) {
     if (id !== seq) return
     if (!data.value) expanded.value = [d.focusWeek.yearMonth]
     revision.value++
+    if (data.value?.focusWeek.weekStart !== d.focusWeek.weekStart) filter()
     data.value = d
-    filter()
   } catch (e) {
     if (id === seq) {
       error.value = '当前学期暂无该模块周历，或报表读取失败。'
@@ -108,6 +131,27 @@ async function load(week?: string) {
     if (id === seq) loading.value = false
   }
 }
+watch(
+  () => s.syncKey,
+  () => load(focus.value?.weekStart),
+)
+watch(
+  () => s.now,
+  (now, old) => {
+    if (
+      data.value?.weekRules.some((w) =>
+        [w.deadlineAt, w.weekLockAt, Date.parse(w.weekStart + 'T00:00+08:00')].some(
+          (t) => t > old && t <= now,
+        ),
+      ) ||
+      data.value?.rows.some((r) => {
+        const t = r.focusWeek.unlockExpiresAt
+        return t && t > old && t <= now
+      })
+    )
+      void s.calibrate()
+  },
+)
 void load(String(route.query.focusWeek || route.query.weekStart || '') || undefined)
 function open(row: Report['rows'][number], w: ReportWeekDTO) {
   if (!row.canViewDetail) return toast('仅可查看本人或所辖学员明细', 'warn')
@@ -122,7 +166,9 @@ async function csv() {
     await download(
       path + (snapshot ? '/snapshots' : '/export.csv'),
       s.mod?.moduleName +
-        (snapshot ? '_W' + focus.value?.weekNo + '快照' : '_月度与周次完成度总表') +
+        (snapshot
+          ? '_' + focus.value?.weekLabel + '_' + focus.value?.weekStart + '快照'
+          : '_月度与周次完成度总表') +
         '.csv',
       {
         termId: s.termId,
@@ -180,6 +226,16 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
         </p>
       </div>
       <div class="flex items-center gap-2 flex-wrap">
+        <Roster @saved="load(focus?.weekStart)" />
+        <button
+          class="btn"
+          v-if="s.user?.isAdmin || s.director"
+          :disabled="!data"
+          :title="!data ? '暂无执行周' : undefined"
+          @click="panel = !panel"
+        >
+          🔒 锁定与特殊处理（本周执行管理）
+        </button>
         <button
           class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
           @click="charts = !charts"
@@ -189,11 +245,95 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
           :disabled="!data || loading"
           @click="csv"
         >
-          {{ single && focus?.sealedAt ? '⬇ 导出历史单周快照 CSV' : '⬇ 导出当前范围 CSV' }}
+          {{
+            single && focus?.sealedAt
+              ? '⬇ 导出历史单周快照 CSV'
+              : group
+                ? '⬇ 导出全学期 CSV'
+                : '⬇ 导出当前范围 CSV'
+          }}
         </button>
       </div>
     </div>
     <template v-if="data && k && focus">
+      <section v-if="panel" class="panel space-y-3 text-xs">
+        <div class="flex flex-wrap gap-2 items-center">
+          <strong class="text-sm text-indigo-950"
+            >{{ focus.weekLabel }} · {{ range(focus.weekStart) }}</strong
+          >
+          <span
+            >正常计划截止
+            {{
+              data.execution.normalDeadlineAt == null
+                ? '原截止未知'
+                : dateTime(data.execution.normalDeadlineAt)
+            }}</span
+          >
+          <span class="badge" v-if="data.execution.extendedDeadlineAt"
+            >统一延期至 {{ dateTime(data.execution.extendedDeadlineAt) }}</span
+          >
+          <span>封周 {{ dateTime(data.execution.weekLockAt) }}</span>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-6 gap-2">
+          <button
+            v-for="(label, g) in groups"
+            :key="g"
+            :class="group === g ? 'primary' : 'btn'"
+            @click="choose(g)"
+          >
+            {{ label }} {{ data.execution.groups[g].length }} 人
+          </button>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center">
+          <RouterLink
+            class="btn"
+            v-if="s.user?.isAdmin"
+            :to="{ path: '/admin', query: { moduleCode: s.code, tab: 'modules' } }"
+            >模块时间规则与本周统一延期 →</RouterLink
+          >
+          <RouterLink
+            v-if="s.user?.isAdmin && data.execution.missingDirector"
+            class="text-amber-700"
+            to="/admin"
+            >请先指派本板块总监 →</RouterLink
+          >
+          <span v-if="!data.term.isCurrent">非当前学期，只读</span
+          ><span v-else-if="focus.sealedAt">本周已封存，请在工作台查看历史</span>
+          <template v-else-if="s.director && people.length">
+            <button class="primary" @click="control = true">手动锁定 / 开放学员修改 / 恢复默认</button>
+            <template v-if="data.rows.some((r) => r.focusWeek.canUnlock)">
+              <select
+                class="field !w-auto max-w-full"
+                aria-label="授权补交学员"
+                @change="
+                  unlock = people.find(
+                    (u) => u.id === Number(($event.target as HTMLSelectElement).value),
+                  )
+                  ;($event.target as HTMLSelectElement).value = ''
+                "
+              >
+                <option value="">授权补交（12/24h）</option>
+                <option
+                  v-for="r in data.rows.filter((x) => x.focusWeek.canUnlock)"
+                  :key="r.user.id"
+                  :value="r.user.id"
+                >
+                  {{ r.user.displayName }}
+                </option>
+              </select></template
+            >
+            <span v-else>暂无逾期未交学员</span></template
+          ><span v-else>{{ people.length ? '手动锁控与补交由对应板块总监操作' : '暂无启用学员' }}</span>
+        </div>
+        <LockPanel
+          v-if="control"
+          :week="focus"
+          :users="people"
+          @close="control = false"
+          @saved="load(focus.weekStart)"
+        />
+      </section>
+      <button v-if="group" class="badge" @click="filter()">清除筛选 · {{ groups[group] }} ✕</button>
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
         <div
           class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between"
@@ -201,7 +341,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
           <div class="flex items-center justify-between">
             <h2 class="text-xs font-semibold text-slate-500">学期整体累计完成度</h2>
             <span class="text-[11px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold"
-              >W1-W{{ data.weekRules.length }} (已封{{
+              >共{{ data.weekRules.length }}周 (已封{{
                 data.weekRules.filter((w) => w.sealedAt).length
               }}周)</span
             >
@@ -269,9 +409,9 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
               <div class="mt-1 flex items-center gap-0.5">
                 <span
                   v-for="w in m.weeks"
-                  :key="w.weekNo"
+                  :key="w.weekStart"
                   class="flex-1 h-2.5 rounded-sm bg-slate-200 overflow-hidden flex items-end"
-                  :title="'W' + w.weekNo + ' ' + pct(w.avgWeekProgress)"
+                  :title="w.weekLabel + ' ' + pct(w.avgWeekProgress)"
                   ><span
                     v-if="!w.isFuture"
                     class="w-full"
@@ -288,7 +428,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
         >
           <div class="flex items-center justify-between">
             <h2 class="text-xs font-semibold text-slate-500">
-              第{{ focus.weekNo }}周 ({{ range(focus.weekStart) }}) 概况
+              {{ focus.weekLabel }} ({{ range(focus.weekStart) }}) 概况
             </h2>
             <span
               class="text-[11px] px-2 py-0.5 rounded font-semibold"
@@ -326,7 +466,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
         >
           <div class="flex items-center justify-between">
             <h2 class="text-xs font-semibold text-slate-500">
-              第{{ focus.weekNo }}周 状态灯分布 (点击筛选)
+              {{ focus.weekLabel }} 状态灯分布 (点击筛选)
             </h2>
             <button
               class="text-[11px] text-indigo-600 font-semibold hover:underline"
@@ -429,12 +569,12 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
               >
                 <option
                   v-for="w in data.weekRules.filter(
-                    (w) => w.weekStart <= s.today || w.weekNo === focus?.weekNo,
+                    (w) => w.weekStart <= s.today || w.weekStart === focus?.weekStart,
                   )"
-                  :key="w.weekNo"
+                  :key="w.weekStart"
                   :value="w.weekStart"
                 >
-                  第{{ w.weekNo }}周 ({{ range(w.weekStart) }}) {{ w.sealedAt ? '历史快照' : '实时' }}
+                  {{ w.weekLabel }} ({{ range(w.weekStart) }}) {{ w.sealedAt ? '历史快照' : '实时' }}
                 </option>
               </select></label
             >
@@ -493,7 +633,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                       <div class="flex items-center gap-1.5">
                         <span class="font-bold text-xs">📅 {{ yearMonth(m.yearMonth) }}</span
                         ><span class="text-[11px] font-medium text-indigo-700"
-                          >(W{{ m.weeks[0].weekNo }}~W{{ m.weeks.at(-1)?.weekNo }} · 共{{
+                          >(第{{ m.weeks[0].monthWeekNo }}~{{ m.weeks.at(-1)?.monthWeekNo }}周 · 共{{
                             m.weeks.length
                           }}周)</span
                         >
@@ -516,7 +656,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                         <div class="font-bold text-slate-800">
                           {{ yearMonth(m.yearMonth) }}
                           <span class="text-[10px] text-slate-500 font-normal"
-                            >(W{{ m.weeks[0].weekNo }}~W{{ m.weeks.at(-1)?.weekNo }})</span
+                            >(第{{ m.weeks[0].monthWeekNo }}~{{ m.weeks.at(-1)?.monthWeekNo }}周)</span
                           >
                         </div>
                         <div class="text-[10px] font-normal text-slate-400">月完成度 + 月内各周进度</div>
@@ -549,7 +689,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                   </th>
                   <th
                     v-for="w in m.weeks"
-                    :key="w.weekNo"
+                    :key="w.weekStart"
                     class="py-2 px-2 font-semibold text-center min-w-[96px] border-l border-indigo-100"
                     :class="
                       w.weekStart === s.term?.currentWeek?.weekStart
@@ -558,7 +698,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                     "
                   >
                     <div class="flex items-center justify-center gap-1">
-                      W{{ w.weekNo
+                      W{{ w.monthWeekNo
                       }}<span
                         v-if="w.weekStart === s.term?.currentWeek?.weekStart"
                         class="px-1 py-0.2 rounded bg-indigo-600 text-white text-[10px]"
@@ -635,13 +775,13 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                     </td>
                     <td
                       v-for="w in r.weeks.filter((w) => w.yearMonth === m.yearMonth)"
-                      :key="w.weekNo"
+                      :key="w.weekStart"
                       class="py-2.5 px-1.5 text-center border-l border-indigo-100/70"
-                      :class="w.weekNo === focus.weekNo ? 'bg-indigo-50/30' : 'bg-indigo-50/5'"
+                      :class="w.weekStart === focus.weekStart ? 'bg-indigo-50/30' : 'bg-indigo-50/5'"
                     >
                       <button
                         class="w-full py-1 px-1.5 rounded-lg border transition"
-                        :aria-label="r.user.displayName + ' W' + w.weekNo"
+                        :aria-label="r.user.displayName + ' ' + w.weekLabel"
                         :class="[
                           r.canViewDetail ? 'hover:ring-2 hover:ring-indigo-400' : 'opacity-90',
                           !w.participating || w.isFuture
@@ -650,6 +790,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                         ]"
                         @click="open(r, w)"
                       >
+                        <span class="badge" v-if="w.revisionNo">已修订 v{{ w.revisionNo }}</span>
                         <div class="font-bold tabular-nums text-xs">{{ pct(w.weekProgress) }}</div>
                         <div class="mt-0.5 tabular-nums text-[10px]">
                           {{
@@ -671,7 +812,12 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                   >
                     — (未加入)
                     <div class="text-[10px] mt-0.5">
-                      {{ m.weeks.map((n) => 'W' + n + ':—').join(' · ') }}
+                      {{
+                        r.weeks
+                          .filter((x) => x.yearMonth === m.yearMonth)
+                          .map((n) => 'W' + n.monthWeekNo + ':—')
+                          .join(' · ')
+                      }}
                     </div>
                   </td>
                   <td v-else class="py-2 px-2.5 border-l border-slate-200 align-middle">
@@ -694,9 +840,9 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                       >
                         <button
                           v-for="w in r.weeks.filter((w) => w.yearMonth === m.yearMonth)"
-                          :key="w.weekNo"
+                          :key="w.weekStart"
                           class="py-0.5 px-1 rounded border text-center text-[10px] tabular-nums transition"
-                          :aria-label="r.user.displayName + ' W' + w.weekNo"
+                          :aria-label="r.user.displayName + ' ' + w.weekLabel"
                           :class="
                             w.isFuture || !w.participating
                               ? 'bg-white border-dashed text-slate-400'
@@ -704,7 +850,8 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                           "
                           @click="open(r, w)"
                         >
-                          <div class="font-semibold opacity-80">W{{ w.weekNo }}</div>
+                          <span class="badge" v-if="w.revisionNo">已修订 v{{ w.revisionNo }}</span>
+                          <div class="font-semibold opacity-80">W{{ w.monthWeekNo }}</div>
                           <div class="font-bold">
                             {{
                               !w.participating
@@ -731,7 +878,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                       class="text-[11px] text-slate-400"
                       >明细受限</span
                     ><button
-                      v-if="r.focusWeek.canUnlock"
+                      v-if="s.director && r.focusWeek.canUnlock"
                       class="px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200"
                       @click="unlock = r.user"
                     >
@@ -752,7 +899,7 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                 >
                   学员
                 </th>
-                <th class="py-3 px-3 font-semibold">第{{ focus.weekNo }}周状态灯</th>
+                <th class="py-3 px-3 font-semibold">{{ focus.weekLabel }}状态灯</th>
                 <th class="py-3 px-3 font-semibold">计划提交结论</th>
                 <th
                   v-for="d in focus.dates"
@@ -792,7 +939,10 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                   "
                 >
                   <template v-if="!r.focusWeek.participating">未参与该周</template>
-                  <template v-else-if="r.focusWeek.submitted">
+                  <template v-else-if="r.focusWeek.submitted"
+                    ><span v-if="r.focusWeek.revisionNo" class="badge"
+                      >已修订 v{{ r.focusWeek.revisionNo }}</span
+                    >
                     {{ r.focusWeek.isLate ? '逾期补交' : '按时已交' }}
                     <div class="text-[10px] text-slate-400">{{ dateTime(r.focusWeek.submittedAt) }}</div>
                   </template>
@@ -864,6 +1014,13 @@ const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督
                   >
                     查看维护/复盘 →</button
                   ><span v-else class="text-slate-400 text-[11px]">无权限</span>
+                  <button
+                    v-if="s.director && r.focusWeek.canUnlock"
+                    class="btn block mt-1 text-rose-700"
+                    @click="unlock = r.user"
+                  >
+                    🔓 授权解锁补交
+                  </button>
                 </td>
               </tr>
             </tbody>

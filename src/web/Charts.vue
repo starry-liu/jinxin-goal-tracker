@@ -12,7 +12,7 @@ onMounted(() => {
   const mLabels = monthly.map((m) => month(m.yearMonth)),
     mOfficialData = monthly.map((m) => m.progress),
     mActiveData = monthly.map((m) => m.activeAvg)
-  const wLabels = weekly.map((w) => 'W' + w.weekNo),
+  const wLabels = weekly.map((w) => w.weekLabel.replace('第', 'W').replace(/周$/, '')),
     wAvgProg = weekly.map((w) => (w.isFuture ? null : w.avgWeekProgress)),
     wOnTime = weekly.map((w) => (w.isFuture ? null : w.onTimeRate))
   first = new Chart(bar.value!, {
@@ -109,7 +109,7 @@ onBeforeUnmount(() => {
       <div class="flex items-center justify-between mb-2">
         <div>
           <h3 class="text-xs font-bold text-slate-800">
-            W1 ~ W{{ charts.weekly.length }} 每周行动完成率与按时提交趋势
+            各月每周趋势（共 {{ charts.weekly.length }} 周）
           </h3>
           <p class="text-[11px] text-slate-500">已封周采用快照定稿值，本周实时更新，未开启周不绘制</p>
         </div>

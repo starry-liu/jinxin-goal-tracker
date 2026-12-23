@@ -48,10 +48,18 @@ router.beforeEach(async (to) => {
     return '/reports'
   }
 })
+window.addEventListener('online', () => {
+  if (!offlineStart) void session.calibrate()
+})
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void session.calibrate()
+})
+window.addEventListener('offline', () => toast('网络离线，无法保存或打卡', 'warn'))
 api.interceptors.response.use(
   (r) => r,
   (e) => {
     const code = e.response?.data?.code
+    if (e.response?.status === 409 && e.config?.method !== 'get') void session.calibrate()
     if (
       session.token &&
       (code === 'ACCOUNT_DISABLED' ||

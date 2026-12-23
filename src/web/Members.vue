@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { request, toast, warn, useSession, type Mod } from './session'
+import { ref, watch } from 'vue'
+import { request, dateTime, toast, warn, useSession, type Mod } from './session'
 import type { Actor, LightDTO } from '../shared/types'
 import Modal from './Modal.vue'
 import Unlock from './Unlock.vue'
+import Roster from './Roster.vue'
 import Light from './Light.vue'
 type User = Actor & {
   username: string
@@ -42,7 +43,16 @@ function blank(): User {
     directorModules: [],
   }
 }
-const u = ref(blank())
+const u = ref(blank()),
+  role = ref<{ removedRoles: string[]; roleVersion: string }>(),
+  join = ref('')
+function roleName(r: string) {
+  return r === 'STUDENT'
+    ? '考核学员'
+    : r === 'ADMIN'
+      ? '管理员'
+      : s.modules.find((m) => m.moduleCode === r)?.moduleName + '总监'
+}
 async function load() {
   try {
     users.value = await request('/admin/users', 'GET', { moduleCode: s.code })
@@ -51,13 +61,21 @@ async function load() {
   }
 }
 void load()
+watch(() => s.syncKey, load)
 function open(action: string, v?: User) {
   u.value = v ? { ...v, directorModules: [...v.directorModules] } : blank()
+  role.value = undefined
   dialog.value = action
   password.value = ''
 }
 function directors(m: Mod) {
   return users.value.filter((x) => x.status === 'ACTIVE' && x.directorModules.includes(m.moduleCode))
+}
+function clearOtherRoles() {
+  if (!u.value.isCoach) return
+  u.value.isStudent = false
+  u.value.isAdmin = false
+  u.value.directorModules = []
 }
 function assign(m: Mod) {
   mod.value = m
@@ -86,24 +104,62 @@ async function save() {
     await request(path, 'PATCH', { status: status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE' })
   else if (dialog.value === 'password')
     await request(path + '/reset-password', 'POST', { newPassword: password.value })
-  else
-    await request(id ? path : '/admin/users', id ? 'PATCH' : 'POST', {
+  else {
+    if (id && u.value.isCoach && !users.value.find((x) => x.id === id)?.isCoach && !role.value) {
+      role.value = await request(path, 'PATCH', { isCoach: true, previewOnly: true })
+      dialog.value = 'coach'
+      return false
+    }
+    const result = await request<User>(id ? path : '/admin/users', id ? 'PATCH' : 'POST', {
       displayName,
       username,
       title,
       avatarBg,
       mobile,
-      directorModules,
-      isAdmin,
-      isStudent,
+      isCoach: !!u.value.isCoach,
+      ...(u.value.isCoach
+        ? {
+            isAdmin: false,
+            isStudent: false,
+            directorModules: [],
+            roleVersion: role.value?.roleVersion,
+            confirmRoleChange: !!role.value,
+          }
+        : { directorModules, isAdmin, isStudent }),
       ...(!id ? { password: password.value } : {}),
     })
+    if (result.isStudent && !id && s.current && s.code) {
+      try {
+        const p = await request<import('../shared/types').WorkbenchPanoramaDTO>(
+          '/workbench/' + s.code + '/panorama',
+          'GET',
+          { termId: s.current.id, userId: result.id },
+        )
+        const w = p.weeks.find((x) => x.participating)
+        join.value =
+          result.displayName +
+          ' · ' +
+          s.mod?.moduleName +
+          ' · ' +
+          p.targetUser.joinNote +
+          (w
+            ? ' · 个人截止 ' +
+              dateTime(w.submission.deadlineAt) +
+              ' · 免做日 ' +
+              (p.targetUser.exemptDates.join('、') || '无')
+            : ' · 无可执行日')
+      } catch (e) {
+        warn(e)
+      }
+    }
+  }
   toast('已保存成员与权限设定')
   await s.refresh()
   await load()
 }
 </script>
 <template>
+  <p v-if="join" class="hint mb-3">{{ join }}</p>
   <div class="space-y-4">
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
       <div
@@ -128,11 +184,13 @@ async function save() {
               }}<span class="text-[10px] text-amber-700"
                 >({{ d.isStudent ? '兼学员' : '纯总监' }})</span
               ></span
-            ><span v-if="!directors(m).length" class="text-xs text-slate-400">暂未指派该模块总监</span>
+            ><span v-if="!directors(m).length" class="text-xs text-slate-400">{{
+              m.isMissingDirector ? '请先指派该模块总监' : '暂未指派该模块总监'
+            }}</span>
           </div>
         </div>
         <div class="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px]">
-          <span class="text-slate-400">只读督导所辖学员</span
+          <span class="text-slate-400">负责锁控、补交与修订</span
           ><button class="text-indigo-600 font-semibold hover:underline" @click="assign(m)">
             指派模块总监 →
           </button>
@@ -149,7 +207,7 @@ async function save() {
             支持「普通学员」「纯督导总监(不入报表)」「兼任学员的总监」「系统管理员」自由组合授权；周中新增学员按剩余执行日适用入学宽限。
           </p>
         </div>
-        <button
+        <Roster @saved="load" /><button
           class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm"
           @click="open('user')"
         >
@@ -197,8 +255,9 @@ async function save() {
               </td>
               <td class="py-3 px-3">
                 <div class="flex flex-wrap gap-1">
-                  <span
-                    v-if="x.isStudent"
+                  <span v-if="x.isCoach" class="badge">教练</span
+                  ><span
+                    v-else-if="x.isStudent"
                     class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium"
                     >考核学员</span
                   ><span v-else class="text-slate-500">非考核学员</span
@@ -223,7 +282,7 @@ async function save() {
               </td>
               <td class="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
                 <button
-                  v-if="x.canUnlock"
+                  v-if="s.director && x.canUnlock"
                   class="px-2.5 py-1 rounded-md bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 font-semibold"
                   @click="open('unlock', x)"
                 >
@@ -273,10 +332,10 @@ async function save() {
       :save="save"
       @close="dialog = ''"
       ><p class="hint">
-        总监可只读巡检该模块全体启用学员。非考核学员不计入报表分母。权限变更后需重新登录。
+        总监可巡检、管理本模块锁定与补交、修订已锁内容。非考核学员不计入报表分母。权限变更后需重新登录。
       </p>
       <label
-        v-for="x in users.filter((x) => x.status === 'ACTIVE')"
+        v-for="x in users.filter((x) => x.status === 'ACTIVE' && !x.isCoach)"
         :key="x.id"
         class="flex items-center justify-between p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
         ><span
@@ -284,6 +343,15 @@ async function save() {
           {{ x.title }}</span
         >{{ x.isStudent ? '兼任考核学员' : '非考核学员' }}</label
       ></Modal
+    >
+    <Modal
+      v-else-if="dialog === 'coach' && role"
+      title="确认转为教练"
+      ok="确认移除并转为教练"
+      :save="save"
+      @close="dialog = ''"
+      ><p class="hint">{{ u.displayName }} 将只读巡检，不参加考核，原会话失效。</p>
+      移除身份：{{ role.removedRoles.map(roleName).join('、') || '无' }}</Modal
     >
     <Modal
       v-else-if="dialog === 'user'"
@@ -352,19 +420,34 @@ async function save() {
         </button>
       </div>
       <div class="p-3 rounded-lg bg-slate-50 space-y-2">
-        <strong class="text-xs">复合角色身份配置</strong>
-        <label class="block"
-          ><input type="checkbox" v-model="u.isStudent" /> 纳入考核与报表的学员 (is_student)</label
+        <strong class="text-xs">复合角色身份配置</strong
+        ><label class="block my-2"
+          ><input
+            type="checkbox"
+            :disabled="u.id === s.user?.id"
+            v-model="u.isCoach"
+            @change="clearOtherRoles"
+          />
+          教练（独立只读身份，不参与考核，不含后台设置）</label
         >
         <label class="block"
-          ><input type="checkbox" :disabled="s.user?.id === u.id" v-model="u.isAdmin" /> 系统管理员
-          (is_admin)</label
+          ><input type="checkbox" v-model="u.isStudent" :disabled="u.isCoach" /> 纳入考核与报表的学员
+          (is_student)</label
+        >
+        <label class="block"
+          ><input type="checkbox" :disabled="u.isCoach || s.user?.id === u.id" v-model="u.isAdmin" />
+          系统管理员 (is_admin)</label
         >
       </div>
       <p class="text-xs font-bold">所负责督导的模块总监权限 (可多选)</p>
       <div class="grid grid-cols-2 gap-2">
         <label v-for="m in s.modules" :key="m.moduleCode"
-          ><input type="checkbox" v-model="u.directorModules" :value="m.moduleCode" />
+          ><input
+            type="checkbox"
+            v-model="u.directorModules"
+            :disabled="u.isCoach"
+            :value="m.moduleCode"
+          />
           {{ m.moduleName }}总监</label
         >
       </div>

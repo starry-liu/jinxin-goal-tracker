@@ -15,6 +15,15 @@ Fastify 在 8080 端口提供 API、健康检查 `/api/health` 和 Vue 单页应
 
 首次构建后在同一工作目录、同一数据卷执行 `npm run setup-admin`。已启动的容器可用 `docker compose exec -u node goal-tracker npm run setup-admin`。只在本次终端显示一次随机凭据，有效期 15 分钟。未完成初始化前重新签发会撤销旧凭据和旧会话。使用 admin 登录并立即更改密码，随后在学期管理确认排期并设为当前。初始库没有演示学员。
 
+## v2.4 班级操作
+
+- 管理员在成员页指派总监。教练独立只读，可跨启用板块巡检和导出。已有账号转教练时先核对将移除的身份。
+- 管理员或启用板块总监可调整全站学员排序。巡检栏的「预警优先」只影响当前视图，方向键按筛选后的顺序切换。
+- 学员可在本期提前安排未来月和周，锁定前按层级修改。周次按周一所属月显示，链接使用周一日期。打卡须正式提交且已到执行日。
+- 管理员在模块规则中分别设置学期、月、周目标锁和行动截止，试算后核对保留周与阻断层级。精确覆盖按北京时间输入，清空恢复默认。
+- 总报表「锁定与特殊处理」可筛选六类人员。对应总监可手动锁定、开放修改或授权补交。开放修改不延长提交期限。纯管理员可通过规则页统一延期。
+- 总监在工作台修改已锁内容时填写原因，代为提交另行确认。封周后用「历史修订」核对原件、打卡清除和累计成绩变化，再追加版本。前台恢复、联网及跨截止时会重新校准权限。冲突后先核对本地输入与最新数据。
+
 ## 手机与桌面安装
 
 在登录页或登录后的顶栏点击「安装应用」。Android 和桌面 Chrome、Edge 在浏览器允许安装时会直接弹出原生提示。iPhone、iPad 请在 Safari 点「分享」→「添加到主屏幕」→「添加」。微信和企业微信先从右上角「···」选择「在默认浏览器中打开」。以独立应用模式打开时自动隐藏安装入口。
@@ -27,7 +36,9 @@ Fastify 在 8080 端口提供 API、健康检查 `/api/health` 和 Vue 单页应
 
 使用 Node.js 22，先执行 `npm run build`，再执行 `npm run test:e2e`。脚本优先使用 Playwright 配套的 Chromium，也可以直接使用本机 Chrome。没有浏览器时可先运行 `npx playwright install chromium`。需要保留页面截图时使用 `npm run test:e2e -- --shots`，截图写入 `output/playwright/`。
 
-脚本在系统临时目录创建独立数据库，运行编译后的初始化命令和 HTTP 服务，固定北京时间并隔离企微发送，结束时清理数据库。测试会主动触发已完成行动修改确认和并发版本冲突两次 HTTP 409，并校验错误码和页面处理结果。
+脚本在系统临时目录创建独立数据库，运行编译后的初始化命令和 HTTP 服务，固定北京时间并隔离企微发送，结束时清理数据库。测试会主动触发已完成行动修改确认和并发版本冲突等预期 HTTP 409，并校验错误码和页面处理结果。
+
+另在 1440×1000 和 375×812 两个视口分别运行 [v2.4 浏览器场景](scripts/v24-e2e.mjs)。接口与回归对照见 [阶段一契约](docs/v24-phase1.md)。
 
 ## Stage 2 对接
 
@@ -35,7 +46,7 @@ Fastify 在 8080 端口提供 API、健康检查 `/api/health` 和 Vue 单页应
 
 - 首次管理员改密只传 `newPassword`。其他账号改密同时传 `oldPassword`。新建学员传 `username, displayName, password`，可选 `title, avatarBg, mobile, isStudent, isAdmin, directorModules`。重置密码传 `newPassword`。
 - 学期编辑传 `id`，通过 `isConfirmed, isCurrent, isArchived` 控制状态。传 `previewOnly: true` 只试算。模块配置字段用数据库列名的 camelCase 形式。先 POST 到 `/admin/modules/:moduleCode/preview`，再将原请求体加返回的 `previewVersion` 提交到 PUT。单独延期传 `applyToCurrentWeek: true, deadlineAt`，省略机器人地址保留原值。
-- 工作台全景返回 `targetUser, term, termGoals, monthGoals, months, weeks, termStat, switcher`。单周对象有 `participation.requiredDates` 和 `editableDates`，后者用于宽限跨日填报。目标和行动的数组顺序决定显示顺序，保留已有 ID。新增周目标使用 `clientId`，任务引用 `weekGoalClientId`。结构保存只传任务 ID、内容、日期和关联，打卡走独立 PATCH。确认清除时带回错误响应里的 `data.taskIds` 作为 `confirmedTaskIds`。
+- 工作台全景返回 `targetUser, term, termGoals, monthGoals, months, weeks, termStat, switcher`。单周对象有 `participation.requiredDates` 和 `editableDates`，后者用于宽限跨日填报。目标和行动的数组顺序决定显示顺序，保留已有 ID。新增周目标使用 `clientId`，任务引用 `weekGoalClientId`。结构保存只传任务 ID、内容、日期和关联，打卡走独立 PATCH。确认清除时带回错误响应里的 `data.taskIds` 作为 `confirmedTaskIds`，并携带相同修改、`revision` 和 `confirmationVersion`。
 - 总报表全景返回 `kpi, rows, charts, weekRules, focusWeek`。筛选作用于表格行和全学期 CSV，顶部 KPI 与趋势图沿用原型的全体可见学员口径。具体历史周导出用 `/reports/:moduleCode/snapshots?weekStart=YYYY-MM-DD&format=csv`。
 - 通知测试传 `channel` 和可选的 `webhookUrl`。未保存的测试地址只保留在进程内，重启后未投递的临时测试需重新发起。核对单个 UNKNOWN 或 REVIEW 分片时向 retry 接口传 `conclusion`，值为 `DELIVERED` 或 `NOT_DELIVERED`。前者只登记，后者允许单片补发。缺失原始数据的日报禁止补发。
 - 备份下载使用 `X-Admin-Password` 请求头二次验密。备份包含敏感业务数据和密钥，下载请走可信 HTTPS。恢复演练须使用独立目录并隔离外发。自动化测试用 `createApp({dir, clock, live: false, transport})`，禁用定时投递并提供模拟传输。正式入口会启动调度和投递。

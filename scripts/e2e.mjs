@@ -1,3 +1,4 @@
+import { verifyPhase2 } from './v24-e2e.mjs'
 import { chromium } from 'playwright'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs'
@@ -49,6 +50,7 @@ try {
       ? { headless: true, channel: 'chromium' }
       : { channel: 'chrome' },
   )
+  for (const width of [1440, 375]) await verifyPhase2(browser, width)
   page = await browser.newPage({
     viewport: { width: 1440, height: 1000 },
     locale: 'zh-CN',
@@ -370,14 +372,14 @@ try {
   await click('家庭模块')
   await pending
   await click('事业模块')
-  await btn('林舒 W3').waitFor()
+  await btn('林舒 2027年1月第2周').waitFor()
   const arrived = page.waitForResponse('**/api/v1/reports/family/panorama*')
   resume()
   await arrived
   await text('事业模块 · 全员目标任务总报表')
-  await click('林舒 W3')
+  await click('林舒 2027年1月第2周')
   await page.waitForURL(/workbench.*weekStart=2027-01-11/)
-  await page.locator('#week-3').waitFor()
+  await page.locator('#week-2027-01-11').waitFor()
   await page.evaluate(() => window.scrollTo(0, 0))
   await click(/维护总目标/)
   await fill('第一级：本学期总目标', '提升重点客户续约率')
@@ -387,10 +389,7 @@ try {
   await fill('月目标', '完成二月报价')
   await confirm('保存目标设定')
   await text(/完成二月报价/)
-  const row = page
-    .locator('tr')
-    .filter({ has: btn('✓ 正式提交') })
-    .first()
+  const row = page.locator('#week-2027-01-11')
   await btn('+ 周目标', row).click()
   await fill('周目标内容', '确认本周回访计划')
   await confirm('确认添加')
@@ -523,7 +522,7 @@ try {
   await text(/陈默 · 个人目标/)
   await btn(/林舒/).click()
   await text(/林舒 · 个人目标/)
-  assert(await today.isDisabled())
+  assert.equal(await today.count(), 0)
   await mobile('inspect')
   await page.goto(base + '/admin')
   await page.waitForURL('**/reports')
@@ -533,13 +532,22 @@ try {
   await page.waitForURL('**/login')
   step('真实逾期解锁、周中延期，提交记录保持不变')
   now += 2 * 3600000
-  await fill('登录账号', 'admin')
+  async function signIn(name) {
+    await fill('登录账号', name)
+    await fill('密码', fresh)
+    await click('登录')
+    await btn('退出登录').waitFor()
+  }
+  await fill('登录账号', 'chen')
   await fill('密码', fresh)
   await click('登录')
   await btn(/授权解锁补交/)
     .first()
     .click()
-  await confirm('确认解锁开放补交')
+  await fill('解锁备注原因', '补交测试')
+  await click('预览授权')
+  await text(/实际到期/)
+  await confirm('确认授权补交')
   await text('待补交(1)')
   const unlocked = page.locator('tbody tr').filter({ hasText: '超时待补交' })
   await unlocked.getByText('待补交', { exact: true }).waitFor()
@@ -548,8 +556,11 @@ try {
   await detail.waitFor()
   assert.match(await detail.innerText(), /截止 2027-01-11 22:30/)
   assert.doesNotMatch(await detail.innerText(), /10:00/)
-  await link(/系统设定后台/)
-  await click(/模块时间规则与周中延期/)
+  await click('退出登录')
+  await signIn('admin')
+  await click(/锁定与特殊处理/)
+  assert.equal(await btn(/手动锁定|授权解锁补交/).count(), 0)
+  await link(/模块时间规则与本周统一延期/)
   await fill('黄灯预警提前分钟数', '55')
   await click(/试算影响并保存/)
   await dialog.waitFor()
@@ -617,7 +628,7 @@ try {
   await fill('初始密码', pass)
   await confirm('创建成员并初始化参与区间')
   await link(/总报表/)
-  await btn('新学员 W3').getByText('宽限待填').waitFor()
+  await btn('新学员 2027年1月第2周').getByText('宽限待填').waitFor()
   await click(/单周每日打卡督导明细/)
   const grace = page.locator('tbody tr').filter({ hasText: '新学员' }).locator('td').nth(2)
   await grace.getByText('入学宽限待填').waitFor()
@@ -655,6 +666,7 @@ try {
   )
 } catch (e) {
   console.error(phase, errors)
+  if (page) console.error((await page.locator('body').innerText()).slice(0, 420))
   if (page) {
     await shot('failure')
     console.log((await page.locator('body').innerText()).slice(-700))

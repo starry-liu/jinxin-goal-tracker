@@ -3,30 +3,43 @@ import { ref, computed } from 'vue'
 import { useSession, toast, request, warn, local, dateTime, type Mod } from './session'
 import type { Week } from '../shared/types'
 import Modal from './Modal.vue'
-type Rules = Mod & {
-  revision: number
-  activeWeekdays: number[]
-  requireDailyEachDay: boolean
-  planRemindDay: number
-  planRemindTime: string
-  planDeadlineDay: number
-  planDeadlineTime: string
-  dailyCutoffTime: string
-  dailyWarnLeadMinutes: number
-  weekLockDay: number
-  weekLockTime: string
-  enableRemindNotify: boolean
-  enableDeadlineNotify: boolean
-  enableDailyNotify: boolean
-  enableWeeklyNotify: boolean
-}
+type Rules = Mod &
+  import('../shared/types').RuleLockFields & {
+    periodLocks: { termId: number; periodKey: string; lockAt: number; isTransition: boolean }[]
+    missingDirector: boolean
+    revision: number
+    activeWeekdays: number[]
+    requireDailyEachDay: boolean
+    planRemindDay: number
+    planRemindTime: string
+    planDeadlineDay: number
+    planDeadlineTime: string
+    dailyCutoffTime: string
+    dailyWarnLeadMinutes: number
+    weekLockDay: number
+    weekLockTime: string
+    enableRemindNotify: boolean
+    enableDeadlineNotify: boolean
+    enableDailyNotify: boolean
+    enableWeeklyNotify: boolean
+  }
 type Preview = {
+  periodChanges: { periodKey: string; termId: number; before: number; after: number; pinned: boolean }[]
+  retained: {
+    termId: number
+    weekStart: string
+    weekLabel: string
+    affectedCount: number
+    reason: 'SEALED' | 'WINDOW_OPEN' | 'HAS_PLAN'
+  }[]
   old: Rules
   currentWeek?: Week
   previewVersion: string
   deadlineAt: number | null
   counts: { missing: number; submitted: number; unlocked: number }
   people: {
+    blockedLevels: string[]
+    personalDeadlineAt: number
     userId: number
     deadlineAt: number
     unlockExpiresAt: number | null
@@ -34,7 +47,7 @@ type Preview = {
     submitted: boolean
     status: string
   }[]
-  affected: { weekStart: string; termId: number }[]
+  affected: { weekLabel: string; weekStart: string; termId: number }[]
   next: Rules
 }
 const s = useSession(),
@@ -43,6 +56,14 @@ const s = useSession(),
   until = ref(''),
   code = ref(''),
   busy = ref(false)
+const exact = ref<Record<string, string>>({}),
+  initial = ref<Record<string, string>>({})
+const periods = computed(() => (s.current ? ['', ...s.current.months] : []))
+const upper = [
+  { label: 'L1 学期总目标', key: 'term' },
+  { label: 'L2 月目标', key: 'month' },
+] as const
+const retainedReasons = { SEALED: '已封存', WINDOW_OPEN: '已进入预填窗口', HAS_PLAN: '已有提前计划' }
 const alerts = {
   enableRemindNotify: '计划催填通知',
   enableDeadlineNotify: '截止锁定通报',
@@ -59,6 +80,10 @@ function describe(r: Rules): Record<string, string> {
     执行日: r.activeWeekdays.map((n) => days[n - 1]).join('、'),
     填报要求: r.requireDailyEachDay ? '每日必填' : '全周至少一条',
     计划催填: days[r.planRemindDay - 1] + ' ' + r.planRemindTime,
+    'L1 学期总目标':
+      '排期第' + r.termLockWeekNo + '周 ' + days[r.termLockDay - 1] + ' ' + r.termLockTime,
+    'L2 月目标': '排期第' + r.monthLockWeekNo + '周 ' + days[r.monthLockDay - 1] + ' ' + r.monthLockTime,
+    'L3 周目标': days[r.weekGoalLockDay - 1] + ' ' + r.weekGoalLockTime,
     计划截止: days[r.planDeadlineDay - 1] + ' ' + r.planDeadlineTime,
     每日检核: r.dailyCutoffTime,
     黄灯提前量: r.dailyWarnLeadMinutes + ' 分钟',
@@ -91,6 +116,13 @@ async function load(m: string) {
     const d = await request<NonNullable<typeof cfg.value>>(url + m)
     if (id !== seq) return
     cfg.value = d
+    initial.value = Object.fromEntries(
+      periods.value.map((k) => {
+        const x = d.periodLocks.find((p) => p.termId === s.current?.id && p.periodKey === k)
+        return [k, x ? local(x.lockAt) : '']
+      }),
+    )
+    exact.value = { ...initial.value }
     const w = d.currentWeek
     until.value = w
       ? local(Math.min(w.weekLockAt - 60000, Math.max(w.deadlineAt, s.now) + 86400000))
@@ -111,14 +143,34 @@ async function trial(extension = false) {
     return toast('至少保留一个开启模块和一个有效执行日', 'warn')
   const id = seq
   busy.value = true
-  const { currentWeek, ...rules } = d
+  if (
+    !extension &&
+    (d.weekGoalLockDay > d.planDeadlineDay ||
+      (d.weekGoalLockDay === d.planDeadlineDay && d.weekGoalLockTime > d.planDeadlineTime))
+  ) {
+    busy.value = false
+    return toast('L3 周目标锁定时间不能晚于 L4 计划截止', 'warn')
+  }
+  const { currentWeek, periodLocks, missingDirector, ...rules } = d
+  const changes = Object.fromEntries(
+    periods.value
+      .filter((k) => exact.value[k] !== initial.value[k])
+      .map((k) => [k, exact.value[k] ? Date.parse(exact.value[k] + ':00+08:00') : null]),
+  )
+  const { ['']: termLockAt, ...monthLockOverrides } = changes
   const payload = extension
     ? {
         revision: d.revision,
         applyToCurrentWeek: true,
         deadlineAt: Date.parse(until.value + ':00+08:00'),
       }
-    : { ...rules, activeWeekdays: [...rules.activeWeekdays] }
+    : {
+        ...rules,
+        termId: s.current?.id,
+        termLockAt,
+        monthLockOverrides,
+        activeWeekdays: [...rules.activeWeekdays],
+      }
   try {
     const data = await request<Preview>(url + d.moduleCode + '/preview', 'POST', payload)
     if (id === seq) preview.value = { ...data, payload }
@@ -246,6 +298,87 @@ async function save() {
             <option :value="false">宽松模式：全周有效执行日内合计至少填报 1 条行动</option>
           </select>
         </div>
+        <section class="space-y-3 border-t pt-4">
+          <p
+            class="hint"
+            v-if="
+              cfg.isEnabled &&
+              !s.modules.find((m) => m.moduleCode === code && m.isEnabled && !m.isMissingDirector)
+            "
+          >
+            请在成员页先指派有效总监，锁控与补交由板块总监负责。
+          </p>
+          <strong class="text-sm">四级自动锁定 · 北京时间</strong>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div v-for="item in upper" :key="item.key" class="bg-slate-50 rounded-lg p-3 text-xs">
+              <b>{{ item.label }}</b>
+              <div class="flex gap-1 items-center flex-wrap mt-2">
+                排期第
+                <input
+                  type="number"
+                  min="1"
+                  class="field !w-16"
+                  :aria-label="item.label + '排期周'"
+                  v-model.number="cfg[`${item.key}LockWeekNo` as const]"
+                />周
+                <select
+                  class="field !w-auto"
+                  :aria-label="item.label + '星期'"
+                  v-model="cfg[`${item.key}LockDay` as const]"
+                >
+                  <option v-for="(d, i) in days" :key="d" :value="i + 1">{{ d }}</option>
+                </select>
+                <input
+                  type="time"
+                  class="field !w-auto"
+                  :aria-label="item.label + '时间'"
+                  v-model="cfg[`${item.key}LockTime` as const]"
+                />
+              </div>
+            </div>
+            <label class="bg-slate-50 rounded-lg p-3"
+              >L3 周目标
+              <div class="flex flex-wrap gap-1">
+                <select class="field !w-auto" aria-label="L3 星期" v-model="cfg.weekGoalLockDay">
+                  <option v-for="(d, i) in days" :key="d" :value="i + 1">{{ d }}</option></select
+                ><input
+                  class="field !w-auto"
+                  type="time"
+                  aria-label="L3 时间"
+                  v-model="cfg.weekGoalLockTime"
+                /></div
+            ></label>
+            <div class="bg-slate-50 rounded-lg p-3 text-xs">
+              <b>L4 每日行动</b>
+              <p class="mt-3">
+                跟随计划截止 · {{ days[cfg.planDeadlineDay - 1] }} {{ cfg.planDeadlineTime }}
+              </p>
+            </div>
+          </div>
+          <details v-if="s.current">
+            <summary class="text-xs cursor-pointer font-semibold text-indigo-700">
+              {{ s.current.name }} · 精确覆盖（清空恢复默认）
+            </summary>
+            <label v-for="k in periods" :key="k" class="flex items-center gap-2 flex-wrap mt-2"
+              >{{ k || '本学期' }}
+              <span
+                v-if="
+                  cfg.periodLocks.some(
+                    (p) => p.periodKey === k && p.termId === s.current?.id && p.isTransition,
+                  )
+                "
+                class="badge"
+                >过渡锁</span
+              >
+              <input
+                class="field sm:!w-auto min-w-0"
+                type="datetime-local"
+                v-model="exact[k]"
+                :aria-label="(k || '学期') + '精确锁定'"
+              /><button type="button" class="btn" @click="exact[k] = ''">清除</button></label
+            >
+          </details>
+        </section>
         <div class="pt-2">
           <div class="block font-bold text-slate-800 mb-2">3. 每周四个核心时间周期</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -379,7 +512,7 @@ async function save() {
           v-if="cfg.currentWeek"
         >
           <div class="flex justify-between">
-            <span class="text-slate-500">当前第{{ cfg.currentWeek.weekNo }}周有效截止：</span
+            <span class="text-slate-500">{{ cfg.currentWeek.weekLabel }}有效截止：</span
             ><strong class="text-slate-900">{{ dateTime(cfg.currentWeek.deadlineAt) }}</strong>
           </div>
           <div class="flex justify-between">
@@ -388,6 +521,7 @@ async function save() {
           </div>
         </div>
         <p class="hint" v-else>暂无当前执行周</p>
+        <p class="text-xs text-amber-800" v-if="cfg.currentWeek?.sealedAt">本周已封存，无法延期。</p>
         <label v-if="cfg.currentWeek" class="block"
           >推迟后的截止时间 (北京时间)<input
             type="datetime-local"
@@ -400,7 +534,13 @@ async function save() {
       </div>
       <button
         class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-xs font-bold shadow-sm transition"
-        :disabled="busy || !cfg.currentWeek || !!cfg.currentWeek.sealedAt || code !== cfg.moduleCode"
+        :disabled="
+          busy ||
+          !cfg.isEnabled ||
+          !cfg.currentWeek ||
+          !!cfg.currentWeek.sealedAt ||
+          code !== cfg.moduleCode
+        "
       >
         🔍 预览并执行本周统一延期
       </button>
@@ -417,7 +557,7 @@ async function save() {
       <div class="hint">
         {{ preview.next.moduleName }} · 规则 v{{ preview.old.revision }} → v{{ preview.next.revision }}
         <p v-if="preview.deadlineAt">
-          仅延期第{{ preview.currentWeek?.weekNo }}周（周一
+          仅延期{{ preview.currentWeek?.weekLabel }}（周一
           {{ preview.currentWeek?.weekStart }}），保留入学豁免与更长的宽限。
         </p>
         <p v-else>常规规则不改写已开放周的截止时间。</p>
@@ -453,12 +593,24 @@ async function save() {
             class="bg-slate-100 rounded px-1.5 py-1 tabular-nums"
             v-for="w in preview.affected"
             :key="w.termId + '-' + w.weekStart"
-            >学期 #{{ w.termId }} · {{ w.weekStart }}</span
+            >学期 #{{ w.termId }} · {{ w.weekLabel }} · {{ w.weekStart }}</span
           >
           <span v-if="!preview.affected.length">无适用周次</span>
         </div>
       </div>
       <section class="text-xs space-y-2">
+        <template v-if="!preview.deadlineAt">
+          <h4 class="font-bold">学期与月锁 · 原值 → 新值</h4>
+          <p v-for="p in preview.periodChanges" :key="p.termId + p.periodKey">
+            #{{ p.termId }} · {{ p.periodKey || '学期' }} {{ dateTime(p.before) }} →
+            {{ dateTime(p.after) }} {{ p.pinned ? '已锁，保留' : '' }}
+          </p>
+          <h4 class="font-bold">保留原规则 {{ preview.retained.length }} 周</h4>
+          <p v-for="w in preview.retained" :key="w.termId + w.weekStart">
+            #{{ w.termId }} · {{ w.weekLabel }} {{ w.weekStart }} · {{ retainedReasons[w.reason] }} ·
+            {{ w.affectedCount }} 人
+          </p></template
+        >
         <h4 class="font-bold">本周名单 · 其中已解锁 {{ preview.counts.unlocked }} 人</h4>
         <p class="font-semibold text-amber-800">
           {{ preview.deadlineAt ? '受影响未交' : '未交' }} {{ preview.counts.missing }} 人
@@ -468,7 +620,10 @@ async function save() {
           {{ u.status === 'UNLOCKED' ? '已解锁' : u.status === 'LATE_LOCKED' ? '逾期锁定' : '待提交' }} ·
           截止 {{ dateTime(u.unlockExpiresAt ?? u.deadlineAt) }}
           <template v-if="preview.deadlineAt">
-            → {{ dateTime(Math.max(preview.deadlineAt, u.unlockExpiresAt ?? 0)) }}</template
+            → {{ dateTime(u.personalDeadlineAt) }}
+            <span v-if="u.blockedLevels.length" class="text-rose-700"
+              >仍阻断 {{ u.blockedLevels.join('、') }}，请联系总监</span
+            ></template
           >
         </div>
         <p class="font-semibold text-emerald-700">
