@@ -57,7 +57,9 @@ export function ledger<Full extends boolean = true>(
     const weekGoals = frozen?.weekGoals ?? (full ? (batch.goals.get(s.id!) ?? []) : [])
     const dailyTasks =
       frozen?.dailyTasks ?? (full || (participating && submitted) ? (batch.tasks.get(s.id!) ?? []) : [])
-    const valid: Task[] = submitted ? dailyTasks : []
+    const valid: Task[] = submitted
+      ? dailyTasks.filter((task: Task) => s.requiredDates.includes(task.taskDate))
+      : []
     const total = snapshot?.weekTotalTasks ?? valid.length,
       done = snapshot?.weekDoneTasks ?? valid.filter((x) => x.isCompleted).length
     const weekProgress = participating
@@ -227,9 +229,10 @@ export function ledger<Full extends boolean = true>(
             weekGoals,
             dailyTasks: dailyTasks.map((x: Task) => ({
               ...x,
-              canCheck: canCheckDaily && x.taskDate <= today,
-              lockReason:
-                x.taskDate > today
+              canCheck: canCheckDaily && requiredDates.includes(x.taskDate) && x.taskDate <= today,
+              lockReason: !requiredDates.includes(x.taskDate)
+                ? 'EXEMPT'
+                : x.taskDate > today
                   ? 'FUTURE_TASK_FORBIDDEN'
                   : canCheckDaily
                     ? null
@@ -307,13 +310,14 @@ export function snapshotWeek(c: Ctx, w: Week) {
     const data = ledger({ ...c, now: w.weekLockAt - 1 }, w.termId, w.moduleCode, u)
     const x = data.weeks[w.weekNo - 1]
     const user = member(found(db.one('select * from users where id=?', u)))
+    const submissionFinalStatus = !s.submittedAt ? 'MISSING' : s.isLate ? 'LATE_MAKEUP' : 'ON_TIME'
     const detail = {
       term,
       user,
       yearMonth: w.yearMonth,
       rule: w,
       automaticLocks: Object.fromEntries(Object.entries(x.locks).map(([k, v]) => [k, v.automaticAt])),
-      submission: x.submission,
+      submission: { ...x.submission, submissionFinalStatus },
       participation: x.participation,
       weekKeys: data.weeks.filter((y) => y.participating).map((y) => y.weekStart),
       termGoals: s.submittedAt ? x.termGoals : [],
@@ -329,7 +333,7 @@ export function snapshotWeek(c: Ctx, w: Week) {
       weekStartDate: w.weekStart,
       weekNumberInTerm: w.weekNo,
       yearMonth: w.yearMonth,
-      submissionFinalStatus: !s.submittedAt ? 'MISSING' : s.isLate ? 'LATE_MAKEUP' : 'ON_TIME',
+      submissionFinalStatus,
       weekTotalTasks: x.total,
       weekDoneTasks: x.done,
       weekProgress: x.weekProgress,

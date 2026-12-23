@@ -23,7 +23,15 @@ test('B10 稳定 ID 重排，改内容、日期、关联、删除确认与旧版
     if (change) Object.assign(req.dailyTasks[i], change)
     else req.dailyTasks.pop()
     expect(await f.put(path, req, token, 409)).toBe('TASK_CHANGE_CONFIRMATION_REQUIRED')
-    x = await f.put(path, { ...req, confirmedTaskIds: [old.id] }, token)
+    x = await f.put(
+      path,
+      {
+        ...req,
+        confirmationVersion: (await f.confirmation(path, req, token)).confirmationVersion,
+        confirmedTaskIds: [old.id],
+      },
+      token,
+    )
     if (change) {
       expect(x.dailyTasks[i].completedAt).toBeNull()
       if (change.taskDate) {

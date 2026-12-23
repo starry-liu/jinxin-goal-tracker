@@ -53,8 +53,25 @@ export function resumeTerm(c: Ctx, termId: number, switchedAt: number) {
       if (!missedDates.length && c.now < w.deadlineAt) continue
       for (const p of roster(c, w)) {
         const s = readSub(c, w, p.userId, p)
-        if (s.status !== 'DRAFT' || s.submittedAt || s.isLate || s.isExempt) continue
+        if (s.isLate || s.isExempt) continue
         const dates = s.requiredDates.filter((d) => !missedDates.includes(d))
+        // A remote submission is a saved plan, not an obligation during the absence.
+        // Once the Saturday window was reached its original assessment stays intact.
+        if (s.submittedAt) {
+          if (switchedAt < w.openAt && dates.length !== s.requiredDates.length) {
+            const previous = s.requiredDates
+            s.requiredDates = dates
+            persist(c, w, p.userId, s)
+            audit(c, dates.length ? 'RESUME_DATES' : 'EXEMPT', 'submission', s.id!, {
+              reason: '远期周切回时剔除离开期间已截止的执行日',
+              previous,
+              requiredDates: dates,
+              weekLabel: w.weekLabel,
+            })
+          }
+          continue
+        }
+        if (s.status !== 'DRAFT') continue
         if (dates.length !== s.requiredDates.length || c.now >= w.deadlineAt)
           enterWeek(c, w, p.userId, s, dates)
       }

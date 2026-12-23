@@ -9,7 +9,7 @@ export interface WeekIdentity {
   weekLabel: string
 }
 export interface Week extends WeekIdentity {
-  normalDeadlineAt: number
+  normalDeadlineAt: number | null
   weekGoalLockAt: number
   termId: number
   moduleCode: string
@@ -312,7 +312,7 @@ export interface ExecutionDTO extends WeekIdentity {
   weekEnd: string
   weekNo: number
   weekStart: string
-  normalDeadlineAt: number
+  normalDeadlineAt: number | null
   extendedDeadlineAt: number | null
   weekLockAt: number
   directors: { id: number; displayName: string }[]

@@ -48,7 +48,9 @@ export function eventLines(c: Ctx, w: Week, type: string, time: number) {
       const daily = type === 'DAILY_REPORT'
       if (daily && !s.requiredDates.includes(date(time))) continue
       const tasks = s.submittedAt
-        ? lower(c, s).dailyTasks.filter((t) => !daily || t.taskDate === date(time))
+        ? lower(c, s).dailyTasks.filter(
+            (t) => s.requiredDates.includes(t.taskDate) && (!daily || t.taskDate === date(time)),
+          )
         : []
       const done = tasks.filter(
         (x) => x.isCompleted && x.completedAt != null && x.completedAt <= time,

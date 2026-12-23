@@ -67,7 +67,12 @@ export function readSub(c: Ctx, w: Week, u: number, period?: Row): Submission {
   return deriveSubmission(w, row, period)
 }
 export function deriveSubmission(w: Week, row?: Row, period?: Row): Submission {
-  if (row) return { ...row, requiredDates: JSON.parse(row.requiredDatesJson) } as Submission
+  if (row) {
+    const requiredDates: string[] = JSON.parse(row.requiredDatesJson)
+    // The v1 CHECK reserves is_exempt for unsubmitted plans. Preserve submitted_at
+    // and use the persisted empty date set for a remote plan with no assessed days.
+    return { ...row, requiredDates, isExempt: row.isExempt || !requiredDates.length } as Submission
+  }
   const dates = period ? requiredDates(w, period.startsAt) : []
   return {
     status: 'DRAFT',

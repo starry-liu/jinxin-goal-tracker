@@ -22,6 +22,12 @@ function load(c: Ctx, m: string, snapshotId: number) {
   found(c.db.one('select id from users where ' + visible + ' and id=?', original.userId))
   return original
 }
+// Older snapshot JSON was captured before the final status column was written.
+function detailWithStatus(json: string, status: string) {
+  const detail = JSON.parse(json)
+  detail.submission.submissionFinalStatus = status
+  return detail
+}
 export function history(c: Ctx, m: string, snapshotId: number) {
   const original = load(c, m, snapshotId)
   check(c.actor.id === original.userId || canInspectModule(c.actor, m), 'FORBIDDEN', 403)
@@ -35,13 +41,16 @@ export function history(c: Ctx, m: string, snapshotId: number) {
     snapshotId,
   )
   return {
-    original: JSON.parse(original.detailJson),
-    current: JSON.parse(current.detailJson),
+    original: detailWithStatus(original.detailJson, original.submissionFinalStatus),
+    current: detailWithStatus(current.detailJson, current.submissionFinalStatus),
     revisionNo: current.revisionNo,
-    versions: versions.map(({ beforeJson, afterJson, ...v }) => ({
+    versions: versions.map(({ beforeJson, afterJson, ...v }, i) => ({
       ...v,
-      before: JSON.parse(beforeJson),
-      after: JSON.parse(afterJson),
+      before: detailWithStatus(
+        beforeJson,
+        i ? versions[i - 1].submissionFinalStatus : original.submissionFinalStatus,
+      ),
+      after: detailWithStatus(afterJson, v.submissionFinalStatus),
     })),
   }
 }
@@ -66,42 +75,65 @@ function reviseDetail(b: Row, d: Row) {
     monthGoals = goals('monthGoals', 5),
     weekGoals = goals('weekGoals', 10)
   const dates: string[] = d.participation.requiredDates
-  const dailyTasks = items('dailyTasks').map(({ item, x, prev }) => {
-    const { taskDate } = x
-    check(dates.includes(taskDate))
-    check(x.weekGoalId == null || x.weekGoalClientId == null)
-    let weekGoalId = x.weekGoalClientId == null ? (x.weekGoalId ?? null) : refs.get(x.weekGoalClientId)
-    if (weekGoalId !== null && !weekGoals.some((g) => g.id === weekGoalId)) {
-      check(d.weekGoals.some((g: Row) => g.id === weekGoalId))
-      weekGoalId = null
-    }
-    check(
-      (x.isCompleted == null || x.isCompleted === !!prev?.isCompleted) &&
-        (x.completedAt == null || x.completedAt === prev?.completedAt),
-    )
-    const isCompleted =
-      !!prev?.isCompleted &&
-      prev.content === item.content &&
-      prev.taskDate === taskDate &&
-      prev.weekGoalId === weekGoalId
-    return {
-      ...prev,
-      ...item,
-      taskDate,
-      weekGoalId,
-      weekday: weekday(taskDate),
-      isCompleted,
-      completedAt: isCompleted ? prev!.completedAt : null,
-    }
-  })
+  // Exempt actions remain read-only evidence, outside both the revision and the score.
+  const excluded: Row[] = d.dailyTasks.filter((t: Row) => !dates.includes(t.taskDate))
+  const dailyTasks: Row[] = items('dailyTasks')
+    .filter(({ x, prev }) => {
+      if (!prev || dates.includes(prev.taskDate)) return true
+      check(
+        x.taskDate === prev.taskDate && x.content === prev.content && x.weekGoalId === prev.weekGoalId,
+      )
+      return false
+    })
+    .map(({ item, x, prev }) => {
+      const { taskDate } = x
+      check(dates.includes(taskDate))
+      check(x.weekGoalId == null || x.weekGoalClientId == null)
+      let weekGoalId =
+        x.weekGoalClientId == null ? (x.weekGoalId ?? null) : refs.get(x.weekGoalClientId)
+      if (weekGoalId !== null && !weekGoals.some((g) => g.id === weekGoalId)) {
+        check(d.weekGoals.some((g: Row) => g.id === weekGoalId))
+        weekGoalId = null
+      }
+      check(
+        (x.isCompleted == null || x.isCompleted === !!prev?.isCompleted) &&
+          (x.completedAt == null || x.completedAt === prev?.completedAt),
+      )
+      const isCompleted =
+        !!prev?.isCompleted &&
+        prev.content === item.content &&
+        prev.taskDate === taskDate &&
+        prev.weekGoalId === weekGoalId
+      return {
+        ...prev,
+        ...item,
+        taskDate,
+        weekGoalId,
+        weekday: weekday(taskDate),
+        isCompleted,
+        completedAt: isCompleted ? prev!.completedAt : null,
+      }
+    })
   check(
     !d.rule.requireDailyEachDay || dates.every((day) => dailyTasks.some((t) => t.taskDate === day)),
     'PLAN_INCOMPLETE',
   )
+  check(dailyTasks.length, 'PLAN_INCOMPLETE')
+  dailyTasks.push(...excluded)
   const resets: Row[] = d.dailyTasks.filter(
     (x: Row) => x.isCompleted && !dailyTasks.some((t) => t.id === x.id && t.isCompleted),
   )
-  return { after: { ...d, termGoals, monthGoals, weekGoals, dailyTasks } as Row, resets }
+  return {
+    after: {
+      ...d,
+      submission: { ...d.submission },
+      termGoals,
+      monthGoals,
+      weekGoals,
+      dailyTasks,
+    } as Row,
+    resets,
+  }
 }
 
 export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: boolean) {
@@ -124,13 +156,16 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
   check(current.revisionNo === b.prevRevisionNo, 'VERSION_CONFLICT', 409, {
     revisionNo: current.revisionNo,
   })
-  const before = JSON.parse(current.detailJson)
+  const before = detailWithStatus(current.detailJson, current.submissionFinalStatus)
   check(before.participation.participating, 'NOT_PARTICIPATING', 409)
   const { after, resets } = reviseDetail(b, before)
   const supplement = current.submissionFinalStatus === 'MISSING'
   const finalStatus = supplement ? 'LATE_MAKEUP' : current.submissionFinalStatus
-  const total = after.dailyTasks.length,
-    done = after.dailyTasks.filter((t: Row) => t.isCompleted).length
+  const assessed = after.dailyTasks.filter((t: Row) =>
+    after.participation.requiredDates.includes(t.taskDate),
+  )
+  const total = assessed.length,
+    done = assessed.filter((t: Row) => t.isCompleted).length
   const progress = Math.round((done / total) * 1000) / 10
   const previewVersion = hash([
     c.actor.id,
@@ -165,7 +200,7 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
   for (const row of rows) {
     if (row.weekStartDate < w.weekStart) continue
     const target = row.id === snapshotId,
-      detail = target ? after : JSON.parse(row.detailJson)
+      detail = target ? after : detailWithStatus(row.detailJson, row.submissionFinalStatus)
     const keys: string[] = detail.weekKeys
     if (!target && (!keys.includes(w.weekStart) || progress === current.weekProgress)) continue
     const cumulative = (monthly: boolean) => {
@@ -199,7 +234,7 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
         reason,
         operatorId: c.actor.id,
         revisedAt: now,
-        beforeJson: row.detailJson,
+        beforeJson: JSON.stringify(detailWithStatus(row.detailJson, row.submissionFinalStatus)),
         afterJson: JSON.stringify(detail),
       })
   }

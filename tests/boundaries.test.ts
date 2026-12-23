@@ -30,7 +30,16 @@ test('跨日宽限草稿明确提示免填项，不得静默删除', async () =>
   const draft = await f.put(base + '/week/' + start, plan(await f.read(token)), token)
   f.set(plus(3), '09:00')
   expect(await f.submit(token, start, {}, 409)).toBe('TASK_CHANGE_CONFIRMATION_REQUIRED')
-  const x = await f.submit(token, start, { confirmedTaskIds: [draft.dailyTasks[0].id] })
+  const { confirmationVersion } = await f.confirmation(
+    base + '/week/' + start + '/submit',
+    plan(await f.read(token)),
+    token,
+    'POST',
+  )
+  const x = await f.submit(token, start, {
+    confirmationVersion,
+    confirmedTaskIds: [draft.dailyTasks[0].id],
+  })
   expect(x.dailyTasks).toHaveLength(2)
 })
 test('移除周目标解除任务关联，打卡清除须确认', async () => {
@@ -43,7 +52,15 @@ test('移除周目标解除任务关联，打卡清除须确认', async () => {
   req.weekGoals = [{ clientId: 'new', content: '替换' }]
   // Keep the old reference in the request to exercise automatic unlinking.
   expect(await f.put(path, req, token, 409)).toBe('TASK_CHANGE_CONFIRMATION_REQUIRED')
-  const y = await f.put(path, { ...req, confirmedTaskIds: [x.dailyTasks[0].id] }, token)
+  const y = await f.put(
+    path,
+    {
+      ...req,
+      confirmationVersion: (await f.confirmation(path, req, token)).confirmationVersion,
+      confirmedTaskIds: [x.dailyTasks[0].id],
+    },
+    token,
+  )
   expect(y.dailyTasks[0]).toMatchObject({ isCompleted: false, completedAt: null, weekGoalId: null })
 })
 test('日截止与封周同刻，先日报再封存，重复补偿不重建', async () => {

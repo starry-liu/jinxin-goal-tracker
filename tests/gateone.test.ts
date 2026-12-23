@@ -310,7 +310,15 @@ test('A11 transactional completion and version conflicts', async () => {
   args.dailyTasks[0].content = 'new action'
   const path = base + '/week/' + start
   expect(await f.put(path, args, token, 409)).toBe('TASK_CHANGE_CONFIRMATION_REQUIRED')
-  const y = await f.put(path, { ...args, confirmedTaskIds: [args.dailyTasks[0].id] }, token)
+  const y = await f.put(
+    path,
+    {
+      ...args,
+      confirmationVersion: (await f.confirmation(path, args, token)).confirmationVersion,
+      confirmedTaskIds: [args.dailyTasks[0].id],
+    },
+    token,
+  )
   expect(y.dailyTasks[0]).toMatchObject({ isCompleted: false, completedAt: null })
   expect(await f.put(path, args, token, 409)).toBe('VERSION_CONFLICT')
   const audit = f.db.one("select action,detail_json from audit_logs where action='TASK_RESET'")

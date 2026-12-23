@@ -31,7 +31,14 @@ export async function fixture(transport: Transport = async () => 'SUCCESS', live
     await instance.app.close()
     rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   })
-  async function request(method: string, path: string, body?: any, expected = 200, auth = token) {
+  async function request(
+    method: string,
+    path: string,
+    body?: any,
+    expected = 200,
+    auth = token,
+    confirmation = false,
+  ) {
     auth = renewed.get(auth) ?? auth
     const account = accounts.get(auth)
     if (account && now >= account[2] + 86400000 && path !== '/auth/login') {
@@ -48,6 +55,12 @@ export async function fixture(transport: Transport = async () => 'SUCCESS', live
       payload: body,
     })
     expect(res.statusCode, path + ' ' + res.body.slice(0, 400)).toBe(expected)
+    if (confirmation) {
+      const { code, data } = res.json()
+      expect(code).toBe('TASK_CHANGE_CONFIRMATION_REQUIRED')
+      expect(data.confirmationVersion).toEqual(expect.any(String))
+      return data
+    }
     if (res.headers['content-type']?.includes('csv')) return res.body
     return expected === 200 ? res.json().data : res.json().code
   }
@@ -146,6 +159,7 @@ export async function fixture(transport: Transport = async () => 'SUCCESS', live
     clock,
     dir,
     request,
+    confirmation: (p: string, b: Row, t: string, method = 'PUT') => request(method, p, b, 409, t, true),
     get,
     post,
     put,

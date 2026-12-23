@@ -14,6 +14,7 @@ import type { LayerLocks, Level, Submission, Week } from '../../shared/types.js'
 import { at, add } from './calendar.service.js'
 import {
   activeTerm,
+  deriveSubmission,
   requiredDates,
   roster,
   weeks,
@@ -59,16 +60,44 @@ export function policy(c: Ctx, ws: Week[], u: number) {
           (!p.endsAt || p.endsAt >= w.weekLockAt) &&
           requiredDates(w, p.startsAt).length,
       ) &&
-      !plans.some((s) => s.weekStartDate === w.weekStart && s.isExempt),
+      !plans.some(
+        (s) => s.weekStartDate === w.weekStart && (s.isExempt || s.requiredDatesJson === '[]'),
+      ),
   )
   const upperTime = (key: string) =>
     exact.find((x) => x.periodKey === key)?.lockAt ?? periodTime(ws, cfg, key)
+  // L1/L2 exceptions belong to a term or month, regardless of the card used to edit it.
+  const activePeriod = periods.find((p) => p.startsAt <= c.now && (!p.endsAt || p.endsAt > c.now))
+  const candidates = ws
+    .filter((x) => !x.sealedAt && x.weekLockAt > c.now && x.isAssessed)
+    .map((x) => ({
+      week: x,
+      sub: deriveSubmission(
+        x,
+        plans.find((p) => p.weekStartDate === x.weekStart),
+        activePeriod,
+      ),
+    }))
+  function exception(x: Week, sub: Submission, automaticAt: number) {
+    if (sub.isExempt || sub.submittedAt) return
+    if (sub.status === 'UNLOCKED' && sub.unlockExpiresAt! > c.now)
+      return { source: sub.unlockKind, until: sub.unlockExpiresAt! }
+    if (
+      first === x &&
+      c.now < sub.deadlineAt &&
+      (periods[0]?.startsAt >= automaticAt || sub.requiredDates.length < x.dates.length)
+    )
+      return { source: 'FIRST_ENTRY', until: sub.deadlineAt }
+  }
   return (w: Week, s: Submission, live = true): LayerLocks => {
     const end = s.structureLockAt ?? s.deadlineAt
     const automatic = {
       L1: upperTime(''),
       L2: upperTime(w.yearMonth),
-      L3: w.weekGoalLockAt === w.normalDeadlineAt ? end : Math.min(end, w.weekGoalLockAt),
+      L3:
+        w.normalDeadlineAt === null || w.weekGoalLockAt === w.normalDeadlineAt
+          ? end
+          : Math.min(end, w.weekGoalLockAt),
       L4: end,
     }
     const result = {} as LayerLocks
@@ -84,15 +113,19 @@ export function policy(c: Ctx, ws: Week[], u: number) {
       )
       const open = override && isOpen(override)
       const terminal = !live || !cfg.isEnabled || s.isExempt || !!w.sealedAt || w.weekLockAt <= c.now
-      const permit = s.status === 'UNLOCKED' && s.unlockExpiresAt! > c.now
-      const firstEntry =
-        first === w &&
-        (periods[0]?.startsAt >= automaticAt || s.requiredDates.length < w.dates.length) &&
-        c.now < s.deadlineAt
-      const special =
-        !s.submittedAt &&
-        (permit || firstEntry) &&
-        !plans.some((x) => x.submittedAt && (!key || key === x.yearMonth || key === x.weekStartDate))
+      const upper = level === 'L1' || level === 'L2'
+      let special: ReturnType<typeof exception>
+      if (!terminal && !override && c.now >= automaticAt) {
+        if (!upper) special = exception(w, s, automaticAt)
+        else if (!plans.some((x) => x.submittedAt && (!key || x.yearMonth === key))) {
+          for (const { week, sub } of candidates) {
+            if (key && week.yearMonth !== key) continue
+            // Rule previews can supply a projected deadline for the selected week.
+            const grant = exception(week, week === w ? s : sub, automaticAt)
+            if (grant && (!special || special.until < grant.until)) special = grant
+          }
+        }
+      }
       const source = terminal
         ? 'READ_ONLY'
         : override
@@ -101,11 +134,7 @@ export function policy(c: Ctx, ws: Week[], u: number) {
             : 'MANUAL_LOCK'
           : c.now < automaticAt
             ? 'AUTO_OPEN'
-            : special
-              ? permit
-                ? s.unlockKind
-                : 'FIRST_ENTRY'
-              : 'AUTO_LOCK'
+            : (special?.source ?? 'AUTO_LOCK')
       const locked = terminal || !!(override ? !open : c.now >= automaticAt && !special)
       const limit =
         level === 'L1'
@@ -117,11 +146,7 @@ export function policy(c: Ctx, ws: Week[], u: number) {
         ? null
         : open
           ? Math.min(override!.expiresAt ?? limit, limit)
-          : !override && special
-            ? permit
-              ? s.unlockExpiresAt
-              : s.deadlineAt
-            : null
+          : (special?.until ?? null)
       result[level] = {
         source,
         automaticAt,

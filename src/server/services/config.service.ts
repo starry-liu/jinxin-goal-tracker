@@ -313,9 +313,9 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
   next.revision++
   const start = monday(date(now)),
     sample = schedule(next, start)
-  const terms = db.all(
-    'select * from terms where is_confirmed=1 and is_archived=0 and (is_current=1 or activated_at is null) order by id',
-  )
+  const periodTerms = db.all('select * from terms where is_confirmed=1 and is_archived=0 order by id')
+  // Switched terms still own their period locks, but their weekly calendars wait for activation.
+  const terms = periodTerms.filter((t) => t.isCurrent || t.activatedAt == null)
   const current = terms.find((t) => t.isCurrent),
     w = current && weeks(c, current.id, m).find((x) => x.weekStart === start)
   const oldPeriods = db.all(
@@ -376,7 +376,7 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     )
   // Changing defaults for future periods must not reopen a lock already in force.
   const periodChanges: Row[] = []
-  for (const term of terms) {
+  for (const term of periodTerms) {
     const cal = calendar(term.startDate, term.endDate, now)
     for (const periodKey of ['', ...cal.months]) {
       const rule = oldPeriods.find((x) => x.termId === term.id && x.periodKey === periodKey)
@@ -384,7 +384,8 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
       const before = rule?.lockAt ?? periodTime(cal.weeks, old, periodKey)
       const after =
         (explicit ? exact[periodKey] : rule?.lockAt) ?? periodTime(cal.weeks, next, periodKey)
-      const pinned = term.isCurrent && old.isEnabled && before <= now && after > now
+      const pinned =
+        term.activatedAt != null && before <= now && (explicit ? after > now : after !== before)
       check(!(explicit && pinned), 'PLAN_LOCKED', 409, { periodKey })
       periodChanges.push({ termId: term.id, periodKey, before, after: pinned ? before : after, pinned })
     }

@@ -204,32 +204,30 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
     !locks.L4.canCorrect
   )
     check(false, mode, 409)
-  version(b.revision === s.revision, { revision: s.revision })
+  const confirming = b.confirmationVersion !== undefined || !!b.confirmedTaskIds?.length
+  if (!confirming) version(b.revision === s.revision, { revision: s.revision })
   const old = lower(c, s),
     dates = editableDates(w, s, now)
-  if (!dates.length && submit && old.dailyTasks.length) {
-    const taskIds = old.dailyTasks.map((x) => x.id)
-    check(
-      Array.isArray(b.confirmedTaskIds) &&
-        b.confirmedTaskIds.length === taskIds.length &&
-        taskIds.every((x) => b.confirmedTaskIds.includes(x)),
-      'TASK_CHANGE_CONFIRMATION_REQUIRED',
-      409,
-      { taskIds, details: old.dailyTasks, revision: s.revision, requiredDates: [] },
-    )
-  }
-  if (!dates.length && submit) {
-    persist(c, w, u, s, { isExempt: true, requiredDatesJson: '[]', unlockReason: '宽限内已无可执行日' })
-    audit(c, 'EXEMPT', 'submission', s.id!, { reason: '无可执行日' })
-    return
-  }
-  const expired = old.dailyTasks.filter((x) => !dates.includes(x.taskDate)).map((x) => x.id)
-  const goals = lines(b.weekGoals === undefined ? old.weekGoals : b.weekGoals, 10),
-    tasks = lines(
-      b.dailyTasks === undefined
-        ? old.dailyTasks.filter((x) => dates.includes(x.taskDate))
-        : b.dailyTasks,
-    )
+  // Exempt tasks on an already submitted plan are evidence, never draft removals.
+  const excluded = old.dailyTasks.filter((t) => s.submittedAt && !dates.includes(t.taskDate))
+  const active = old.dailyTasks.filter((t) => !excluded.includes(t))
+  const expired = active.filter((t) => !dates.includes(t.taskDate)).map((t) => t.id)
+  const goals = lines(b.weekGoals === undefined ? old.weekGoals : b.weekGoals, 10)
+  const requested = lines(b.dailyTasks === undefined ? active : b.dailyTasks)
+  const tasks = requested.filter((t) => {
+    const original = excluded.find((x) => x.id === t.id)
+    if (original) {
+      check(
+        t.content === original.content &&
+          t.taskDate === original.taskDate &&
+          t.weekGoalId === original.weekGoalId,
+        'NOT_PARTICIPATING',
+        409,
+      )
+      return false
+    }
+    return !expired.includes(t.id)
+  })
   // A removed same-plan goal unlinks its tasks, without accepting cross-plan IDs.
   for (const task of tasks)
     if (task.weekGoalId != null && !goals.some((g) => g.id === task.weekGoalId)) {
@@ -249,36 +247,72 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
       'completed_at' in x
     )
   }
-  check(tasks.every((x) => dates.includes(x.taskDate) || expired.includes(x.id)))
+  const exempt = submit && !dates.length
+  check(exempt || tasks.every((x) => dates.includes(x.taskDate)))
+  const reference = (t: Row) =>
+    t.weekGoalClientId == null
+      ? (t.weekGoalId ?? null)
+      : goals.find((g) => g.clientId === t.weekGoalClientId)?.id
+  const differs = (prev: Task, t: Row) =>
+    prev.content !== t.content || prev.taskDate !== t.taskDate || prev.weekGoalId !== reference(t)
   const changedGoals =
     goals.length !== old.weekGoals.length ||
     goals.some((g, i) => g.id !== old.weekGoals[i]?.id || g.content !== old.weekGoals[i]?.content)
   const changedTasks =
-    tasks.length !== old.dailyTasks.length ||
-    tasks.some((t, i) => {
-      const prev = old.dailyTasks[i]
-      const ref =
-        t.weekGoalClientId == null
-          ? (t.weekGoalId ?? null)
-          : goals.find((g) => g.clientId === t.weekGoalClientId)?.id
-      return (
-        !prev ||
-        prev.id !== t.id ||
-        prev.content !== t.content ||
-        prev.taskDate !== t.taskDate ||
-        prev.weekGoalId !== ref
-      )
-    })
-  if (changedGoals) authorize(c, b, locks.L3, 'L3')
-  if (changedTasks) authorize(c, b, locks.L4, 'L4')
-  if (!submit && !changedGoals && !changedTasks && mode.endsWith('LOCKED')) check(false, mode, 409)
-  if (tasks.some((t) => expired.includes(t.id)))
-    check(false, 'TASK_CHANGE_CONFIRMATION_REQUIRED', 409, {
-      taskIds: expired,
-      requiredDates: dates,
-      details: old.dailyTasks.filter((x) => expired.includes(x.id)),
-      revision: s.revision,
-    })
+    tasks.length !== active.length ||
+    tasks.some((t, i) => t.id !== active[i].id || differs(active[i], t))
+  if (!exempt) {
+    if (changedGoals) authorize(c, b, locks.L3, 'L3')
+    if (changedTasks) authorize(c, b, locks.L4, 'L4')
+    if (!submit && !changedGoals && !changedTasks && mode.endsWith('LOCKED')) check(false, mode, 409)
+  }
+  // Compute the confirmation against the current persisted state before any SQL mutations.
+  const details = active.filter((prev) => {
+    const t = tasks.find((item) => item.id === prev.id)
+    return expired.includes(prev.id) || (prev.isCompleted && (!t || differs(prev, t)))
+  })
+  const affected = details.map((x) => x.id)
+  if (affected.length || confirming) {
+    const normalizedGoals = (items: Row[]) => items.map((g) => [g.id, g.clientId, g.content])
+    const confirmationVersion = hash([
+      c.actor.id,
+      u,
+      w.termId,
+      w.moduleCode,
+      w.weekStart,
+      s.revision,
+      submit,
+      behalf,
+      dates,
+      old.dailyTasks.map((t) => [t.id, t.isCompleted, t.completedAt]),
+      normalizedGoals(goals),
+      requested.map((t) => [t.id, t.taskDate, t.content, t.weekGoalId ?? null, t.weekGoalClientId]),
+      submit || b.saveUpper === true
+        ? [
+            b.termGoalsVersion,
+            b.monthGoalsVersion,
+            b.termGoals && normalizedGoals(lines(b.termGoals, 5)),
+            b.monthGoals && normalizedGoals(lines(b.monthGoals, 5)),
+          ]
+        : null,
+      details,
+    ])
+    check(
+      b.revision === s.revision &&
+        b.confirmationVersion === confirmationVersion &&
+        Array.isArray(b.confirmedTaskIds) &&
+        b.confirmedTaskIds.length === affected.length &&
+        affected.every((x) => b.confirmedTaskIds.includes(x)),
+      'TASK_CHANGE_CONFIRMATION_REQUIRED',
+      409,
+      { taskIds: affected, details, confirmationVersion, requiredDates: dates, revision: s.revision },
+    )
+  }
+  if (exempt) {
+    persist(c, w, u, s, { isExempt: true, requiredDatesJson: '[]', unlockReason: '宽限内已无可执行日' })
+    audit(c, 'EXEMPT', 'submission', s.id!, { reason: '无可执行日', taskIds: affected })
+    return
+  }
   const correction =
     behalf || (changedGoals && !locks.L3.canEdit) || (changedTasks && !locks.L4.canEdit)
   const up =
@@ -327,7 +361,6 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
     } else g.id = db.insert('week_goals', { submissionId, ...data, createdAt: now })
     if (g.clientId) refs.set(g.clientId, g.id)
   })
-  const affected: number[] = []
   tasks.forEach((t, i) => {
     check(t.weekGoalClientId == null || t.weekGoalId == null)
     const weekGoalId =
@@ -347,12 +380,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
     }
     const prev = old.dailyTasks.find((x) => x.id === t.id)
     check(prev)
-    const reset =
-      prev.isCompleted &&
-      (prev.content !== data.content ||
-        prev.taskDate !== data.taskDate ||
-        prev.weekGoalId !== weekGoalId)
-    if (reset) affected.push(t.id)
+    const reset = prev.isCompleted && affected.includes(t.id)
     if (changedTasks)
       db.update(
         'daily_tasks',
@@ -361,35 +389,9 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
         t.id,
       )
   })
-  for (const t of old.dailyTasks)
-    if (!tasks.some((x) => x.id === t.id)) {
-      if (t.isCompleted) affected.push(t.id)
-      db.run('delete from daily_tasks where id=?', t.id)
-    }
-  for (const x of expired) if (!affected.includes(x)) affected.push(x)
-  if (affected.length || b.confirmedTaskIds?.length) {
-    const details = old.dailyTasks.filter((t) => affected.includes(t.id))
-    const confirmationVersion = hash([
-      c.actor.id,
-      u,
-      w.termId,
-      w.moduleCode,
-      w.weekStart,
-      b.revision,
-      b.weekGoals,
-      b.dailyTasks,
-      details,
-    ])
-    check(
-      ((!correction && b.confirmationVersion === undefined) ||
-        b.confirmationVersion === confirmationVersion) &&
-        Array.isArray(b.confirmedTaskIds) &&
-        b.confirmedTaskIds.length === affected.length &&
-        affected.every((x) => b.confirmedTaskIds.includes(x)),
-      'TASK_CHANGE_CONFIRMATION_REQUIRED',
-      409,
-      { taskIds: affected, details, confirmationVersion, requiredDates: dates, revision: b.revision },
-    )
+  for (const t of active)
+    if (!tasks.some((x) => x.id === t.id)) db.run('delete from daily_tasks where id=?', t.id)
+  if (affected.length) {
     audit(c, 'TASK_RESET', 'submission', submissionId, {
       taskIds: affected,
       details,

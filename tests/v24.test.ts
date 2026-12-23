@@ -320,7 +320,7 @@ test('V24-08 A08/A09 分层变更、确认清单、并发打卡、调序及代�
       d.token,
       409,
     ),
-  ).toBe('VERSION_CONFLICT')
+  ).toBe('TASK_CHANGE_CONFIRMATION_REQUIRED')
   await f.toggle(token, await f.read(token))
   const cur = await f.read(token)
   const reorder = edit(cur)

@@ -21,10 +21,32 @@ UPDATE module_configs SET week_goal_lock_day=plan_deadline_day,week_goal_lock_ti
  term_lock_day=plan_deadline_day,term_lock_time=plan_deadline_time,month_lock_day=plan_deadline_day,month_lock_time=plan_deadline_time;
 ALTER TABLE week_rules ADD COLUMN week_goal_lock_at TEXT;
 ALTER TABLE week_rules ADD COLUMN normal_deadline_at TEXT;
-UPDATE week_rules SET week_goal_lock_at=deadline_at, normal_deadline_at=deadline_at;
+-- An extended v3 rule stores the last effective deadline. Only the first
+-- extension's before-image identifies the original deadline. NULL means unknown.
+UPDATE week_rules AS w SET normal_deadline_at =
+ CASE WHEN json_extract(w.rule_json,'$.extended')=1 THEN (
+   SELECT CASE WHEN json_type(a.detail_json,'$.currentWeek.deadlineAt')='integer'
+                  AND coalesce(json_extract(a.detail_json,'$.currentWeek.extended'),0)=0
+                  AND json_extract(a.detail_json,'$.currentWeek.deadlineAt') < json_extract(a.detail_json,'$.deadlineAt')
+                  AND json_extract(a.detail_json,'$.deadlineAt') <= round(unixepoch(w.deadline_at,'subsec')*1000)
+               THEN strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(a.detail_json,'$.currentWeek.deadlineAt')/1000.0,'unixepoch')
+          END
+   FROM audit_logs a
+   WHERE a.action='MODULE_CONFIG_UPDATE' AND a.target_id=w.module_code
+     AND json_type(a.detail_json,'$.deadlineAt')='integer'
+     AND json_extract(a.detail_json,'$.currentWeek.termId')=w.term_id
+     AND json_extract(a.detail_json,'$.currentWeek.weekStart')=w.week_start_date
+     AND coalesce(json_extract(a.detail_json,'$.currentWeek.moduleCode'),a.target_id)=w.module_code
+   ORDER BY a.id LIMIT 1
+ ) ELSE w.deadline_at END;
+-- v3 never had an independent early L3 lock.
+UPDATE week_rules SET week_goal_lock_at=coalesce(normal_deadline_at,deadline_at);
 CREATE TRIGGER require_week_lock BEFORE INSERT ON week_rules WHEN NEW.normal_deadline_at IS NULL OR NEW.week_goal_lock_at IS NULL OR NEW.week_goal_lock_at>NEW.normal_deadline_at OR NEW.normal_deadline_at>NEW.deadline_at
 BEGIN SELECT RAISE(ABORT,'invalid L3 lock'); END;
-CREATE TRIGGER check_week_lock BEFORE UPDATE OF week_goal_lock_at,normal_deadline_at,deadline_at ON week_rules WHEN NEW.normal_deadline_at IS NULL OR NEW.week_goal_lock_at IS NULL OR NEW.week_goal_lock_at>NEW.normal_deadline_at OR NEW.normal_deadline_at>NEW.deadline_at
+CREATE TRIGGER check_week_lock BEFORE UPDATE OF week_goal_lock_at,normal_deadline_at,deadline_at ON week_rules
+WHEN (NEW.normal_deadline_at IS NULL AND OLD.normal_deadline_at IS NOT NULL)
+  OR NEW.week_goal_lock_at IS NULL OR NEW.week_goal_lock_at>coalesce(NEW.normal_deadline_at,NEW.deadline_at)
+  OR NEW.normal_deadline_at>NEW.deadline_at
 BEGIN SELECT RAISE(ABORT,'invalid L3 lock'); END;
 
 -- Empty period key denotes the entire term. Overrides never modify the calendar.
