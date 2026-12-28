@@ -21,13 +21,14 @@ const username = ref(''),
   again = ref(''),
   busy = ref(false),
   error = ref('')
-const cooldowns = ref<Record<string, number>>(Object.create(null))
-const key = computed(() => username.value.trim().toLowerCase().slice(0, 100) || '*')
+const cooldowns = ref(new Map<string, number>())
+const globalUntil = ref(0)
+const key = computed(() => username.value.trim().toLowerCase().slice(0, 100))
 const now = ref(Date.now())
 const left = computed(() =>
   Math.max(
     0,
-    Math.ceil((Math.max(cooldowns.value[key.value] || 0, cooldowns.value['*'] || 0) - now.value) / 1000),
+    Math.ceil((Math.max(cooldowns.value.get(key.value) || 0, globalUntil.value) - now.value) / 1000),
   ),
 )
 const timer = window.setInterval(() => (now.value = Date.now()), 250)
@@ -57,7 +58,9 @@ async function submit() {
     const r = axios.isAxiosError(e) ? e.response?.data : null
     if (r?.code === 'RATE_LIMIT' && r.data?.retryAfterSeconds) {
       now.value = Date.now()
-      cooldowns.value[account] = now.value + r.data.retryAfterSeconds * 1000
+      const until = now.value + r.data.retryAfterSeconds * 1000
+      if (account) cooldowns.value.set(account, until)
+      else globalUntil.value = until
     } else error.value = problem(e)
   } finally {
     busy.value = false

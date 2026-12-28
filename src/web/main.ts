@@ -28,11 +28,11 @@ router.beforeEach(async (to) => {
   // A cached shell has no business data. Keep the session intact until bootstrap can reach the server.
   if (offlineStart) return false
   if (session.token && !session.user) {
-    const expected = session.token
     try {
       await session.refresh()
     } catch {
-      session.clear(expected)
+      // Authentication failures redirect via expire(); transient failures show the retry screen.
+      return false
     }
   }
   if (!session.token) return to.path === '/login' || { path: '/login', query: { redirect: to.fullPath } }
@@ -77,11 +77,9 @@ async function syncIdentity() {
     await session.refresh()
     if (session.token === latest)
       await router.replace(session.user?.mustChangePassword ? '/change-password' : '/session')
-  } catch (e) {
-    if (session.token === latest) {
-      session.clear(latest)
-      await router.replace('/login')
-    }
+  } catch {
+    // Keep the shared JWT on transport errors, as on initial navigation.
+    return
   }
 }
 window.addEventListener('storage', (e) => {

@@ -31,10 +31,17 @@ async function run(width) {
   const viewport = { width, height: width === 375 ? 812 : 1000 }
   const context = await browser.newContext({ viewport }),
     errors = []
+  const faultTabs = new Set()
   function watch(t) {
     t.setDefaultTimeout(9000)
     t.on('pageerror', (e) => errors.push(e.message))
     t.on('console', (m) => {
+      if (
+        faultTabs.has(t) &&
+        m.location().url.endsWith('/auth/bootstrap') &&
+        /Failed to load resource:.*(503|ERR_CONNECTION_RESET)/.test(m.text())
+      )
+        return
       if (m.type() === 'error' && !/Failed to load resource:.*(409|401|429|404)/.test(m.text()))
         errors.push(m.text())
     })
@@ -42,6 +49,7 @@ async function run(width) {
       if (
         r.status() >= 400 &&
         !(
+          (faultTabs.has(t) && r.status() === 503 && r.url().endsWith('/auth/bootstrap')) ||
           (r.status() === 409 && r.url().endsWith('/tasks')) ||
           (r.status() === 429 && r.url().endsWith('/login')) ||
           (r.status() === 401 && /\/(bootstrap|change-password|download)$/.test(r.url())) ||
@@ -345,17 +353,20 @@ async function run(width) {
     await page.waitForURL('**/login')
     await user.waitFor()
     assert(await page.evaluate(() => !localStorage.jwt && !sessionStorage.jwt))
-    for (let i = 0; i < 15; i++)
-      assert.equal(
-        (
-          await app.inject({
-            url: '/api/v1/auth/login',
-            method: 'POST',
-            payload: { username: 'locked', password: 'invalid' },
-          })
-        ).statusCode,
-        401,
-      )
+    async function exhaust(username) {
+      for (let i = 0; i < 15; i++)
+        assert.equal(
+          (
+            await app.inject({
+              url: '/api/v1/auth/login',
+              method: 'POST',
+              payload: { username, password: 'invalid' },
+            })
+          ).statusCode,
+          401,
+        )
+    }
+    await exhaust('locked')
     await user.fill('locked')
     await pwd.fill('invalid')
     await click('登录')
@@ -371,7 +382,19 @@ async function run(width) {
     await user.fill(' LOCKED ')
     await alert.waitFor()
     assert(await button('登录').isDisabled())
+    console.log(width, 'P2-01-B 星号账号限流隔离')
+    await member('*')
+    await exhaust('*')
+    await user.fill('*')
+    assert(await button('登录').isEnabled())
+    const limited = page.waitForResponse((r) => r.url().endsWith('/auth/login') && r.status() === 429)
+    await click('登录')
+    await limited
+    await alert.waitFor()
+    assert(await button('登录').isDisabled())
     await user.fill('Director')
+    assert(await alert.isHidden())
+    assert(await button('登录').isEnabled())
     await pwd.fill(pass)
     await pwd.press('Enter')
     await button('退出登录').waitFor()
@@ -457,6 +480,49 @@ async function run(width) {
     await stale.reload()
     await stale.locator('header').getByText('Carol', { exact: true }).waitFor()
     assert.equal(await page.evaluate(() => localStorage.jwt), jwt)
+    console.log(width, 'P1-01-B 被动标签 503 与冷启动连接重置')
+    await click('退出登录')
+    await stale.getByLabel('登录账号').waitFor()
+    faultTabs.add(stale)
+    let respond
+    const pending = new Promise((resolve) => (respond = resolve))
+    await stale.route(
+      '**/auth/bootstrap',
+      async (route) => {
+        await pending
+        await route.fulfill({ status: 503, json: { code: 'UNAVAILABLE' } })
+      },
+      { times: 1 },
+    )
+    const passive = stale.waitForRequest('**/auth/bootstrap')
+    await user.fill('Bob')
+    await pwd.fill(pass)
+    await click('登录')
+    await passive
+    await button('退出登录').waitFor()
+    await go('/workbench')
+    await click('✎ 编辑学期总目标')
+    const primaryDraft = panel.locator('input').first()
+    await primaryDraft.fill('主标签未保存草稿')
+    const shared = await page.evaluate(() => localStorage.jwt)
+    assert(shared)
+    respond()
+    for (const startup of [false, true]) {
+      if (startup) {
+        await stale.route('**/auth/bootstrap', (route) => route.abort('connectionreset'), {
+          times: 1,
+        })
+        await stale.goto(url + '/workbench')
+      }
+      await stale.getByText('身份同步或连接暂时异常').waitFor()
+      assert.equal(await stale.locator('header, [role=dialog], #week-2027-01-18').count(), 0)
+      assert.equal(await stale.evaluate(() => localStorage.jwt), shared)
+      await click('重试连接', stale)
+      await stale.locator('header').getByText('Bob', { exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => localStorage.jwt), shared)
+      assert.equal(await primaryDraft.inputValue(), '主标签未保存草稿')
+    }
+    faultTabs.delete(stale)
     await stale.close()
     assert.deepEqual(errors, [])
     console.log('PASS v26', width)

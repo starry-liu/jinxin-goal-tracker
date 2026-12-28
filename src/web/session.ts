@@ -150,11 +150,12 @@ export const useSession = defineStore('session', () => {
     termId.value =
       terms.value.find((t) => t.id === Number(q.termId || termId.value))?.id || current.value?.id || 0
   }
-  const syncKey = ref(0),
+  const bootstrapFailed = ref(false),
+    syncKey = ref(0),
     syncing = ref(false)
   let generation = 0
   async function calibrate() {
-    if (!token.value || !navigator.onLine || syncing.value || user.value?.mustChangePassword) return
+    if (!user.value || user.value.mustChangePassword || !navigator.onLine || syncing.value) return
     syncing.value = true
     try {
       await refresh()
@@ -174,8 +175,13 @@ export const useSession = defineStore('session', () => {
       terms: Term[]
       systemTitle: string
       serverTime: number
-    }>('/auth/bootstrap')
+    }>('/auth/bootstrap').catch((error) => {
+      // Only the response interceptor can revoke a failed bootstrap's shared credential.
+      if (seq === generation && t === token.value && !user.value) bootstrapFailed.value = true
+      throw error
+    })
     if (seq !== generation || t !== token.value) return
+    bootstrapFailed.value = false
     user.value = b.currentUser
     if (b.currentUser.mustChangePassword) return
     diff = b.serverTime - Date.now()
@@ -189,6 +195,7 @@ export const useSession = defineStore('session', () => {
   function clear(expectedToken = token.value) {
     if (token.value !== expectedToken) return
     generation++
+    bootstrapFailed.value = false
     messages.value = []
     token.value = ''
     user.value = undefined
@@ -222,6 +229,7 @@ export const useSession = defineStore('session', () => {
     inspect,
     director,
     canSort,
+    bootstrapFailed,
     syncKey,
     syncing,
     calibrate,

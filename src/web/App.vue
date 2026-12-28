@@ -64,7 +64,14 @@ function change(moduleCode: string, termId = s.termId) {
 }
 </script>
 <template>
-  <section v-if="offlineStart" class="min-h-screen grid place-items-center p-4">
+  <section v-if="s.bootstrapFailed" class="min-h-screen grid place-items-center p-4">
+    <div class="panel w-full max-w-sm space-y-4 text-center" role="alert">
+      <h1 class="font-bold">身份同步或连接暂时异常</h1>
+      <p class="text-sm text-slate-600">暂时无法验证身份，请检查网络后重试。</p>
+      <button class="primary" @click="retry">重试连接</button>
+    </div>
+  </section>
+  <section v-else-if="offlineStart" class="min-h-screen grid place-items-center p-4">
     <div class="panel w-full max-w-sm space-y-4 text-center">
       <strong class="text-indigo-600">尽心致胜</strong>
       <h1 class="font-bold">当前处于离线状态</h1>
@@ -178,7 +185,10 @@ function change(moduleCode: string, termId = s.termId) {
       </div>
     </div>
   </header>
-  <main :class="main ? 'flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5' : ''">
+  <main
+    v-if="!s.bootstrapFailed"
+    :class="main ? 'flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5' : ''"
+  >
     <div
       v-if="main && s.terms.length > 1 && !['/admin', '/today'].includes(route.path)"
       class="text-right mb-2"
