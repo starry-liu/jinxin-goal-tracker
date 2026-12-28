@@ -2,6 +2,7 @@ import type { Store } from '../src/server/db/connection.js'
 // Test-only rewind to populate the pre-v4 schema using the fixture's actual business records.
 export function rewindV5(db: Store) {
   for (const table of [
+    'legacy_snapshot_goal_map',
     'goal_outcome_revisions',
     'goal_outcomes',
     'snapshot_goal_shares',

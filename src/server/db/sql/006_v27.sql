@@ -135,18 +135,45 @@ CREATE TRIGGER outcome_no_delete BEFORE DELETE ON goal_outcome_revisions BEGIN
   SELECT RAISE(ABORT,'immutable outcome revision');
 END;
 
--- Preserve IDs allocated inside v4/v5 JSON revisions before more upper goals are inserted.
-INSERT INTO sqlite_sequence(name,seq)
-SELECT 'term_goals',0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='term_goals')
-  AND EXISTS (SELECT 1 FROM weekly_snapshot_revisions);
-UPDATE sqlite_sequence SET seq=max(seq,coalesce((
-  SELECT max(json_extract(g.value,'$.id')) FROM weekly_snapshot_revisions r,
-    json_each(r.after_json,'$.termGoals') g WHERE r.snapshot_id=r.source_snapshot_id
-),0)) WHERE name='term_goals';
-INSERT INTO sqlite_sequence(name,seq)
-SELECT 'month_goals',0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='month_goals')
-  AND EXISTS (SELECT 1 FROM weekly_snapshot_revisions);
-UPDATE sqlite_sequence SET seq=max(seq,coalesce((
-  SELECT max(json_extract(g.value,'$.id')) FROM weekly_snapshot_revisions r,
-    json_each(r.after_json,'$.monthGoals') g WHERE r.snapshot_id=r.source_snapshot_id
-),0)) WHERE name='month_goals';
+-- A v5 local ID belongs to one continuous run of revisions of one snapshot.
+-- Revision zero is the immutable original. Runs starting there keep their live ID.
+CREATE TABLE legacy_snapshot_goal_map (
+  snapshot_id INTEGER NOT NULL REFERENCES weekly_snapshots(id),
+  goal_level TEXT NOT NULL CHECK(goal_level IN ('L1','L2')),
+  local_goal_id INTEGER NOT NULL CHECK(local_goal_id>0),
+  first_revision INTEGER NOT NULL CHECK(first_revision>0),
+  last_revision INTEGER NOT NULL CHECK(last_revision>=first_revision),
+  canonical_goal_id INTEGER NOT NULL UNIQUE CHECK(canonical_goal_id>0),
+  PRIMARY KEY(snapshot_id,goal_level,local_goal_id,first_revision)
+) STRICT;
+
+WITH versions(snapshot_id,rev,detail) AS (
+  SELECT id,0,detail_json FROM weekly_snapshots
+  WHERE EXISTS (SELECT 1 FROM weekly_snapshot_revisions r WHERE r.snapshot_id=weekly_snapshots.id)
+  UNION ALL
+  SELECT snapshot_id,revision_no,after_json FROM weekly_snapshot_revisions
+), goals AS (
+  SELECT snapshot_id,rev,'L1' level,json_extract(g.value,'$.id') local_id
+  FROM versions,json_each(detail,'$.termGoals') g
+  UNION ALL
+  SELECT snapshot_id,rev,'L2',json_extract(g.value,'$.id')
+  FROM versions,json_each(detail,'$.monthGoals') g
+), numbered AS (
+  SELECT *,rev-row_number() OVER (PARTITION BY snapshot_id,level,local_id ORDER BY rev) AS run
+  FROM goals
+), additions AS (
+  SELECT snapshot_id,level,local_id,min(rev) first_rev,max(rev) last_rev
+  FROM numbered GROUP BY snapshot_id,level,local_id,run HAVING min(rev)>0
+), ceiling AS (
+  SELECT max(n) AS n FROM (
+    SELECT max(local_id) n FROM goals
+    UNION ALL SELECT max(seq) FROM sqlite_sequence WHERE name IN ('term_goals','month_goals','week_goals')
+    UNION ALL SELECT max(id) FROM term_goals
+    UNION ALL SELECT max(id) FROM month_goals
+    UNION ALL SELECT 0
+  )
+)
+INSERT INTO legacy_snapshot_goal_map
+SELECT snapshot_id,level,local_id,first_rev,last_rev,
+       n+row_number() OVER (ORDER BY snapshot_id,level,first_rev,local_id)
+FROM additions CROSS JOIN ceiling;

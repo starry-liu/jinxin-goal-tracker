@@ -1,4 +1,11 @@
-import { criteria, revisionIds, upperLinks, protectOutcomes, removed } from './goal-fields.js'
+import {
+  criteria,
+  revisionIds,
+  canonicalSnapshots,
+  retainedUpper,
+  protectOutcomes,
+  removed,
+} from './goal-fields.js'
 import {
   audit,
   check,
@@ -37,6 +44,11 @@ export function history(c: Ctx, m: string, snapshotId: number) {
     'MODULE_DISABLED',
   )
   const current = found(c.db.one('select * from effective_snapshots where id=?', snapshotId))
+  const normalize = canonicalSnapshots(
+    c,
+    { termId: original.termId, moduleCode: m, userId: original.userId },
+    [current],
+  )
   const versions = c.db.all(
     'select * from weekly_snapshot_revisions where snapshot_id=? order by revision_no',
     snapshotId,
@@ -48,10 +60,10 @@ export function history(c: Ctx, m: string, snapshotId: number) {
     versions: versions.map(({ beforeJson, afterJson, ...v }, i) => ({
       ...v,
       before: detailWithStatus(
-        beforeJson,
+        normalize(snapshotId, v.prevRevisionNo, beforeJson),
         i ? versions[i - 1].submissionFinalStatus : original.submissionFinalStatus,
       ),
-      after: detailWithStatus(afterJson, v.submissionFinalStatus),
+      after: detailWithStatus(normalize(snapshotId, v.revisionNo, afterJson), v.submissionFinalStatus),
     })),
   }
 }
@@ -157,16 +169,17 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
     m,
     userId,
   )
+  const scope = { termId, moduleCode: m, userId }
+  canonicalSnapshots(c, scope, rows)
   const current = found(rows.find((r) => r.id === snapshotId))
   check(current.revisionNo === b.prevRevisionNo, 'VERSION_CONFLICT', 409, {
     revisionNo: current.revisionNo,
   })
   const before = detailWithStatus(current.detailJson, current.submissionFinalStatus)
   check(before.participation.participating, 'NOT_PARTICIPATING', 409)
-  const scope = { termId, moduleCode: m, userId }
   const ids = revisionIds(c, scope)
   const { after, resets } = reviseDetail(b, before, ids)
-  const retained = upperLinks(c, scope).retained(rows, snapshotId)
+  const retained = retainedUpper(c, scope, rows, snapshotId)
   const deleted = [
     ...removed('L1', '', before.termGoals, after.termGoals),
     ...removed('L2', w.yearMonth, before.monthGoals, after.monthGoals),

@@ -1,3 +1,4 @@
+import { canonicalSnapshots } from './goal-fields.js'
 import type { Ctx } from '../core.js'
 import { found, hash } from '../core.js'
 import { weeks } from './participation.service.js'
@@ -57,6 +58,8 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
     ),
     (x) => x.userId,
   )
+  if (target)
+    canonicalSnapshots(c, { termId: t, moduleCode: m, userId: target }, snapshots.get(target) ?? [])
   const periods = group(
     db.all('select * from participation_periods' + filter + ' order by starts_at', ...params),
     (x) => x.userId,
@@ -91,7 +94,8 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
   const upperScope = ' where term_id=? and module_code=? and user_id=? order by sort_order,id'
   const termGoals = target
     ? db.all<GoalDTO>(
-        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner from term_goals' + upperScope,
+        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner from term_goals' +
+          upperScope,
         t,
         m,
         target,
@@ -99,7 +103,8 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
     : []
   const monthly = target
     ? db.all<GoalDTO & { yearMonth: string }>(
-        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner,year_month from month_goals' + upperScope,
+        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner,year_month from month_goals' +
+          upperScope,
         t,
         m,
         target,

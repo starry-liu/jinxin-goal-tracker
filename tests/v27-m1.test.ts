@@ -738,3 +738,159 @@ test('H1 实时目标被确认替换后，另一周有效快照仍持有原成�
   expect((await f.get(outcome + query(g), token)).currentOutcome.revision).toBe(1)
   expect((await f.read(token, plus(7))).termGoals[0].currentOutcome.revision).toBe(1)
 })
+
+const legacyLevels = [
+  ['termGoals', 'L1', '', 'term_goals', '/term-goals'],
+  ['monthGoals', 'L2', '2027-01', 'month_goals', '/months/2027-01/goals'],
+] as const
+async function upgradeLocalGoals(twoWeeks: boolean) {
+  const { f, token, id } = await ready()
+  const d = await f.student('historyOwner', director)
+  const submitted = await f.submit(token)
+  f.set(plus(5))
+  await f.read(token)
+  if (twoWeeks) {
+    const keep = ({ id, content }: Row) => ({ id, content })
+    await f.submit(token, plus(7), {
+      termGoals: submitted.termGoals.map(keep),
+      monthGoals: submitted.monthGoals.map(keep),
+    })
+    f.set(plus(12))
+    await f.read(token, plus(7))
+  }
+  rewindV5(f.db)
+  const snapshots = () =>
+    f.db.all('select * from weekly_snapshots where user_id=? order by week_start_date', id)
+  const originals = snapshots()
+  expect(originals).toHaveLength(twoWeeks ? 2 : 1)
+  for (const [i, r] of originals.entries()) {
+    const detail = JSON.parse(r.detailJson)
+    for (const [field] of legacyLevels)
+      detail[field].push({ id: 2, content: field + '历史' + i, sortOrder: 2 })
+    f.db.run(
+      `insert into weekly_snapshot_revisions(snapshot_id,source_snapshot_id,revision_no,prev_revision_no,operator_id,revised_at,reason,before_json,after_json,submission_final_status,week_total_tasks,week_done_tasks,week_progress,month_progress,term_progress)
+ select id,id,1,0,?,snapshot_at,'v5',detail_json,?,submission_final_status,week_total_tasks,week_done_tasks,week_progress,month_progress,term_progress from weekly_snapshots where id=?`,
+      d.id,
+      JSON.stringify(detail),
+      r.id,
+    )
+  }
+  if (!twoWeeks)
+    for (const [, level, , table] of legacyLevels) {
+      expect(
+        f.db.insert(table, {
+          termId: 1,
+          moduleCode: 'career',
+          userId: id,
+          ...(level === 'L2' ? { yearMonth: '2027-01' } : {}),
+          content: '实时',
+          sortOrder: 2,
+          createdAt: f.now,
+          updatedAt: f.now,
+        }),
+      ).toBe(2)
+    }
+  const oldRevisions = () =>
+    f.db.all('select * from weekly_snapshot_revisions where revision_no=1 order by id')
+  const frozen = oldRevisions()
+  await f.restart()
+  const board = async () => (await f.get(base + '/panorama', token)).weeks.slice(0, originals.length)
+  const spy = vi.spyOn(f.db.raw, 'prepare')
+  const weeks = await board()
+  expect(spy.mock.calls.filter(([sql]) => sql.includes('legacy_snapshot_goal_map'))).toHaveLength(1)
+  spy.mockClear()
+  await f.get(outcome, token)
+  expect(spy.mock.calls.filter(([sql]) => sql.includes('legacy_snapshot_goal_map'))).toHaveLength(1)
+  spy.mockRestore()
+  const ids = weeks.flatMap((w: Row) => legacyLevels.map(([field]) => w[field][1].id))
+  expect(new Set(ids).size).toBe(ids.length)
+  for (const goalId of ids) expect(goalId).toBeGreaterThan(2)
+  for (const [, , , table] of legacyLevels)
+    expect(f.db.one('select seq from sqlite_sequence where name=?', table)?.seq).toBeGreaterThanOrEqual(
+      Math.max(...ids),
+    )
+  async function reviseAgain() {
+    for (const w of weeks) {
+      const api = reports + '/snapshots/' + w.snapshotId + '/revisions'
+      const changes: Row = { prevRevisionNo: 1, reason: '升级后修订' }
+      for (const [field] of legacyLevels)
+        changes[field] = [
+          ...w[field].map(({ id, content }: Row) => ({ id, content: content + '修订' })),
+          { content: 'v6 新增' },
+        ]
+      const p = await f.post(api + '/preview', changes, d.token)
+      for (const [field] of legacyLevels) expect(p.after[field][1].id).toBe(w[field][1].id)
+      await f.post(api, { ...changes, previewVersion: p.previewVersion, confirmedTaskIds: [] }, d.token)
+      const h = await f.get(api, d.token)
+      for (const [field] of legacyLevels) {
+        expect(h.original[field]).toHaveLength(1)
+        expect(h.current[field][2].id).toBeGreaterThan(Math.max(...ids))
+        for (const detail of [h.versions[0].after, h.versions[1].before, h.versions[1].after, h.current])
+          expect(detail[field][1].id).toBe(w[field][1].id)
+      }
+    }
+    await f.restart()
+    expect((await board()).flatMap((w: Row) => legacyLevels.map(([field]) => w[field][1].id))).toEqual(
+      ids,
+    )
+    expect(snapshots()).toEqual(originals)
+    expect(oldRevisions()).toEqual(frozen)
+  }
+  return { f, token, id, weeks, reviseAgain }
+}
+test('P1-01 A 两周 v5 局部同号 L1/L2 升级后独立记录、共享、修订和追溯', async () => {
+  const { f, token, weeks, reviseAgain } = await upgradeLocalGoals(true)
+  for (const [field, level, period] of legacyLevels) {
+    const g = locate(weeks[1][field][1].id, level, period)
+    await f.put(outcome, { ...g, ...observation, actualOutcome: level }, token)
+    await f.patch(sharing, { ...g, kind: 'GOAL', sharedWithPartner: true }, token)
+    expect((await f.read(token))[field][1]).toMatchObject({
+      sharedWithPartner: false,
+      currentOutcome: { revision: 0 },
+    })
+    const first = locate(weeks[0][field][1].id, level, period)
+    await f.put(outcome, { ...first, ...observation, actualOutcome: '第一周' }, token)
+  }
+  await reviseAgain()
+  const list = await f.get(outcome, token)
+  for (const [field, level, period] of legacyLevels) {
+    for (const [i, w] of weeks.entries()) {
+      const g = locate(w[field][1].id, level, period)
+      const actualOutcome = i === 0 ? '第一周' : level
+      const expected = { sharedWithPartner: i === 1, currentOutcome: { actualOutcome } }
+      expect(list.filter((x: Row) => x.goalLevel === level && x.goalId === g.goalId)).toMatchObject([
+        expected,
+      ])
+      expect((await f.read(token, w.weekStart))[field][1]).toMatchObject(expected)
+      expect((await f.get(outcome + '/history' + query(g), token)).versions).toMatchObject([
+        { actualOutcome },
+      ])
+    }
+  }
+})
+test('P1-01 B 实时 L1/L2 删除后旧表单不能写入同号历史目标', async () => {
+  const { f, token, id, weeks, reviseAgain } = await upgradeLocalGoals(false)
+  await f.openUpper(id)
+  for (const [field, level, period, , url] of legacyLevels) {
+    const stale = locate(2, level, period)
+    expect((await f.get(outcome + query(stale), token)).currentOutcome.revision).toBe(0)
+    const live = await f.read(token, plus(7))
+    await f.put(
+      base + url,
+      {
+        [field + 'Version']: live[field + 'Version'],
+        [field]: [{ id: 1, content: live[field][0].content }, { content: '新实时目标' }],
+      },
+      token,
+    )
+    expect((await f.read(token, plus(7)))[field][1].id).toBeGreaterThan(
+      Math.max(...legacyLevels.map(([name]) => weeks[0][name][1].id)),
+    )
+    expect(await f.put(outcome, { ...stale, ...observation }, token, 404)).toBe('NOT_FOUND')
+    await f.patch(sharing, { ...stale, kind: 'GOAL', sharedWithPartner: true }, token, 404)
+    const g = locate(weeks[0][field][1].id, level, period)
+    expect((await f.get(outcome + query(g), token)).currentOutcome.revision).toBe(0)
+    await f.put(outcome, { ...g, ...observation }, token)
+  }
+  await reviseAgain()
+})

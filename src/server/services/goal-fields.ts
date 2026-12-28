@@ -40,52 +40,55 @@ export function removed(level: GoalLocator['goalLevel'], periodKey: string, old:
     .map((x) => ({ goalLevel: level, periodKey, goalId: x.id as number, content: x.content as string }))
 }
 export type Removed = ReturnType<typeof removed>
-// v5 revisions allocated IDs locally. An upper goal added to a revision is not
-// the live goal of the same number, even if their text happens to match.
-export function upperLinks(c: Ctx, s: GoalScope) {
+// Normalize copies only. New revisions already contain canonical IDs. Their
+// revision numbers lie outside the migration ranges, so they pass through.
+export function canonicalSnapshots(c: Ctx, s: GoalScope, rows: Row[]) {
+  const bySnapshot = new Map<number, Row[]>()
+  for (const link of c.db.all(
+    `select m.* from legacy_snapshot_goal_map m join weekly_snapshots w on w.id=m.snapshot_id
+ where w.term_id=? and w.module_code=? and w.user_id=?`,
+    ...scopeKeys(s),
+  )) {
+    const list = bySnapshot.get(link.snapshotId) ?? []
+    list.push(link)
+    bySnapshot.set(link.snapshotId, list)
+  }
+  function normalize(id: number, revision: number, json: string) {
+    const links = bySnapshot.get(id)
+    if (!links || !revision) return json
+    let detail: Row | undefined
+    for (const link of links) {
+      if (revision < link.firstRevision || revision > link.lastRevision) continue
+      detail ??= JSON.parse(json) as Row
+      const goals: Row[] = link.goalLevel === 'L1' ? detail.termGoals : detail.monthGoals
+      const goal = goals.find((g) => g.id === link.localGoalId)
+      if (goal) goal.id = link.canonicalGoalId
+    }
+    return detail ? JSON.stringify(detail) : json
+  }
+  for (const row of rows) row.detailJson = normalize(row.id, row.revisionNo, row.detailJson)
+  return normalize
+}
+
+export function retainedUpper(c: Ctx, s: GoalScope, rows: Row[], except?: number) {
   const args = scopeKeys(s)
   const where = 'where term_id=? and module_code=? and user_id=?'
-  const live = new Set<string>(),
-    originals = new Map<number, Set<string>>(),
-    known = new Set<string>()
+  const used = new Set<string>()
   const key = (period: string, id: number) => period + '|' + id
-  function keys(month: string, terms: Row[], months: Row[]) {
-    return [...terms.map((g) => key('', g.id)), ...months.map((g) => key(month, g.id))]
-  }
   for (const row of c.db.all(
     `select id,'' period_key from term_goals ${where}
  union all select id,year_month from month_goals ${where}`,
     ...args,
     ...args,
-  )) {
-    live.add(key(row.periodKey, row.id))
+  ))
+    used.add(key(row.periodKey, row.id))
+  for (const row of rows) {
+    if (row.id === except) continue
+    const d = JSON.parse(row.detailJson)
+    for (const g of d.termGoals) used.add(key('', g.id))
+    for (const g of d.monthGoals) used.add(key(row.yearMonth, g.id))
   }
-  for (const row of c.db.all(
-    `select id,year_month,json_extract(detail_json,'$.termGoals') terms,json_extract(detail_json,'$.monthGoals') months
- from weekly_snapshots ${where}`,
-    ...args,
-  )) {
-    const ids = keys(row.yearMonth, JSON.parse(row.terms), JSON.parse(row.months))
-    originals.set(row.id, new Set(ids))
-    for (const k of ids) known.add(k)
-  }
-  const conflict = (snapshotId: number, k: string) =>
-    (live.has(k) || known.has(k)) && !originals.get(snapshotId)?.has(k)
-  return {
-    isolated: (snapshotId: number, period: string, id: number) => conflict(snapshotId, key(period, id)),
-    retained(rows: Row[], except?: number, removedLive: Removed = []) {
-      // Live deletes have already run in this transaction. Keep their provenance for collision checks.
-      for (const g of removedLive) known.add(key(g.periodKey, g.goalId))
-      const used = new Set(live)
-      for (const row of rows) {
-        if (row.id === except) continue
-        const d = JSON.parse(row.detailJson)
-        for (const k of keys(row.yearMonth, d.termGoals, d.monthGoals))
-          if (!conflict(row.id, k)) used.add(k)
-      }
-      return (g: GoalLocator) => g.goalLevel !== 'L3' && used.has(key(g.periodKey, g.goalId))
-    },
-  }
+  return (g: GoalLocator) => g.goalLevel !== 'L3' && used.has(key(g.periodKey, g.goalId))
 }
 export function protectOutcomes(
   c: Ctx,
@@ -149,14 +152,12 @@ export function protectOutcomes(
     content,
   }))
   if (mode === 'live' && details.some((g) => g.goalLevel !== 'L3')) {
-    const retained = upperLinks(c, s).retained(
-      c.db.all(
-        'select id,year_month,detail_json from effective_snapshots where term_id=? and module_code=? and user_id=?',
-        ...scopeKeys(s),
-      ),
-      undefined,
-      deleted,
+    const snapshots = c.db.all(
+      'select id,revision_no,year_month,detail_json from effective_snapshots where term_id=? and module_code=? and user_id=?',
+      ...scopeKeys(s),
     )
+    canonicalSnapshots(c, s, snapshots)
+    const retained = retainedUpper(c, s, snapshots)
     archived = archived.filter((g) => !retained(g))
   }
   if (!archived.length) return

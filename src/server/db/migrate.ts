@@ -33,6 +33,15 @@ export function migrate(db: Store, now: number) {
     }
     if (v < 6) {
       db.raw.exec(readFileSync(new URL('./sql/006_v27.sql', import.meta.url), 'utf8'))
+      // Reserve the entire canonical range in both upper goal allocators, including empty tables.
+      const ceiling = db.one('select max(canonical_goal_id) n from legacy_snapshot_goal_map')?.n
+      if (ceiling != null) {
+        check(Number.isSafeInteger(ceiling), 'INVALID_INPUT', 500)
+        for (const name of ['term_goals', 'month_goals']) {
+          if (!db.run('update sqlite_sequence set seq=max(seq,?) where name=?', ceiling, name).changes)
+            db.run('insert into sqlite_sequence(name,seq) values(?,?)', name, ceiling)
+        }
+      }
       db.raw.pragma('user_version=6')
     }
   })
