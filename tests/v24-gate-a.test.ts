@@ -78,7 +78,7 @@ test.each(['T2', 'T4', 'disabled', 'future'])(
     f.set(start, future ? '09:59' : '11:00')
     if (mode === 'T2' || future) await f.post(terms, other)
     else await f.config({ isEnabled: false })
-    await f.config({ termLockDay: 3, monthLockDay: 3, ...(mode === 'T4' ? { isEnabled: true } : {}) })
+    await f.config({ termId:1,termLockDay: 3, monthLockDay: 3, ...(mode === 'T4' ? { isEnabled: true } : {}) })
     if (mode === 'T2' || future) await f.put(terms, { id: 1, isCurrent: true })
     if (mode === 'disabled') await f.config({ isEnabled: true })
     await f.restart()

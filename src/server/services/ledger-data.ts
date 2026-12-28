@@ -120,7 +120,11 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
       ]
     }),
   )
-  const enabled = !!db.one('select is_enabled from module_configs where module_code=?', m)?.isEnabled
+  const enabled = !!db.one(
+    'select is_enabled from term_module_configs where term_id=? and module_code=?',
+    t,
+    m,
+  )?.isEnabled
   return {
     term,
     ws,

@@ -1,16 +1,16 @@
 import { cultureContext } from '../services/culture.service.js'
 import bcrypt from 'bcryptjs'
 import { check, id, found, str, setting, audit, type Ctx, type Row } from '../core.js'
-import { identity } from '../middlewares/auth.js'
-import { termInfo } from '../services/config.service.js'
+import { access, identity } from '../middlewares/auth.js'
+import { termList } from '../services/config.service.js'
 import type { Register } from '../app.js'
 export function password(value: any) {
   check(typeof value === 'string' && value.trim().length >= 8 && Buffer.byteLength(value) <= 72)
   return bcrypt.hashSync(value, 10)
 }
-export function publicUser(c: Ctx, u: Row) {
+export function publicUser(c: Ctx, u: Row, t = c.termId) {
   return {
-    ...identity(c.db, u),
+    ...identity(c.db, u, t),
     sortOrder: u.sortOrder,
     username: u.username,
     mustChangePassword: u.mustChangePassword,
@@ -86,22 +86,44 @@ export function authRoutes(route: Register) {
         },
         mustChangePassword: true,
       }
-    const terms = c.db
-      .all('select * from terms where is_confirmed=1 order by start_date desc')
-      .map((t) => termInfo(c, t))
+    const terms = termList(c, c.actor.isAdmin)
     const currentTerm = terms.find((t) => t.isCurrent) ?? null
     const selected =
       b.termId === undefined ? currentTerm : found(terms.find((t) => t.id === id(b.termId)))
+    const termAccess = access(c.db, c.user, selected?.id)
+    const { id: userId, displayName, username, title, avatarBg, isAdmin } = currentUser
+    const user = {
+      ...currentUser,
+      ...termAccess,
+      sortOrder: selected
+        ? (c.db.one(
+            'select sort_order from term_members where term_id=? and user_id=?',
+            selected.id,
+            userId,
+          )?.sortOrder ?? 0)
+        : 0,
+    }
     return {
       ...cultureContext(c, selected),
-      currentUser,
+      account: { id: userId, username, displayName, title, avatarBg, isAdmin, status: c.user.status },
+      activeTermId: currentTerm?.id ?? null,
+      activeTerm: currentTerm,
+      selectedTermId: selected?.id ?? null,
+      termAccess,
+      availableTerms: terms,
+      features: selected ? c.db.one('select * from term_features where term_id=?', selected.id) : null,
+      currentUser: user,
+      user,
       terms,
       currentTerm,
       serverTime: c.now,
       systemTitle: setting(c.db, 'system_title'),
-      modules: c.db.all(
-        "select module_code,module_name,is_enabled,disabled_tab_display,sort_order, (is_enabled=1 and not exists(select 1 from module_directors d join users u on u.id=d.user_id where u.status='ACTIVE' and d.module_code=module_configs.module_code)) is_missing_director from module_configs order by sort_order",
-      ),
+      modules: selected
+        ? c.db.all(
+            `select module_code,module_name,is_enabled,disabled_tab_display,sort_order,(is_enabled=1 and not exists(select 1 from active_class_directors d where d.term_id=m.term_id and d.module_code=m.module_code)) is_missing_director from term_module_configs m where term_id=? order by sort_order`,
+            selected.id,
+          )
+        : [],
     }
   })
 }

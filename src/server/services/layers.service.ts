@@ -42,7 +42,7 @@ export function policy(c: Ctx, ws: Week[], u: number, projection?: RuleProjectio
   const { db } = c,
     { termId: t, moduleCode: m } = ws[0],
     args = [t, m, u]
-  const cfg = found(db.one('select * from module_configs where module_code=?', m))
+  const cfg = found(db.one('select * from term_module_configs where term_id=? and module_code=?', t, m))
   const scope = ' where term_id=? and module_code=?'
   const exact = db.all('select * from period_lock_rules' + scope, t, m)
   const overrides = db.all(
@@ -168,7 +168,7 @@ export function policy(c: Ctx, ws: Week[], u: number, projection?: RuleProjectio
         nextChangeAt: terminal
           ? null
           : (expiresAt ?? Math.min(limit, !override && automaticAt > c.now ? automaticAt : limit)),
-        canEdit: !locked && c.actor.id === u && c.actor.isStudent,
+        canEdit: !c.actor.isReadOnly && !locked && c.actor.id === u && c.actor.isStudent,
         canCorrect: !terminal && locked && isModuleDirector(c.actor, m),
       }
     }
@@ -266,7 +266,7 @@ export function manage(c: Ctx, m: string, b: Row, preview: boolean) {
   if (ls[0] === 'L2') check(typeof b.yearMonth === 'string' && /^\d{4}-\d{2}$/.test(b.yearMonth))
   if (ls.includes('L3') || ls.includes('L4'))
     check(typeof b.weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.weekStart))
-  if (u !== null) found(c.db.one('select id from users where ' + visible + ' and id=?', u))
+  if (u !== null) found(c.db.one('select id from users where ' + visible(c, t) + ' and id=?', u))
   const list = weeks(c, t, m)
     .filter(
       (x) =>
@@ -282,7 +282,7 @@ export function manage(c: Ctx, m: string, b: Row, preview: boolean) {
   const people = roster(c, w).flatMap((p) => {
     if (u && p.userId !== u) return []
     const user = found(
-      c.db.one('select id,display_name from users where ' + visible + ' and id=?', p.userId),
+      c.db.one('select id,display_name from users where ' + visible(c, t) + ' and id=?', p.userId),
     )
     for (const x of list) {
       const raw = readSub(c, x, user.id, p),

@@ -28,7 +28,7 @@ function eligible(c: Ctx, w: Week, u: number, type: string) {
 export function eventLines(c: Ctx, w: Week, type: string, time: number) {
   const lines: Line[] = []
   for (const p of roster(c, w, time)) {
-    const u = c.db.one('select * from users where id=? and ' + visible, p.userId)
+    const u = c.db.one('select * from users where id=? and ' + visible(c, w.termId), p.userId)
     if (!u) continue
     const s = readSub(c, w, u.id, p)
     if (s.isExempt) continue
@@ -92,8 +92,9 @@ function otherDaily(
   )
 }
 export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = false, test?: Row) {
+  if (!test && !c.db.one('select 1 from terms where id=? and is_current=1', w.termId)) return []
   const { db, now } = c,
-    cfg = found(db.one('select * from module_configs where module_code=?', w.moduleCode))
+    cfg = found(db.one('select * from current_module_configs where module_code=?', w.moduleCode))
   if (!test && (!cfg.isEnabled || !cfg[switches[type]])) return []
   const missing = missed && type === 'DAILY_REPORT',
     skip = missed && type.startsWith('PLAN')
@@ -158,7 +159,7 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
     if (!pieces.length) pieces.push([])
     const directors = db
       .all(
-        "select u.id from users u join module_directors d on d.user_id=u.id where u.status='ACTIVE' and d.module_code=?",
+        "select u.id from users u join current_directors d on d.user_id=u.id where u.status='ACTIVE' and d.module_code=?",
         w.moduleCode,
       )
       .map((x) => x.id)
@@ -242,7 +243,7 @@ function validEvent(c: Ctx, r: Row, now = c.now) {
     r.moduleCode,
     p.weekStart,
   )
-  if (!w?.activatedAt) return false
+  if (!w?.activatedAt || !w.isCurrent) return false
   if (r.notifyType === 'DAILY_REPORT') {
     const rule = JSON.parse(w.ruleJson),
       d = date(p.time)
@@ -279,7 +280,9 @@ export class Queue {
   }
   test(moduleCode: string, b: Row) {
     check(channels.includes(b.channel))
-    const cfg = found(this.c.db.one('select * from module_configs where module_code=?', moduleCode))
+    const cfg = found(
+      this.c.db.one('select * from current_module_configs where module_code=?', moduleCode),
+    )
     const url = b.webhookUrl || b.url
     webhook(url || hook(cfg, b.channel))
     const ids = enqueue(
@@ -296,12 +299,13 @@ export class Queue {
   claim(r: Row, now: number) {
     const db = this.c.db,
       p = JSON.parse(r.payloadJson),
-      cfg = found(db.one('select * from module_configs where module_code=?', r.moduleCode))
+      cfg = db.one('select * from current_module_configs where module_code=?', r.moduleCode)
     const update = (x: Row) => db.update('notification_logs', { ...x, updatedAt: now }, 'id=?', r.id)
     const skip = (errorMsg: string) => {
       update({ status: 'SKIPPED', errorMsg })
       this.custom.delete(r.id)
     }
+    if (!cfg) return skip('无有效班级')
     const url = p.custom ? this.custom.get(r.id) : hook(cfg, r.channel)
     if (!validEvent(this.c, r, now)) return skip('原业务事件已失效')
     if (!url || hash(url) !== r.robotRef || now >= r.expiresAt) return skip('地址已变化或已过期')
@@ -318,7 +322,7 @@ export class Queue {
           week = weeks(ctx, r.termId, r.moduleCode).find((x) => x.weekStart === p.weekStart)
         if (!week || !eligible(ctx, week, id, r.notifyType)) return
       }
-      return db.one('select mobile from users where id=? and ' + visible, id)
+      return db.one('select mobile from users where id=? and ' + visible(this.c, r.termId), id)
     }
     let payload
     if (r.messageKind === 'MENTION') {
@@ -348,7 +352,7 @@ export class Queue {
           r.channel === channels[0]
             ? student(id)
             : db.one(
-                "select mobile from users join module_directors on users.id=user_id where user_id=? and module_code=? and status='ACTIVE'",
+                "select mobile from users join current_directors on users.id=user_id where user_id=? and module_code=? and status='ACTIVE'",
                 id,
                 r.moduleCode,
               )

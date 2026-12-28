@@ -1,3 +1,4 @@
+import { classId } from '../core.js'
 import { audit, check, found, id, str, type Ctx, type Row } from '../core.js'
 import {
   modules,
@@ -118,45 +119,25 @@ export function culture(c: Ctx, termId: number, b?: Row) {
   }
   return cultureContext(c, term)
 }
-const defaults = {
-  career: [
-    '经营、专业成果或关键协作',
-    '什么变化可以验证问题已解决？',
-    '推动一项流程落地，记录使用后的变化。',
-  ],
-  family: [
-    '自主选择陪伴或沟通目标',
-    '怎样判断交流符合双方意愿？',
-    '完成一次双方愿意的交流，尊重他人隐私。',
-  ],
-  health: [
-    '选择可持续的作息、运动或生活习惯',
-    '哪些日常变化能说明习惯正在形成？',
-    '尝试规律作息，记录自己的感受。',
-  ],
-  inspiration: [
-    '表达愿景、支持他人或参与公共服务',
-    '这次合作为对方带来了什么实际帮助？',
-    '协助同伴解决具体问题，不公开联系人。',
-  ],
-}
 export function prompts(c: Ctx, moduleCode: ModuleCode, b?: Row): ModulePromptDTO {
   check(modules.includes(moduleCode))
-  const [goalPrompt, criteriaPrompt, example] = defaults[moduleCode]
+  const t = classId(c)
   const saved = c.db.one(
-    'select goal_prompt,criteria_prompt,example,prompts_enabled from module_prompts where module_code=?',
+    'select goal_prompt,criteria_prompt,example,prompts_enabled,revision from term_module_prompts where term_id=? and module_code=?',
+    t,
     moduleCode,
   )
-  const item = { goalPrompt, criteriaPrompt, example, promptsEnabled: true, ...saved }
+  const item = found(saved) as Omit<ModulePromptDTO, 'moduleCode'> & { revision: number }
   if (b) {
-    allowOnly(b, Object.keys(item))
+    allowOnly(b, [...Object.keys(item), 'termId'])
+    check(b.revision === undefined || b.revision === item.revision, 'VERSION_CONFLICT', 409, item)
+    item.revision++
     if ('promptsEnabled' in b) item.promptsEnabled = bool(b.promptsEnabled)
     for (const k of ['goalPrompt', 'criteriaPrompt', 'example'] as const)
       if (k in b) item[k] = text(b[k])
     const data = { ...item, updatedAt: c.now }
-    if (saved) c.db.update('module_prompts', data, 'module_code=?', moduleCode)
-    else c.db.insert('module_prompts', { moduleCode, ...data })
-    audit(c, 'PROMPTS_UPDATED', 'module', moduleCode, { fields: Object.keys(b) })
+    c.db.update('term_module_prompts', data, 'term_id=? and module_code=?', t, moduleCode)
+    audit(c, 'PROMPTS_UPDATED', 'module', moduleCode, { termId: t, fields: Object.keys(b) })
   }
   return { moduleCode, ...item }
 }

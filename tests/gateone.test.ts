@@ -88,6 +88,8 @@ test('A04 activated vs non-current term', async () => {
     isConfirmed: true,
     isCurrent: false,
   })
+  await f.post('/admin/terms/'+t.id+'/members',{userId:a.id})
+  await f.config({termId:t.id,studentWebhookUrl:hook})
   f.set(start, '10:01')
   const w = await f.get(base + '?termId=' + t.id, a.token)
   const r = await f.put(base + '/week/' + start, { ...plan(w), termId: t.id }, a.token, 409)
@@ -346,6 +348,7 @@ test('A12 queue checks combined utf8 title, lines and link', async () => {
       createdAt: now,
       updatedAt: now,
     })
+    f.db.insert('term_members',{termId:1,userId:uid,isStudent:true,createdAt:now,updatedAt:now})
     f.db.insert('participation_periods', {
       termId: 1,
       moduleCode: 'career',

@@ -27,7 +27,9 @@ function load(c: Ctx, m: string, snapshotId: number) {
   const original = found(
     c.db.one('select * from weekly_snapshots where id=? and module_code=?', snapshotId, m),
   )
-  found(c.db.one('select id from users where ' + visible + ' and id=?', original.userId))
+  found(
+    c.db.one('select id from users where ' + visible(c, original.termId) + ' and id=?', original.userId),
+  )
   return original
 }
 // Older snapshot JSON was captured before the final status column was written.
@@ -40,7 +42,11 @@ export function history(c: Ctx, m: string, snapshotId: number) {
   const original = load(c, m, snapshotId)
   check(c.actor.id === original.userId || canInspectModule(c.actor, m), 'FORBIDDEN', 403)
   check(
-    c.db.one('select is_enabled from module_configs where module_code=?', m)?.isEnabled,
+    c.db.one(
+      'select is_enabled from term_module_configs where term_id=? and module_code=?',
+      original.termId,
+      m,
+    )?.isEnabled,
     'MODULE_DISABLED',
   )
   const current = found(c.db.one('select * from effective_snapshots where id=?', snapshotId))

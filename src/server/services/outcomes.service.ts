@@ -132,7 +132,7 @@ function subject(c: Ctx, m: string, t: number, b: Row, write: boolean): GoalScop
       'FORBIDDEN',
       403,
     )
-  found(c.db.one('select id from users where ' + visible + ' and id=?', userId))
+  found(c.db.one('select id from users where ' + visible(c, t) + ' and id=?', userId))
   return { termId: t, moduleCode: m, userId }
 }
 export function outcomeHistory(c: Ctx, m: string, t: number, b: Row) {

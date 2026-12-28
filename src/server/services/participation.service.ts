@@ -48,7 +48,7 @@ export function roster(c: Ctx, w: Week, time = c.now) {
       (seal ? '<' : '<=') +
       '? and (ends_at is null or ends_at' +
       (seal ? '>=' : '>') +
-      '?) order by (select sort_order from users where id=user_id),user_id',
+      '?) order by (select sort_order from term_members m where m.user_id=participation_periods.user_id and m.term_id=participation_periods.term_id),user_id',
     w.termId,
     w.moduleCode,
     x,
@@ -132,15 +132,7 @@ export function align(c: Ctx, w: Week, u: number, s: Submission) {
     })
   }
 }
-export function grant(
-  c: Ctx,
-  w: Week,
-  u: number,
-  s: Submission,
-  kind: string,
-  hours = 24,
-  reason = '',
-) {
+export function grant(c: Ctx, w: Week, u: number, s: Submission, kind: string, hours = 24, reason = '') {
   const until = Math.min(w.weekLockAt, c.now + hours * 3600000),
     late = kind !== 'ONBOARDING'
   const id = persist(c, w, u, s, {
@@ -188,19 +180,27 @@ export function enterWeek(c: Ctx, w: Week, userId: number, s: Submission, resume
     })
   return {}
 }
-export function syncParticipants(c: Ctx, userId?: number, moduleCode?: string) {
+export function syncParticipants(
+  c: Ctx,
+  termId: number,
+  userId?: number | number[],
+  moduleCode?: string,
+) {
   const { db, now } = c,
     changes: Row[] = []
-  for (const t of db.all('select * from terms where activated_at is not null and is_archived=0')) {
-    for (const m of db.all('select * from module_configs')) {
+  const ids = userId ? JSON.stringify(Array.isArray(userId) ? userId : [userId]) : null
+  for (const t of db.all('select * from terms where id=? and is_current=1 and is_archived=0', termId)) {
+    for (const m of db.all('select * from term_module_configs where term_id=?', termId)) {
       if (moduleCode && m.moduleCode !== moduleCode) continue
       const scope = [t.id, m.moduleCode],
-        ws = weeks(c, t.id, m.moduleCode).filter(
-          (w) => !w.sealedAt && now < w.weekLockAt && now >= w.openAt,
-        )
+        calendar = weeks(c, t.id, m.moduleCode),
+        ws = calendar.filter((w) => !w.sealedAt && now < w.weekLockAt && now >= w.openAt)
       for (const u of db.all(
-        'select id,status,is_student from users' + (userId ? ' where id=?' : ''),
-        ...(userId ? [userId] : []),
+        "select u.id,u.status,(m.is_student=1 and m.member_status='ACTIVE') is_student from users u left join term_members m on m.user_id=u.id and m.term_id=? where (m.user_id is not null or exists(select 1 from participation_periods p where p.term_id=? and p.user_id=u.id and p.ends_at is null))" +
+          (ids ? ' and u.id in (select value from json_each(?))' : ''),
+        termId,
+        termId,
+        ...(ids ? [ids] : []),
       )) {
         const p = db.one(
           'select * from participation_periods where term_id=? and module_code=? and user_id=? and ends_at is null',
@@ -212,7 +212,7 @@ export function syncParticipants(c: Ctx, userId?: number, moduleCode?: string) {
         const row: Row = { termId: t.id, moduleCode: m.moduleCode, userId: u.id }
         if (active) {
           db.insert('participation_periods', { ...row, startsAt: now })
-          const first = weeks(c, t.id, m.moduleCode).find(
+          const first = calendar.find(
             (x) => !x.sealedAt && x.weekLockAt > now && requiredDates(x, now).length,
           )
           if (first)
@@ -250,7 +250,14 @@ export function syncParticipants(c: Ctx, userId?: number, moduleCode?: string) {
       }
     }
   }
-  if (changes.length) audit(c, 'PARTICIPATION', 'period', userId || 'all', changes)
+  if (changes.length)
+    audit(
+      c,
+      'PARTICIPATION',
+      'period',
+      Array.isArray(userId) ? (userId.length === 1 ? userId[0] : 'batch') : userId || 'all',
+      changes,
+    )
   return changes
 }
 export function activeTerm(c: Ctx, id: number) {

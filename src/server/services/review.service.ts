@@ -64,7 +64,7 @@ function checkWeek(
   weekStart: string,
   write: boolean,
 ) {
-  found(c.db.one('select id from users where ' + visible + ' and id=?', userId))
+  found(c.db.one('select id from users where ' + visible(c, termId) + ' and id=?', userId))
   if (write) activeTerm(c, termId)
   const w = found(
     ledger(c, termId, moduleCode, userId, false).weeks.find((x) => x.weekStart === weekStart),

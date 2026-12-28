@@ -47,7 +47,7 @@ test('R2 重新启用只更新未开放周，历史、预填提交和版本均�
   await f.submit(token, plus(7))
   const saved = weeks(f.ctx, 1, 'career')
   await f.post(terms, other)
-  await f.config({ planDeadlineTime: '11:00' })
+  await f.config({ termId:1,planDeadlineTime: '11:00' })
   await f.put(terms, { id: 1, isCurrent: true })
   const after = weeks(f.ctx, 1, 'career')
   expect(after.slice(0, 2)).toEqual(saved.slice(0, 2))
@@ -173,7 +173,7 @@ test('v2 迁移保留封周记录并区分未执行日历，重复启动不改�
  PRAGMA user_version=2;`)
   for (let i = 0; i < 2; i++) {
     await f.restart()
-    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(6)
+    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(7)
     expect(
       weeks(f.ctx, 1, 'career')
         .slice(0, 3)

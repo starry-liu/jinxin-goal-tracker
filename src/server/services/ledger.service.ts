@@ -19,7 +19,7 @@ export function ledger<Full extends boolean = true>(
   batch: Batch = loadLedger(c, t, m, u, false),
 ) {
   const { term, enabled } = batch
-  const self = term.isCurrent && c.actor.id === u && c.actor.isStudent && enabled
+  const self = !c.actor.isReadOnly && term.isCurrent && c.actor.id === u && c.actor.isStudent && enabled
   const { now } = c
   const asOf = term.switchedAt ?? now,
     today = date(asOf)
@@ -223,9 +223,7 @@ export function ledger<Full extends boolean = true>(
       },
       ...(full
         ? {
-            ...(isSealed
-              ? (frozen ?? { termGoals: [], monthGoals: [] })
-              : batch.upper.get(w.yearMonth)),
+            ...(isSealed ? (frozen ?? { termGoals: [], monthGoals: [] }) : batch.upper.get(w.yearMonth)),
             rule: frozen?.rule ? { ...w, ...frozen.rule } : w,
             submission,
             weekGoals,

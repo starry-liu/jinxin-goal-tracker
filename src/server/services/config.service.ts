@@ -1,3 +1,5 @@
+import { initClass, blankConfigs } from '../db/classes.js'
+import { classId } from '../core.js'
 import { syncPlan } from './rule-sync.service.js'
 import { directors, audit, check, flag, found, hash, id, str, iso, type Row, type Ctx } from '../core.js'
 import { type RuleProjection, periodTime, evaluate, missingLevels } from './layers.service.js'
@@ -17,8 +19,10 @@ import {
 } from './participation.service.js'
 import { resumeTerm } from './lock.service.js'
 import { webhook } from './wecom.service.js'
-export function config(c: Ctx, m: string) {
-  const cfg = found(c.db.one('select * from module_configs where module_code=?', m))
+export function config(c: Ctx, m: string, t = classId(c)) {
+  const cfg = found(
+    c.db.one('select * from term_module_configs where term_id=? and module_code=?', t, m),
+  )
   cfg.activeWeekdays = JSON.parse(cfg.activeWeekdays)
   return cfg
 }
@@ -69,15 +73,32 @@ function generate(c: Ctx, t: Row, cfg: Row, missingOnly = false) {
   }
   return applied
 }
+const dataTables = [
+  'term_goals',
+  'month_goals',
+  'week_submissions',
+  'weekly_snapshots',
+  'weekly_reflections',
+  'weekly_followups',
+]
+export function termList(c: Ctx, admin: boolean) {
+  const populated = dataTables
+    .map((k) => 'exists(select 1 from ' + k + ' where term_id=t.id)')
+    .join(' or ')
+  return c.db
+    .all(
+      `select t.*,(${populated}) has_data from terms t left join term_members m on m.term_id=t.id and m.user_id=?
+    where ? or (t.is_confirmed and (m.member_status in ('ACTIVE','GRADUATED') or m.allow_exited_history)) order by t.start_date desc`,
+      c.actor.id,
+      admin,
+    )
+    .map((t) => termInfo(c, t))
+}
 export function termInfo(c: Ctx, t: Row): Row {
-  const hasData = [
-    'term_goals',
-    'month_goals',
-    'week_submissions',
-    'weekly_snapshots',
-    'weekly_reflections',
-    'weekly_followups',
-  ].some((k) => c.db.one('select 1 from ' + k + ' where term_id=?', t.id))
+  const hasData =
+    t.hasData != null
+      ? !!t.hasData
+      : dataTables.some((k) => c.db.one('select 1 from ' + k + ' where term_id=?', t.id))
   return {
     ...t,
     lifecycle: t.isArchived
@@ -133,6 +154,8 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
   const { db, now } = c
   const old = edit ? found(db.one('select * from terms where id=?', id(b.id ?? b.termId))) : undefined
   check(!old?.isArchived, 'TERM_READ_ONLY', 409)
+  const template = b.templateTermId == null ? undefined : id(b.templateTermId)
+  if (template) check(!edit && db.one('select id from terms where id=?', template))
   const cal = calendar(b.startDate ?? old?.startDate, b.endDate ?? old?.endDate, now)
   const isArchived = flag(b.isArchived ?? false),
     isCurrent = flag(b.isCurrent ?? (!isArchived && !!old?.isCurrent)),
@@ -176,21 +199,115 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
           .filter((d) => at(d.taskDate, d.cutoff) > old.switchedAt && at(d.taskDate, d.cutoff) <= now)
       : []
   const affected = leaving ? outstanding(current!) : []
+  const from = old?.id ?? template
+  if (old && isCurrent)
+    check(
+      !db.one(
+        `select 1 from term_members m where m.term_id=? and m.is_coach=1 and
+    (m.is_student=1 or exists(select 1 from term_module_directors d where d.term_id=m.term_id and d.user_id=m.user_id))`,
+        old.id,
+      ),
+    )
+  const students = old
+    ? db.all(
+        "select class_users.id,display_name,revision from class_users join term_members m on m.user_id=class_users.id and m.term_id=class_users.term_id where class_users.term_id=? and class_users.member_status='ACTIVE' and class_users.is_student=1 and status='ACTIVE' order by id",
+        old.id,
+      )
+    : []
+  const configs = from
+    ? db.all('select * from term_module_configs where term_id=? order by sort_order', from)
+    : blankConfigs(db)
+  const owners = old
+    ? db.all(
+        'select module_code,user_id from active_class_directors where term_id=? order by user_id',
+        old.id,
+      )
+    : []
+  check(configs.length === 4)
+  const enabledModules = configs
+    .filter((x) => x.isEnabled)
+    .map((x) => {
+      const rule = {
+        ...x,
+        activeWeekdays:
+          typeof x.activeWeekdays === 'string' ? JSON.parse(x.activeWeekdays) : x.activeWeekdays,
+      }
+      if (isCurrent) check(x.termLockWeekNo <= cal.weekCount)
+      const first = schedule(rule, cal.startDate)
+      const dates: string[] = JSON.parse(first.ruleJson).dates
+      return {
+        moduleCode: x.moduleCode,
+        directorIds: owners.filter((u) => u.moduleCode === x.moduleCode).map((u) => u.userId),
+        studentWebhookConfigured: !!(old && x.studentWebhookUrl),
+        directorWebhookConfigured: !!(old && x.directorWebhookUrl),
+        firstWeekDates: dates,
+        firstWeekExemptCount: dates.some((d) => at(d, x.dailyCutoffTime) > now) ? 0 : students.length,
+      }
+    })
+  const readiness = {
+    students,
+    studentCount: students.length,
+    enabledModules,
+    firstWeekExemptCount: enabledModules.length
+      ? Math.min(...enabledModules.map((m) => m.firstWeekExemptCount))
+      : 0,
+    hasManifesto: !!(
+      old && db.one('select team_manifesto from term_cultures where term_id=?', old.id)?.teamManifesto
+    ),
+    oldUnsealedWeeks: affected,
+  }
+  const warnings: string[] = []
+  if (!readiness.hasManifesto) warnings.push('尚未填写团队宣言')
+  if (!students.length) warnings.push('尚未选入考核学员')
+  if (!enabledModules.length) warnings.push('无启用板块')
+  for (const m of enabledModules) {
+    if (!m.directorIds.length) warnings.push(m.moduleCode + ' 未配置总监')
+    if (!m.studentWebhookConfigured || !m.directorWebhookConfigured)
+      warnings.push(m.moduleCode + ' 机器人未配齐')
+  }
+  const previewVersion = hash([
+    old?.id,
+    template,
+    { ...changes, updatedAt: old?.updatedAt },
+    current?.id,
+    configs,
+    readiness,
+    affectedTasks,
+    from && db.one('select * from term_features where term_id=?', from),
+    from && db.all('select * from term_module_prompts where term_id=?', from),
+    from && db.one('select partner_label from term_cultures where term_id=?', from),
+  ])
   if (b.previewOnly)
     return {
+      readiness: { ...readiness, warnings },
+      previewVersion,
       ...changes,
       ...cal,
       affectedTasks,
       affected,
       warning: affected.length ? '切换后原学期停止写入，原周仍按期封存' : null,
     }
+  if (b.previewVersion !== undefined)
+    check(b.previewVersion === previewVersion, 'VERSION_CONFLICT', 409, { readiness, previewVersion })
   if (isArchived) {
     check(old && !changed && outstanding(old).length === 0, 'TERM_READ_ONLY', 409)
     verifyArchive(c, old.id)
   }
-  if (leaving) db.update('terms', { isCurrent: false, switchedAt: now }, 'id=?', current!.id)
+  if (leaving) {
+    db.update('terms', { isCurrent: false, switchedAt: now }, 'id=?', current!.id)
+    db.run(
+      `update notification_logs set invalidated_at=?,updated_at=?,
+      status=case when status='PENDING' then 'SKIPPED' else status end,
+      error_msg=case when status='PENDING' then '班级已切换' else error_msg end
+      where term_id=? and notify_type<>'TEST' and invalidated_at is null and status<>'SUCCESS'`,
+      iso(now),
+      iso(now),
+      current!.id,
+    )
+  }
   if (isCurrent) db.run('update terms set is_current=0 where is_current=1')
   const termId = old?.id ?? db.insert('terms', { ...changes, createdAt: now })
+  if (!old) initClass(db, termId, now, template)
   if (old) db.update('terms', changes, 'id=?', termId)
   if (changed) {
     db.run('delete from period_lock_rules where term_id=?', termId)
@@ -200,8 +317,11 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     db.run('delete from processed_events where event_key like ?', termId + '|%')
   }
   if (isConfirmed && (!old?.isConfirmed || changed || (isCurrent && !old?.isCurrent))) {
-    for (const m of db.all('select module_code from module_configs where is_enabled=1'))
-      generate(c, { ...changes, id: termId }, config(c, m.moduleCode))
+    for (const m of db.all(
+      'select module_code from term_module_configs where term_id=? and is_enabled=1',
+      termId,
+    ))
+      generate(c, { ...changes, id: termId }, config(c, m.moduleCode, termId))
   }
   if (isCurrent && (!old?.isCurrent || changed)) {
     // Weeks which elapsed entirely outside the active term never become obligations.
@@ -215,7 +335,7 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     db.update('terms', { activatedAt: old?.activatedAt ?? now, switchedAt: null }, 'id=?', termId)
     if (old?.switchedAt != null && !changed) resumeTerm(c, termId, old.switchedAt)
     // A term switch is not an account reactivation. Reconcile only real membership differences.
-    syncParticipants(c)
+    syncParticipants(c, termId)
   }
   if (isArchived) {
     db.run('delete from participation_periods where term_id=? and starts_at=?', termId, iso(now))
@@ -237,20 +357,26 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
 }
 export function moduleView(c: Ctx, m: string) {
   const cfg = config(c, m),
-    term = c.db.one('select * from terms where is_current=1')
+    term = c.db.one('select * from terms where id=?', classId(c))
   const ws = term ? weeks(c, term.id, m) : []
   return {
     ...mask(cfg),
     missingDirector: cfg.isEnabled && !directors(c, m).length,
-    periodLocks: c.db.all('select * from period_lock_rules where module_code=?', m),
+    periodLocks: c.db.all(
+      'select * from period_lock_rules where term_id=? and module_code=?',
+      classId(c),
+      m,
+    ),
     currentWeek: ws.find((x) => x.weekStart === monday(date(c.now))) ?? null,
     futureWeeks: ws.filter((x) => x.openAt > c.now),
   }
 }
 export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
   const { db, now } = c,
+    termId = classId(c),
     old = config(c, m),
     next: Row = { ...old }
+  check(!db.one('select is_archived from terms where id=?', termId)?.isArchived, 'TERM_READ_ONLY', 409)
   check(b.applyToCurrentWeek === undefined || typeof b.applyToCurrentWeek === 'boolean')
   const fields = [
     'isEnabled',
@@ -304,16 +430,25 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     next.weekGoalLockDay = next.planDeadlineDay
     next.weekGoalLockTime = next.planDeadlineTime
   }
+  if (
+    next.studentWebhookUrl !== old.studentWebhookUrl ||
+    next.directorWebhookUrl !== old.directorWebhookUrl
+  )
+    next.webhookVersion++
   next.revision++
   const start = monday(date(now)),
     sample = schedule(next, start)
-  const periodTerms = db.all('select * from terms where is_confirmed=1 and is_archived=0 order by id')
+  const periodTerms = db.all(
+    'select * from terms where id=? and is_confirmed=1 and is_archived=0',
+    termId,
+  )
   // Switched terms still own their period locks, but their weekly calendars wait for activation.
   const terms = periodTerms.filter((t) => t.isCurrent || t.activatedAt == null)
   const current = terms.find((t) => t.isCurrent),
     w = current && weeks(c, current.id, m).find((x) => x.weekStart === start)
   const oldPeriods = db.all(
-    'select * from period_lock_rules where module_code=? order by term_id,period_key',
+    'select * from period_lock_rules where term_id=? and module_code=? order by term_id,period_key',
+    termId,
     m,
   )
   const exact: Record<string, number | null> = {}
@@ -332,6 +467,7 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     exact[b.yearMonth] = b.monthLockAt
   }
   if (Object.keys(exact).length) {
+    b.termId ??= termId
     check(Number.isSafeInteger(b.termId))
     const t = found(terms.find((t) => t.id === b.termId))
     for (const [period, value] of Object.entries(exact)) {
@@ -520,7 +656,8 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     unlocked: people.filter((p) => p.status === 'UNLOCKED').length,
   }
   const rosterVersion = db.all(
-    "select id,display_name,session_version,sort_order from users where status='ACTIVE' and is_student=1 order by sort_order,id",
+    "select id,display_name,session_version,sort_order from class_users where term_id=? and member_status='ACTIVE' and status='ACTIVE' and is_student=1 order by sort_order,id",
+    termId,
   )
   // A timestamp-only timeout row is not a real plan. Bind preview to people and protected weeks.
   const previewVersion = hash([
@@ -532,11 +669,12 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
       ? db.all(
           `select id,revision+case when is_exempt=0 and required_dates_json!='[]' and
        ((status='DRAFT' and deadline_at<=?) or (status='UNLOCKED' and unlock_expires_at<=?)) then 1 else 0 end revision
-       from week_submissions s where module_code=? and ` +
+       from week_submissions s where term_id=? and module_code=? and ` +
             realPlan +
             ' order by id',
           iso(now),
           iso(now),
+          termId,
           m,
         )
       : [],
@@ -545,7 +683,7 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     exact,
     b.termId,
     retained,
-    db.all('select * from lock_overrides where module_code=? order by id', m),
+    db.all('select * from lock_overrides where term_id=? and module_code=? order by id', termId, m),
     extension,
     deadline,
     people,
@@ -577,9 +715,10 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     { revision: old.revision },
   )
   db.update(
-    'module_configs',
+    'term_module_configs',
     { ...next, activeWeekdays: JSON.stringify(next.activeWeekdays), updatedAt: now },
-    'module_code=?',
+    'term_id=? and module_code=?',
+    termId,
     m,
   )
   for (const x of periodChanges) {
@@ -641,7 +780,7 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
       ...key(w),
     )
   }
-  if (old.isEnabled !== next.isEnabled) syncParticipants(c, undefined, m)
+  if (old.isEnabled !== next.isEnabled) syncParticipants(c, termId, undefined, m)
   audit(c, 'MODULE_CONFIG_UPDATE', 'module', m, {
     ...result,
     people: people.map(({ displayName, ...p }) => p),

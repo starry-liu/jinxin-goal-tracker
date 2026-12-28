@@ -47,7 +47,7 @@ test('M2 真实 v5 复盘和反馈升级，原数据与快照不变，重启幂�
   expect(f.db.raw.pragma('user_version', { simple: true })).toBe(5)
   for (let i = 0; i < 2; i++) {
     await f.restart()
-    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(6)
+    expect(f.db.raw.pragma('user_version', { simple: true })).toBe(7)
     expect(snapshot()).toEqual(old)
     expect(f.db.one('select * from weekly_reflections')).toMatchObject({
       summary: '原总结',
@@ -329,6 +329,7 @@ test('M2 团队仅限本班、成员自愿贡献、修订版本、撤下、集�
     endDate: plus(145),
   })
   await f.get('/terms/2/team', token, 403)
+  await f.post('/admin/terms/2/members',{userId:coach.id,isCoach:true})
   await f.get('/terms/2/team', coach.token)
 })
 test('M2 成果层级分开、多人多周去重、原 CSV 与成绩不变、导出隐私及封存时点', async () => {

@@ -20,16 +20,16 @@ import { pending } from './lock.service.js'
 
 export function todayActions(c: Ctx): TodayDTO {
   const { db, actor, now } = c
-  check(actor.isStudent, 'FORBIDDEN', 403)
   const today = date(now),
     term = db.one('select * from terms where is_current=1 and is_archived=0') as TermDTO | undefined
   const modules: TodayModuleDTO[] = []
   const context = cultureContext(c, term)
   const commitments: TodayDTO['commitments'] = []
   if (!term) return { today, term: null, modules, ...context, commitments, growthVision: null }
+  check(actor.isStudent, 'FORBIDDEN', 403)
   const index = outcomeIndex(c, term.id, actor.id)
   for (const { moduleCode, moduleName } of db.all(
-    'select module_code,module_name from module_configs where is_enabled=1 order by sort_order',
+    'select module_code,module_name from current_module_configs where is_enabled=1 order by sort_order',
   )) {
     const batch = loadLedger(c, term.id, moduleCode, actor.id, false)
     const board = ledger(c, term.id, moduleCode, actor.id, true, batch)
@@ -215,7 +215,7 @@ export function health(c: Ctx): AdminHealthDTO {
     failedNotificationsCount: totals.failed,
     reviewNotificationsCount: totals.review,
     missingDirectorModules:
-      db.all(`select module_code,module_name from module_configs m where is_enabled=1 and not exists(
- select 1 from module_directors d join users u on d.user_id=u.id where d.module_code=m.module_code and u.status='ACTIVE' and u.is_coach=0) order by sort_order`),
+      db.all(`select module_code,module_name from current_module_configs m where is_enabled=1 and not exists(
+ select 1 from current_directors d join users u on d.user_id=u.id where d.module_code=m.module_code and u.status='ACTIVE') order by sort_order`),
   }
 }

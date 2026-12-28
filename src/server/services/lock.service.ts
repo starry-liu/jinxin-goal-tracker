@@ -1,6 +1,17 @@
 import type { Week } from '../../shared/types.js'
 import { evaluate, setOverride, missingLevels } from './layers.service.js'
-import { visible, isModuleDirector, str, audit, found, iso, type Ctx, type Row, check, id } from '../core.js'
+import {
+  visible,
+  isModuleDirector,
+  str,
+  audit,
+  found,
+  iso,
+  type Ctx,
+  type Row,
+  check,
+  id,
+} from '../core.js'
 import { at, date } from './calendar.service.js'
 import {
   weeks,
@@ -149,7 +160,11 @@ export function unlock(c: Ctx, b: Row) {
   str(b.reason)
   activeTerm(c, id(b.termId))
   check(
-    c.db.one('select is_enabled from module_configs where module_code=?', b.moduleCode)?.isEnabled,
+    c.db.one(
+      'select is_enabled from term_module_configs where term_id=? and module_code=?',
+      b.termId,
+      b.moduleCode,
+    )?.isEnabled,
     'MODULE_DISABLED',
   )
   const w = found(weeks(c, +b.termId, b.moduleCode).find((x) => x.weekStart === b.weekStart))
@@ -169,7 +184,9 @@ export function unlock(c: Ctx, b: Row) {
       typeof (b.reason ?? '') === 'string',
   )
   const eligible = c.db.one(
-    'select count(*) n from users where ' + visible + ' and id in (select value from json_each(?))',
+    'select count(*) n from users where ' +
+      visible(c, b.termId) +
+      ' and id in (select value from json_each(?))',
     JSON.stringify(ids.map(id)),
   )
   check(eligible?.n === ids.length, 'NOT_FOUND', 404)
@@ -190,8 +207,7 @@ export function unlock(c: Ctx, b: Row) {
     if (b.previewOnly)
       return { userId, deadlineAt: s.deadlineAt, success: true, expiresAt, conflicts, missing }
     check(!conflicts.length || b.openLockedLevels === true, 'PLAN_LOCKED', 409, { conflicts, userId })
-    for (const l of conflicts)
-      setOverride(c, w, l, userId, 'UNLOCKED', expiresAt, b.reason, w.weekStart)
+    for (const l of conflicts) setOverride(c, w, l, userId, 'UNLOCKED', expiresAt, b.reason, w.weekStart)
     return {
       userId,
       deadlineAt: s.deadlineAt,

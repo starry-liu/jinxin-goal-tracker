@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Store } from './db/connection.js'
 import type { Actor } from '../shared/types.js'
 export type Row = Record<string, any>
-export type Ctx = { db: Store; now: number; actor: Actor }
+export type Ctx = { db: Store; now: number; actor: Actor; termId?: number }
 export const hash = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex')
 export const iso = (n: number) => new Date(n).toISOString()
 export const snake = (k: string) => k.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase())
@@ -82,7 +82,17 @@ export const system: Actor = {
   isStudent: false,
   directorModules: [],
 }
-export const visible = "status='ACTIVE' AND is_student=1"
+export function defaultClass(db: Store) {
+  return (
+    db.one('select id from terms where is_current=1')?.id ??
+    db.one('select id from terms where activated_at is null and is_archived=0 order by id limit 1')?.id
+  )
+}
+export function classId(c: Ctx) {
+  return id(c.termId ?? defaultClass(c.db))
+}
+export const visible = (c: Ctx, t = c.termId) =>
+  `status='ACTIVE' AND id IN (SELECT user_id FROM term_members WHERE term_id=${id(t ?? classId(c))} AND is_student=1 AND (member_status='ACTIVE' OR (user_id=${c.actor.id} AND (member_status='GRADUATED' OR allow_exited_history=1))))`
 export function member(u: Row) {
   return { id: u.id, displayName: u.displayName, title: u.title, avatarBg: u.avatarBg }
 }
@@ -93,7 +103,8 @@ export const canInspectModule = (a: Actor, m: string) =>
 export const canReorderRoster = (a: Actor) => isSystemAdmin(a) || !!a.enabledDirectorModules?.length
 export function directors(c: Ctx, m: string) {
   return c.db.all<{ id: number; displayName: string }>(
-    "select u.id,display_name from users u join module_directors d on d.user_id=u.id where d.module_code=? and status='ACTIVE' and is_coach=0 order by u.id",
+    'select u.id,display_name from users u join active_class_directors d on d.user_id=u.id where d.term_id=? and d.module_code=? order by u.id',
+    classId(c),
     m,
   )
 }

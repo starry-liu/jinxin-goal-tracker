@@ -33,8 +33,8 @@ test('R2 reactivating a future term uses currently enabled modules and future ru
   await f.term(plus(7), plus(20))
   f.advance(1000)
   await f.post(admin + '/terms', { name: 'B', startDate: plus(28), endDate: plus(41), isCurrent: true })
-  await f.config({ isEnabled: true }, admin + '/modules/family')
-  await f.config({ planDeadlineTime: '11:00' })
+  await f.config({ termId:1,isEnabled: true }, admin + '/modules/family')
+  await f.config({ termId:1,planDeadlineTime: '11:00' })
   f.advance(1000)
   await f.put(admin + '/terms', { id: 1, isCurrent: true })
   const w = weeks(f.ctx, 1, 'career')[0]

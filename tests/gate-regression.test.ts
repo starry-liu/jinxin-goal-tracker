@@ -11,6 +11,7 @@ test('P0 仅激活学期启动考核，切走后补封已开展周，后续周�
     endDate: plus(27),
     isConfirmed: true,
   })
+  await f.post('/admin/terms/'+waiting.id+'/members',{userId:(await f.get('/auth/bootstrap',token)).user.id})
   expect(waiting.lifecycle).toBe('READY')
   const next = await f.post(admin + '/terms', {
     name: '另一学期',
@@ -186,6 +187,7 @@ test('P2 SQL 读取次数不随学员数量增长，CSV 区分未参与、已开
       createdAt: f.now,
       updatedAt: f.now,
     })
+    f.db.insert('term_members',{termId:1,userId:uid,isStudent:true,createdAt:f.now,updatedAt:f.now})
     f.db.insert('participation_periods', {
       termId: 1,
       moduleCode: 'career',

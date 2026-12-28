@@ -78,12 +78,19 @@ export async function fixture(transport: Transport = async () => 'SUCCESS', live
     return token
   }
   const student = async (username = 'Alice', extra: Row = {}) => {
-    const { id } = await post(admin + '/users', {
+    const { isStudent, isCoach = false, directorModules = [], termId = 1, ...profile } = extra
+    const { id } = await post(admin + '/accounts', {
       username,
       displayName: username,
       title: '销售',
       password: pass,
-      ...extra,
+      ...profile,
+    })
+    await post(admin + '/terms/' + termId + '/members', {
+      userId: id,
+      isStudent: isStudent ?? !isCoach,
+      isCoach,
+      directorModules,
     })
     const t = await login(username, pass)
     const userToken = (

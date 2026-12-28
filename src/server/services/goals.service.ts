@@ -96,7 +96,7 @@ export function target(c: Ctx, m: string, b: Row) {
     'FORBIDDEN',
     403,
   )
-  check(c.db.one('select id from users where ' + visible + ' and id=?', u), 'NOT_FOUND', 404)
+  check(c.db.one('select id from users where ' + visible(c) + ' and id=?', u), 'NOT_FOUND', 404)
   return u
 }
 function authorize(c: Ctx, b: Row, lock: import('../../shared/types.js').LayerLock, level: string) {

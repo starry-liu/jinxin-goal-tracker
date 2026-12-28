@@ -25,13 +25,14 @@ function network(c: Ctx, t: number) {
   const users = new Map(
     db
       .all(
-        "select id,display_name,avatar_bg,title,is_coach from users where status='ACTIVE' order by sort_order,id",
+        "select id,display_name,avatar_bg,title,is_coach from class_users where term_id=? and member_status='ACTIVE' and status='ACTIVE' order by sort_order,id",
+        t,
       )
       .map((x) => [x.id, x]),
   )
   const members = new Map<number, Set<string>>()
   for (const x of db.all(
-    `select p.user_id,p.module_code from participation_periods p join module_configs m using(module_code) join users u on u.id=p.user_id
+    `select p.user_id,p.module_code from participation_periods p join term_module_configs m using(term_id,module_code) join class_users u on u.id=p.user_id and u.term_id=p.term_id and u.member_status='ACTIVE'
  where p.term_id=? and u.status='ACTIVE' and u.is_student=1 and m.is_enabled=1 and p.starts_at<=? and (p.ends_at is null or p.ends_at>?)`,
     t,
     iso(now),
@@ -48,7 +49,8 @@ function network(c: Ctx, t: number) {
     check(eligible(u, m), 'FORBIDDEN', 403)
   }
   const directors = db.all(
-    'select user_id,module_code from module_directors join module_configs using(module_code) where is_enabled=1',
+    'select user_id,module_code from active_class_directors join term_module_configs using(term_id,module_code) where term_id=? and is_enabled=1',
+    t,
   )
   const pairs = db.all("select * from partner_pairs where term_id=? and status='ACTIVE'", t)
   const byUser = new Map<number, Row>()
@@ -379,8 +381,14 @@ function team(c: Ctx, t: number) {
   )
   let done = 0,
     total = 0
-  const students = db.all("select id from users where status='ACTIVE' and is_student=1")
-  for (const { moduleCode: m } of db.all('select module_code from module_configs where is_enabled=1')) {
+  const students = db.all(
+    "select id from class_users where term_id=? and member_status='ACTIVE' and status='ACTIVE' and is_student=1",
+    t,
+  )
+  for (const { moduleCode: m } of db.all(
+    'select module_code from term_module_configs where term_id=? and is_enabled=1',
+    t,
+  )) {
     const batch = loadLedger(c, t, m)
     for (const u of students)
       for (const x of ledger(c, t, m, u.id, false, batch).weeks) {
@@ -392,9 +400,9 @@ function team(c: Ctx, t: number) {
   }
   const moments = db
     .all(
-      `select x.*,u.display_name,u.avatar_bg from team_moments x join users u on x.user_id=u.id
+      `select x.*,u.display_name,u.avatar_bg from team_moments x join class_users u on x.user_id=u.id and x.term_id=u.term_id and u.member_status='ACTIVE'
  where x.term_id=? and x.withdrawn_at is null and u.status='ACTIVE' and u.is_student=1
- and (x.module_code is null or exists(select 1 from module_configs m where m.module_code=x.module_code and m.is_enabled=1)) order by x.id desc`,
+ and (x.module_code is null or exists(select 1 from term_module_configs m where m.term_id=x.term_id and m.module_code=x.module_code and m.is_enabled=1)) order by x.id desc`,
       t,
     )
     .map(({ goalJson, ...x }) => ({ ...x, goal: goalJson ? JSON.parse(goalJson) : null }))
@@ -457,13 +465,11 @@ export function communityRoutes(r: Register) {
   r('GET', requests, (c, b) => {
     allowOnly(b, ['termId'])
     const net = network(c, current(c, b))
-    return net
-      .requests()
-      .map((x) => ({
-        ...x,
-        requesterName: net.users.get(x.requesterId)?.displayName,
-        supporterName: net.users.get(x.supporterId)?.displayName,
-      }))
+    return net.requests().map((x) => ({
+      ...x,
+      requesterName: net.users.get(x.requesterId)?.displayName,
+      supporterName: net.users.get(x.supporterId)?.displayName,
+    }))
   })
   r('GET', requests + '/:id', (c, b, p) => support(c, b, id(p.id), true))
   r('PATCH', requests + '/:id', (c, b, p) => support(c, b, id(p.id)))

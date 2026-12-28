@@ -1,6 +1,53 @@
 import type { Store } from '../src/server/db/connection.js'
 // Test-only rewind to populate the pre-v4 schema using the fixture's actual business records.
+export function rewindV6(db: Store) {
+  // Project the explicitly chosen fixture class back to the columns used by v6.
+  const t = db.one('select id from terms where is_current=1')?.id
+  if (t) {
+    db.run(
+      'update users set is_student=m.is_student,is_coach=m.is_coach,sort_order=m.sort_order from term_members m where m.user_id=users.id and m.term_id=?',
+      t,
+    )
+    db.run(
+      'insert or ignore into module_directors(user_id,module_code,created_at) select user_id,module_code,created_at from term_module_directors where term_id=?',
+      t,
+    )
+    const cols = db
+      .all('pragma table_info(module_configs)')
+      .map((x) => x.name)
+      .filter((k) => k !== 'module_code')
+    db.run(
+      'update module_configs set ' +
+        cols.map((k) => k + '=m.' + k).join(',') +
+        ' from term_module_configs m where m.term_id=? and module_configs.module_code=m.module_code',
+      t,
+    )
+    db.run(
+      'insert or replace into module_prompts select module_code,prompts_enabled,goal_prompt,criteria_prompt,example,updated_at from term_module_prompts where term_id=?',
+      t,
+    )
+  }
+  for (const name of [
+    'class_users',
+    'current_directors',
+    'active_class_directors',
+    'current_module_configs',
+  ])
+    db.raw.exec('drop view ' + name)
+  for (const name of [
+    'term_member_events',
+    'term_module_directors',
+    'term_members',
+    'term_features',
+    'term_module_prompts',
+    'term_module_configs',
+    'migration_issues',
+  ])
+    db.raw.exec('drop table ' + name)
+  db.raw.exec('alter table week_goals drop column no_action_needed; pragma user_version=6')
+}
 export function rewindV5(db: Store) {
+  rewindV6(db)
   for (const table of [
     'support_requests',
     'partner_pairs',

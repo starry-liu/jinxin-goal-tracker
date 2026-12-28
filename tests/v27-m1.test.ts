@@ -94,7 +94,7 @@ test('M1-A v5 TP117 原库升级、复启、失败回滚、无默认文化和虚
   db.raw.exec('drop table goal_outcomes')
   for (let i = 0; i < 2; i++) {
     migrate(db, f.now)
-    expect(db.raw.pragma('user_version', { simple: true })).toBe(6)
+    expect(db.raw.pragma('user_version', { simple: true })).toBe(7)
     expect(read()).toEqual(old)
     expect(db.raw.pragma('foreign_key_check')).toEqual([])
     expect(db.raw.pragma('integrity_check', { simple: true })).toBe('ok')
@@ -157,6 +157,7 @@ test('M1-B 品牌、可选提示、学期隔离、自然日及里程碑不更改
   expect(first.journey).toEqual({ status: 'UPCOMING', currentDay: 0, totalDays: 7 })
   await f.put(culture, { milestones: [{ ...first.culture.milestones[0], title: '第一阶段' }] })
   await f.post(admin, { name: '下期', isConfirmed: true, startDate: plus(7), endDate: plus(13) })
+  await f.post('/admin/terms/2/members',{userId:(await f.get('/auth/bootstrap',token)).user.id})
   await f.put(admin + '/2/culture', { teamNickname: '二班', partnerLabel: '死党' })
   expect((await f.get('/auth/bootstrap?termId=2', token)).culture).toMatchObject({
     teamNickname: '二班',
@@ -195,6 +196,7 @@ test('M1-C 愿景仅本人，跨身份隔离、版本与切期只读', async () 
       expect(JSON.stringify(await f.get(base + '/panorama?userId=' + id, t))).not.toContain('私密愿景')
   }
   await f.post(admin, { name: '新期', isCurrent: true, startDate: plus(7), endDate: plus(13) })
+  await f.post('/admin/terms/2/members',{userId:id})
   expect((await f.get(vision, token)).content).toBe('')
   expect(await f.get(vision + '?termId=1', token)).toEqual(saved)
   expect(await f.put(vision, { termId: 1, revision: 1, content: '改' }, token, 409)).toBe(

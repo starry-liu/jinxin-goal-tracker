@@ -54,6 +54,7 @@ export interface Submission {
   isExempt: boolean
 }
 export interface Actor {
+  isReadOnly?: boolean
   id: number
   displayName: string
   title: string
@@ -698,6 +699,7 @@ export interface CultureContext {
   journey: { totalDays: number; currentDay: number; status: 'UPCOMING' | 'ACTIVE' | 'ENDED' } | null
 }
 export interface ModulePromptDTO {
+  revision?: number
   moduleCode: ModuleCode
   promptsEnabled: boolean
   goalPrompt: string
@@ -915,4 +917,37 @@ export interface SupportQueueDTO {
   warning: QueueCardDTO | null
   status: 'NEEDS_ACTION' | 'SUPPORT_ARRANGED' | 'COMPLETED'
   requests: Pick<SupportRequestDTO, 'id' | 'status' | 'responseKind' | 'viewedAt'>[]
+}
+
+export type MemberStatus = 'ACTIVE' | 'EXITED' | 'GRADUATED'
+export interface TermAccess {
+  termId: number | null
+  memberStatus: MemberStatus | null
+  isStudent: boolean
+  isCoach: boolean
+  directorModules: ModuleCode[]
+  enabledDirectorModules: ModuleCode[]
+  isReadOnly: boolean
+  allowExitedHistory: boolean
+  canAccess: boolean
+}
+export interface ClassFeatures {
+  termId: number
+  themeKey: 'INDIGO' | 'TEAL' | 'AMBER'
+  partnersEnabled: boolean
+  supportEnabled: boolean
+  momentsEnabled: boolean
+  reflectionsEnabled: boolean
+  journeyEnabled: boolean
+  revision: number
+}
+export interface ClassMemberInput {
+  userId: number
+  isStudent?: boolean
+  isCoach?: boolean
+  directorModules?: ModuleCode[]
+  memberStatus?: MemberStatus
+  allowExitedHistory?: boolean
+  sortOrder?: number
+  revision?: number
 }

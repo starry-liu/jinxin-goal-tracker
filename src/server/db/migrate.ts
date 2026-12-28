@@ -1,3 +1,4 @@
+import { restoreClasses } from './classes.js'
 import { readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import bcrypt from 'bcryptjs'
@@ -9,7 +10,7 @@ export function migrate(db: Store, now: number) {
   db.tx(() => {
     const v = db.raw.pragma('user_version', { simple: true })
     check(
-      v === 0 || v === 1 || v === 2 || v === 3 || v === 4 || v === 5 || v === 6,
+      v === 0 || v === 1 || v === 2 || v === 3 || v === 4 || v === 5 || v === 6 || v === 7,
       'UNSUPPORTED_DB_VERSION',
       500,
     )
@@ -44,8 +45,7 @@ export function migrate(db: Store, now: number) {
       }
       db.raw.pragma('user_version=6')
     }
-  })
-  db.tx(() => {
+
     for (const [key, value] of [
       ['brand_title', '尽心致胜 · LP 领袖行动'],
       ['brand_subtitle', 'Leadership Program'],
@@ -86,6 +86,11 @@ export function migrate(db: Store, now: number) {
         now,
       )
       db.insert('terms', { name: year + '年第' + (q + 1) + '季度', startDate, endDate, ...timestamps })
+    }
+    if (v < 7) {
+      db.raw.exec(readFileSync(new URL('./sql/007_v271.sql', import.meta.url), 'utf8'))
+      restoreClasses(db, now)
+      db.raw.pragma('user_version=7')
     }
   })
 }

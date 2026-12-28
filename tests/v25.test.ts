@@ -19,7 +19,7 @@ const review = week + '/review',
 const preview = second + '/copy-preview',
   apply = second + '/copy-apply'
 const director = { isStudent: false, directorModules: ['career'] }
-test.each([0, 1, 2, 3, 4])('v%i → v6 增量迁移、复启与外键', async (v) => {
+test.each([0, 1, 2, 3, 4])('v%i → v7 增量迁移、复启与外键', async (v) => {
   const f = await fixture(),
     db = new Store(join(f.dir, 'old'))
   try {
@@ -36,7 +36,7 @@ test.each([0, 1, 2, 3, 4])('v%i → v6 增量迁移、复启与外键', async (v
     migrate(db, f.now)
     const users = db.all('select * from users')
     migrate(db, f.now)
-    expect(db.raw.pragma('user_version', { simple: true })).toBe(6)
+    expect(db.raw.pragma('user_version', { simple: true })).toBe(7)
     expect(db.all('select * from users')).toEqual(users)
     expect(users).toHaveLength(1)
     expect(db.raw.pragma('foreign_key_check')).toEqual([])
@@ -56,8 +56,8 @@ test('v4 有数据升级保留成绩、触发器与用户', async () => {
     ['users', 'daily_tasks', 'week_submissions', 'weekly_snapshots', 'module_configs', 'week_rules'].map(
       (t) => f.db.all('select * from ' + t),
     )
-  const before = rows()
   rewindV5(f.db)
+  const before = rows()
   f.db.raw.exec('drop table weekly_followups;drop table weekly_reflections;pragma user_version=4')
   await f.restart()
   expect(rows()).toEqual(before)

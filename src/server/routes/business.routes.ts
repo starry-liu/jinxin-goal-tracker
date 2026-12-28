@@ -24,6 +24,7 @@ import {
   id,
   member,
   visible,
+  classId,
   type Ctx,
   type Row,
 } from '../core.js'
@@ -35,7 +36,9 @@ import { target, saveUpper, savePlan, toggle } from '../services/goals.service.j
 import { add, date } from '../services/calendar.service.js'
 import { mean, onTimeRate } from '../services/progress.service.js'
 function scope(c: Ctx, b: Row, m: string, write = false): TermDTO {
-  const cfg = found(c.db.one('select * from module_configs where module_code=?', m))
+  const cfg = found(
+    c.db.one('select * from term_module_configs where term_id=? and module_code=?', classId(c), m),
+  )
   if (!write) check(cfg.isEnabled, 'MODULE_DISABLED')
   if (write) {
     check(cfg.isEnabled, 'MODULE_DISABLED')
@@ -50,10 +53,9 @@ function scope(c: Ctx, b: Row, m: string, write = false): TermDTO {
 }
 function students(c: Ctx, m: string) {
   return c.db.all(
-    'select *,exists(select 1 from module_directors where module_code=? and user_id=users.id) as is_director from users where ' +
-      visible +
-      ' order by sort_order,id',
+    "select *,exists(select 1 from active_class_directors d where d.term_id=u.term_id and module_code=? and user_id=u.id) as is_director from class_users u where term_id=? and member_status='ACTIVE' and status='ACTIVE' and is_student=1 order by sort_order,id",
     m,
+    classId(c),
   )
 }
 function focus<T extends { weekStart: string }>(list: T[], now: number, selected?: string) {
@@ -64,7 +66,7 @@ function focus<T extends { weekStart: string }>(list: T[], now: number, selected
   )
 }
 function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
-  const user = member(found(c.db.one('select * from users where ' + visible + ' and id=?', u)))
+  const user = member(found(c.db.one('select * from users where ' + visible(c) + ' and id=?', u)))
   const inspect = canInspect(c.actor, m)
   check(c.actor.id === u || inspect, 'FORBIDDEN', 403)
   const t = scope(c, b, m),
@@ -342,7 +344,7 @@ export function businessRoutes(r: Register) {
       t = scope(c, b, m)
     const u = id(b.targetUserId ?? c.actor.id)
     check(u === c.actor.id || canInspect(c.actor, m), 'FORBIDDEN', 403)
-    found(c.db.one('select id from users where ' + visible + ' and id=?', u))
+    found(c.db.one('select id from users where ' + visible(c) + ' and id=?', u))
     // Only expose authorizations in the selected scope, never raw administrative log JSON.
     return c.db
       .all(
@@ -388,7 +390,7 @@ export function businessRoutes(r: Register) {
     const u = b.userId === undefined ? undefined : id(b.userId)
     if (u !== undefined) {
       check((c.actor.id === u && c.actor.isStudent) || canInspect(c.actor, m), 'FORBIDDEN', 403)
-      found(c.db.one('select id from users where ' + visible + ' and id=?', u))
+      found(c.db.one('select id from users where ' + visible(c) + ' and id=?', u))
     }
     return progressView(c, t, m, u)
   })
@@ -462,7 +464,7 @@ export function businessRoutes(r: Register) {
     if (selected === undefined && !c.actor.isStudent) {
       check(canInspect(c.actor, p.moduleCode), 'FORBIDDEN', 403)
       const first = found(
-        c.db.one('select id from users where ' + visible + ' order by sort_order,id limit 1'),
+        c.db.one('select id from users where ' + visible(c) + ' order by sort_order,id limit 1'),
       )
       return detail(c, b, p.moduleCode, first.id, true)
     }
@@ -597,7 +599,7 @@ export function businessRoutes(r: Register) {
           .at(-1),
       )
     const rows = c.db.all(
-      "select s.id snapshot_id,s.revision_no,s.user_id,s.user_display_name,json_extract(s.detail_json,'$.user.title') title,s.week_start_date,s.submission_final_status,s.week_total_tasks,s.week_done_tasks,s.week_progress,s.month_progress,s.term_progress,s.month_week_count,s.term_week_count,s.snapshot_at from effective_snapshots s join users u on u.id=s.user_id where u.status='ACTIVE' and u.is_student=1 and term_id=? and module_code=? and week_start_date=? order by u.sort_order,u.id",
+      "select s.id snapshot_id,s.revision_no,s.user_id,s.user_display_name,json_extract(s.detail_json,'$.user.title') title,s.week_start_date,s.submission_final_status,s.week_total_tasks,s.week_done_tasks,s.week_progress,s.month_progress,s.term_progress,s.month_week_count,s.term_week_count,s.snapshot_at from effective_snapshots s join class_users u on u.id=s.user_id and u.term_id=s.term_id where u.member_status='ACTIVE' and u.status='ACTIVE' and u.is_student=1 and s.term_id=? and module_code=? and week_start_date=? order by u.sort_order,u.id",
       t.id,
       p.moduleCode,
       w.weekStart,
