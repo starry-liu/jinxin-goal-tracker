@@ -34,7 +34,7 @@ export function ledger<Full extends boolean = true>(
     term.isArchived && saved.length ? JSON.parse(saved.at(-1)!.detailJson).weekKeys : [],
   )
   // Freeze the last recorded denominators for former students, without projecting obligations after exit.
-  const historic = !batch.activeStudents.has(u) && saved.length > 0 && !period
+  const historic = !batch.activeAtArchive.has(u) && saved.length > 0 && !period
   const resolve = full && ws.length ? policy(c, batch.ws, u) : null
   const director = !historic && enabled && term.isCurrent && isModuleDirector(c.actor, m)
   const cells = ws.map((w): Row => {
@@ -255,6 +255,7 @@ export function ledger<Full extends boolean = true>(
       }),
     }
   })
+  let lastSnapshot: Row | undefined
   for (const x of cells) {
     const included = cells.filter((y) => y.participating),
       month = included.filter((y) => y.yearMonth === x.yearMonth)
@@ -265,13 +266,16 @@ export function ledger<Full extends boolean = true>(
           weekProgress: y.weekNo <= x.weekNo ? y.weekProgress : 0,
         })),
       )
-    const snap = x.snapshot
-    x.participation.monthWeekCount = snap?.monthWeekCount ?? month.length
-    x.participation.termWeekCount = snap?.termWeekCount ?? included.length
+    // Carry only cumulative values forward. Never turn an absent week into a graded week.
+    if (x.snapshot) lastSnapshot = x.snapshot
+    const frozen = historic || !!x.snapshot
+    const monthSnapshot = lastSnapshot?.weekStartDate.startsWith(x.yearMonth) ? lastSnapshot : null
+    x.participation.monthWeekCount = frozen ? (monthSnapshot?.monthWeekCount ?? 0) : month.length
+    x.participation.termWeekCount = frozen ? (lastSnapshot?.termWeekCount ?? 0) : included.length
     x.progress = {
       weekProgress: x.weekProgress,
-      monthProgress: snap?.monthProgress ?? through(month),
-      termProgress: snap?.termProgress ?? through(included),
+      monthProgress: frozen ? (monthSnapshot?.monthProgress ?? null) : through(month),
+      termProgress: frozen ? (lastSnapshot?.termProgress ?? null) : through(included),
       weekDoneCount: x.done,
       weekTotalCount: x.total,
     }

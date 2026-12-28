@@ -15,7 +15,7 @@ function group<T>(items: T[], key: (item: T) => number) {
 // A request-local read model. Only the authorized target needs goal and action text.
 export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUsers = true) {
   const { db } = c,
-    term = found(db.one('select * from terms where id=?', t)) as TermDTO
+    term = found(db.one('select * from terms where id=?', t)) as TermDTO & { updatedAt: number }
   const ws = weeks(c, t, m)
   const filter = ' where term_id=? and module_code=?' + (allUsers ? '' : ' and user_id=?')
   const params = allUsers ? [t, m] : [t, m, target]
@@ -125,18 +125,25 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
     t,
     m,
   )?.isEnabled
-  const activeStudents = new Set(
-    db
-      .all(
-        `select id from class_users where term_id=? and is_student=1 and
-   ((status='ACTIVE' and member_status='ACTIVE') or (member_status='GRADUATED' and ?=1))`,
-        t,
-        Number(term.isArchived),
-      )
-      .map((x) => x.id),
-  )
+  // Graduation is a class role, not proof of participation in this particular module.
+  const activeAtArchive = new Set<number>()
+  if (term.isArchived) {
+    for (const event of db.all(
+      `select user_id,detail_json from term_member_events
+       where term_id=? and (action='MIGRATE' or action='GRADUATED') order by id`,
+      t,
+    )) {
+      const detail = JSON.parse(event.detailJson)
+      // Older archives have only the closing timestamp. Manual graduation never qualifies.
+      const atClose = detail.reason === 'ARCHIVE' || detail.memberStatus === 'GRADUATED'
+      const participated = detail.activeModules?.includes(m) ??
+        (periods.get(event.userId)?.at(-1)?.endsAt === term.updatedAt)
+      if (atClose && participated) activeAtArchive.add(event.userId)
+      else activeAtArchive.delete(event.userId)
+    }
+  }
   return {
-    activeStudents,
+    activeAtArchive,
     term,
     ws,
     snapshots,

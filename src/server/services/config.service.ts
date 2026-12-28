@@ -377,7 +377,7 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
       status=case when status='PENDING' then 'SKIPPED' else status end,
       payload_json=json_set(payload_json,'$.invalidationReason','班级已切换'),
       next_try_at=null,error_msg=case when status='PENDING' then '班级已切换' else error_msg end
-      where term_id=? and notify_type<>'TEST' and invalidated_at is null and status<>'SUCCESS'`,
+      where term_id=? and invalidated_at is null and status<>'SUCCESS'`,
       iso(now),
       iso(now),
       current!.id,
@@ -415,9 +415,9 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     syncParticipants(c, termId)
   }
   if (isArchived) {
+    graduateClass(c, termId, graduatingStudents)
     db.run('delete from participation_periods where term_id=? and starts_at=?', termId, iso(now))
     db.update('participation_periods', { endsAt: now }, 'term_id=? and ends_at is null', termId)
-    graduateClass(c, termId, graduatingStudents)
     // Keep every planned week. Frozen snapshots supply the participant-specific denominator.
   }
   audit(c, 'TERM_SAVE', 'term', termId, {

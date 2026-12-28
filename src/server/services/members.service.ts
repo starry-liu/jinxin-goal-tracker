@@ -217,11 +217,23 @@ export function graduateClass(c: Ctx, t: number, students: Row[]) {
     iso(now),
     t,
   )
+  // Capture actual participation before archive closes the intervals, even for same-ms exits.
+  const activeModules = new Map<number, string[]>()
+  for (const p of db.all(
+    'select user_id,module_code from participation_periods where term_id=? and ends_at is null and starts_at<=?',
+    t,
+    iso(now),
+  )) {
+    const codes = activeModules.get(p.userId) ?? []
+    codes.push(p.moduleCode)
+    activeModules.set(p.userId, codes)
+  }
   for (const student of students) {
     const detail = {
       termId: t,
       userId: student.id,
       reason: 'ARCHIVE',
+      activeModules: activeModules.get(student.id) ?? [],
       before: 'ACTIVE',
       after: 'GRADUATED',
       revision: student.revision + 1,

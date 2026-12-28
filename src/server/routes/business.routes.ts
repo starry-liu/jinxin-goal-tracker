@@ -186,6 +186,8 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
         isFuture: x.isFuture,
         weekProgress: x.weekProgress,
         progress: x.progress,
+        monthWeekCount: x.participation.monthWeekCount,
+        termWeekCount: x.participation.termWeekCount,
         dueDone: x.dueDone,
         dueTotal: x.dueTotal,
         dueProgress: x.dueProgress,

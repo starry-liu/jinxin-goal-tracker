@@ -103,13 +103,15 @@ class_users 只从成员表取班内角色和排序。active_class_directors 联
 ### 5.2 正式人口和实时人口
 
 - /reports/:moduleCode 下 panorama、summary、export.csv、snapshots（含 format=csv）、outcomes、outcomes/export 默认 scope=history。取本班有效学员、归档毕业学员及本板块实际产生过快照的人员并集。scope=active 仅取账号启用且 ACTIVE 的本班学员。快照清单以指定封存周 effective_snapshots 为准，姓名岗位优先取封存值。退班、停用和换岗者不会新增后续参与周，已退出者的历史累计与分母沿用最后有效快照；正常提前归档仍保留原冻结日历。
+- 归档关闭参与区间前，自动毕业事件记录当时实际参训的板块 activeModules。既有归档无该字段时按毕业来源与参与区间结束时间核对。提前结束参训者的后续周仍显示未参与，单周明细与 summary 中的 termWeekCount、monthWeekCount 及对应累计值取截至所选周的最后有效快照。月累计不跨月延续，无该月快照时月分母为 0、进度为 null。
+- 成果报表、成果 CSV 与伙伴共享只纳入正式提交的未封存周承诺，已封周取有效快照。L1、L2 不依赖周提交。转岗为教练或纯总监后，可凭本班本板块封存记录读取本人成果流水，不恢复学员写入或共享资格。
 - 统计返回 scope、asOfDate（北京时间）、notice。全景和汇总的 user 及快照行带 memberStatus、accountStatus，封存周 revisionNo=0 为原件，正数为有效修订版。成果明细按层级分列，周目标可追溯封存修订版。导出附同口径说明，仍需原导出权限。复盘、愿景、证据和支持私信不进入 CSV。
 - 工作台切换栏、roster、support-queue、实时催报只按在班名单。拥有封存成绩的历史人员可由授权督导按 ID 调阅。没有封存证据且已失格的人员不因曾有参与区间自动进入正式名单。
 
 ### 5.3 按班机器人
 
 - 管理员 POST /admin/terms/:termId/modules/:moduleCode/test-webhook，或 POST /admin/modules/:moduleCode/test-webhook 并在正文给 termId。channel 为 STUDENT_GROUP 或 DIRECTOR_GROUP，可传临时 webhookUrl，省略使用指定班配置。返回 id、termId、batch、status。临时地址只在内存使用，不落日志，失效后需重新测试。
-- GET /admin/notifications 支持 termId、moduleCode、status、channel 组合过滤，增加 termName 与 invalidationReason。切班使未完成的旧班业务事件失效。换群仅使变更渠道的旧投递失效，未变渠道保留原 webhookVersion 并记录核准延续的 validatedVersion。队列领取、失败重试及人工补发再次比对版本、机器人地址摘要与业务事件，无法验证版本的旧投递禁止重放。SENDING 保留真实回执，失效 UNKNOWN 可登记核对结论但不会重发。跨班共用物理机器人仍共用同一个 60 秒 20 次配额。
+- GET /admin/notifications 支持 termId、moduleCode、status、channel 组合过滤，增加 termName 与 invalidationReason。切班时旧班待发的业务通知和 TEST 均跳过，保留在途真实回执。其他班排队的测试和新发起的测试不受影响。换群仅使变更渠道的旧投递失效，未变渠道保留原 webhookVersion 并记录核准延续的 validatedVersion。队列领取、失败重试及人工补发再次比对版本、机器人地址摘要与业务事件，无法验证版本的旧投递禁止重放。SENDING 保留真实回执，失效 UNKNOWN 可登记核对结论但不会重发。跨班共用物理机器人仍共用同一个 60 秒 20 次配额。
 - tests/v271-m2.test.ts 使用隔离 SQLite、注入时钟和模拟发送器验证双班反向角色、本人档案、历史人口、测试群和限流、在途换群、版本不符及重启静默补封。未连接真实企微或生产库。
 
 ## 6. M3 接口契约（后续验收）

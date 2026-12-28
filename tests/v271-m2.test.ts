@@ -362,3 +362,145 @@ test('地址相同但版本陈旧时，领取与人工重试均不得放行', as
   )
   expect(sent).toEqual([hook])
 })
+
+test.each([5, 84])('A2 B1/A4/A3/C1 第 %i 天归档，五类提前结束者保留个人冻结累计', async (day) => {
+  const { f, id, token } = await ready()
+  const grad = await f.student('Grad'),
+    exit = await f.student('Exit'),
+    coach = await f.student('Coach'),
+    director = await f.student('Director')
+  const former = [{ id, token }, grad, exit, coach, director]
+  f.set(start, '08:00')
+  for (const student of former) await f.toggle(student.token, await f.submit(student.token))
+  f.set(plus(5))
+  await f.get(members)
+  const original = f.db.all('select * from weekly_snapshots order by id')
+  expect(original).toHaveLength(5)
+  await f.patch('/admin/accounts/' + id, { status: 'DISABLED' })
+  await change(f, grad.id, { memberStatus: 'GRADUATED' })
+  await change(f, exit.id, { memberStatus: 'EXITED', allowExitedHistory: true })
+  await change(f, coach.id, { isCoach: true })
+  await change(f, director.id, { isStudent: false, directorModules: ['career'] })
+  const query = '?termId=1&weekStart=' + plus(7)
+  const verify = async () => {
+    const rows = (await f.get(reports + '/panorama' + query)).rows
+    expect(rows).toHaveLength(5)
+    const counts = { termWeekCount: 12, monthWeekCount: 3 }
+    const progress = { termProgress: 1.7, monthProgress: 6.7 }
+    const focus = { participating: false, progress, ...counts }
+    for (const row of rows) {
+      expect(row.termStat).toMatchObject({ totalWeeks: 12, progress: 1.7 })
+      expect(row.months[0]).toMatchObject({ totalWeeks: 3, progress: 6.7 })
+      expect(row.months[1]).toMatchObject({ totalWeeks: 0, progress: null })
+      expect(row.weeks.slice(1).every((w: Row) => !w.participating)).toBe(true)
+      expect(row.focusWeek).toMatchObject(focus)
+      expect(row.weeks[3]).toMatchObject({
+        termWeekCount: 12,
+        monthWeekCount: 0,
+        progress: { termProgress: 1.7, monthProgress: null },
+      })
+    }
+    for (const row of (await f.get(reports + '/summary' + query)).rows)
+      expect(row).toMatchObject(focus)
+    const cell = { progress, participation: counts }
+    expect(await f.get(reports + '/students/' + exit.id + '/detail' + query)).toMatchObject(cell)
+    expect((await f.get(base + '/panorama' + query, exit.token)).weeks[1]).toMatchObject(cell)
+    const csv = await f.get(reports + '/export.csv' + query)
+    expect(csv.split('"1.7%","12","6.7%"')).toHaveLength(6)
+    expect(csv).not.toContain('待开启(0%)')
+    expect(f.db.all('select * from weekly_snapshots order by id')).toEqual(original)
+  }
+  await verify()
+  f.set(plus(day))
+  await f.put(terms, { id: 1, isArchived: true })
+  await verify()
+  await f.restart()
+  await verify()
+})
+
+test.each([false, true])(
+  'A2 A1 未来周承诺仅正式提交后进入正式统计、导出与伙伴共享，提交=%s',
+  async (submit) => {
+    const { f, id, token } = await ready()
+    const peer = await f.student('Buddy')
+    const p = await f.post(pair, { inviteeId: peer.id }, token)
+    await f.patch(pair + '/' + p.id, { action: 'ACCEPT', revision: 1 }, peer.token)
+    f.set(start, '08:00')
+    await f.submit(token)
+    const w = plus(14),
+      path = base + '/week/' + w,
+      goal = { content: '第三周独立目标', successCriteria: '草稿达成标准', sharedWithPartner: true }
+    const draft = await f.put(path + '/goals', { termId: 1, revision: 0, weekGoals: [goal] }, token)
+    expect((await f.read(token, w)).weekGoals[0]).toMatchObject(goal)
+    const check = async (count: number) => {
+      const result = await f.get(reports + '/outcomes?termId=1&userId=' + id)
+      expect(result.groups.find((x: Row) => x.periodKey === w).totalGoals).toBe(count)
+      const csv = await f.get(reports + '/outcomes/export?termId=1')
+      for (const text of [goal.content, goal.successCriteria]) {
+        expect(JSON.stringify(result).includes(text)).toBe(!!count)
+        expect(csv.includes(text)).toBe(!!count)
+      }
+    }
+    await check(0)
+    expect(JSON.stringify(await f.get(pair + '/shared', peer.token))).not.toContain(goal.content)
+    if (submit) {
+      f.set(w, '08:00')
+      await f.submit(token, w, {
+        weekGoals: [{ ...goal, id: draft.weekGoals[0].id, clientId: 'g' }],
+      })
+      await check(1)
+      expect(JSON.stringify(await f.get(pair + '/shared', peer.token))).toContain(goal.content)
+    } else {
+      f.set(plus(5))
+      await f.get(members)
+      await change(f, id, { memberStatus: 'EXITED' })
+      await check(0)
+      await f.put(terms, { id: 1, isArchived: true })
+      await f.restart()
+      await check(0)
+    }
+  },
+)
+
+test.each([{ isCoach: true }, { isStudent: false, directorModules: ['career'] }])(
+  'A2 A2 转岗 %j 本人成果流水只读',
+  async (role) => {
+    const { f, id, token } = await ready()
+    f.set(start, '08:00')
+    const sub = await f.submit(token)
+    const goal = { termId: 1, goalLevel: 'L1', goalId: sub.termGoals[0].id }
+    const url = base + '/outcomes'
+    await f.put(url, { ...goal, revision: 0, outcomeStatus: 'PARTIAL' }, token)
+    f.set(plus(5))
+    await f.get(members)
+    await change(f, id, role)
+    expect(
+      (await f.get(url + '/history?termId=1&goalLevel=L1&goalId=' + goal.goalId, token)).versions,
+    ).toMatchObject([{ outcomeStatus: 'PARTIAL' }])
+    await f.put(url, { ...goal, revision: 1, outcomeStatus: 'ACHIEVED' }, token, 403)
+    await f.patch(base + '/sharing', { ...goal, kind: 'GOAL', sharedWithPartner: true }, token, 403)
+  },
+)
+
+test('A2 C2 切班取消旧班未发 TEST，保留预备班测试', async () => {
+  const sent: string[] = []
+  const f = await fixture(async (url) => {
+    sent.push(url)
+    return 'SUCCESS'
+  })
+  await f.init()
+  await f.term()
+  await prepare(f)
+  await f.config({ studentWebhookUrl: hook })
+  await f.config({ studentWebhookUrl: hook + 'b' }, prep)
+  await f.post(mod + '/test-webhook', { channel })
+  await f.post(prep + '/test-webhook', { channel })
+  await f.put(terms, { id: 2, isCurrent: true })
+  await f.scheduler.queue.drain()
+  expect(sent).toEqual([hook + 'b'])
+  expect(
+    f.db.one(
+      "select status,invalidated_at from notification_logs where term_id=1 and notify_type='TEST'",
+    ),
+  ).toMatchObject({ status: 'SKIPPED', invalidatedAt: expect.anything() })
+})

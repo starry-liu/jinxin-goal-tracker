@@ -49,10 +49,11 @@ export function commitments(c: Ctx, termId: number, moduleCode: string, userId?:
   for (const g of load('select s.* from term_goals s')) put(g.userId, 'L1', '', g)
   for (const g of load('select s.* from month_goals s')) put(g.userId, 'L2', g.yearMonth, g)
   for (const g of load(
-    `select g.*,s.user_id,s.week_start_date,w.sealed_at from week_submissions s join week_goals g on g.submission_id=s.id join week_rules w on w.term_id=s.term_id and w.module_code=s.module_code and w.week_start_date=s.week_start_date`,
+    `select g.*,s.user_id,s.week_start_date,s.submitted_at,w.sealed_at from week_submissions s join week_goals g on g.submission_id=s.id join week_rules w on w.term_id=s.term_id and w.module_code=s.module_code and w.week_start_date=s.week_start_date`,
   )) {
-    if (g.sealedAt == null) put(g.userId, 'L3', g.weekStartDate, g)
-    else shares.set(key(g.userId, 'L3', g.weekStartDate, g.id), g.sharedWithPartner)
+    if (g.sealedAt == null) {
+      if (g.submittedAt != null) put(g.userId, 'L3', g.weekStartDate, g)
+    } else shares.set(key(g.userId, 'L3', g.weekStartDate, g.id), g.sharedWithPartner)
   }
   const where = ' where term_id=? and module_code=?' + (userId == null ? '' : ' and user_id=?')
   for (const r of c.db.all('select * from snapshot_goal_shares' + where, ...args))

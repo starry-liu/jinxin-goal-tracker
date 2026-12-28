@@ -377,6 +377,8 @@ export interface ReportKpiDTO extends WeeklyChartDTO {
   reasonBreakdown: Record<string, number>
 }
 export interface ReportWeekDTO extends CellDTO, Omit<Submission, 'requiredDates' | 'unlockReason'> {
+  monthWeekCount: number
+  termWeekCount: number
   submissionFinalStatus: string | null
   canViewDetail: boolean
   canUnlock: boolean

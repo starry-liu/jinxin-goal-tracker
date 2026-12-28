@@ -126,8 +126,9 @@ function locate(b: Row): GoalLocator {
 }
 function subject(c: Ctx, m: string, t: number, b: Row, write: boolean): GoalScope {
   const userId = id(b.targetUserId ?? b.userId ?? c.actor.id)
-  if (userId === c.actor.id) check(c.actor.isStudent, 'FORBIDDEN', 403)
-  else
+  if (userId === c.actor.id) {
+    if (write) check(c.actor.isStudent, 'FORBIDDEN', 403)
+  } else
     check(
       write ? isModuleDirector(c.actor, m) && b.targetUserId != null : canInspectModule(c.actor, m),
       'FORBIDDEN',
@@ -205,7 +206,7 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
       collect(w.termGoals, 'L1', '', false)
       collect(w.monthGoals, 'L2', w.yearMonth, false)
     }
-    collect(w.weekGoals, 'L3', w.weekStart, !w.isSealed)
+    if (self || w.isSealed || w.submitted) collect(w.weekGoals, 'L3', w.weekStart, !w.isSealed)
   }
   // Backing rows can store sharing flags, never restore a superseded sealed goal.
   for (const sub of batch.submissions.get(u) ?? []) {
