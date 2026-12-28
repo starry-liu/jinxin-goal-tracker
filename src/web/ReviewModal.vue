@@ -2,7 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import axios from 'axios'
 import Modal from './Modal.vue'
-import { statuses, type ReviewContext } from './reviews'
+import Feedback from './Feedback.vue'
+import { feedbackLabels, additional, statuses, type ReviewContext } from './reviews'
 import { useSession, request, toast, problem, dateTime } from './session'
 import type { ReviewDTO, FollowupDTO, FollowupStatus } from '../shared/types'
 const { context: c } = defineProps<{ context: ReviewContext }>()
@@ -37,13 +38,22 @@ const blocked = computed(() => invalid.value || busy.value || conflict.value || 
 const data = ref<ReviewDTO>(),
   summary = ref(''),
   blockers = ref(''),
+  discoveries = ref(''),
   nextAdjustments = ref('')
 const editing = ref<FollowupDTO>(),
   content = ref(''),
   status = ref<FollowupStatus>('COMMENT')
+const fields = ref({ observation: '', appreciation: '', question: '', suggestedNextStep: '' }),
+  checkin = ref('')
+const written = computed(
+  () => !!content.value.trim() || Object.values(fields.value).some((x) => x.trim()),
+)
 function edit(item?: FollowupDTO) {
   editing.value = item
-  content.value = item?.content ?? ''
+  content.value = item ? additional(item) : ''
+  for (const k of Object.keys(fields.value) as (keyof typeof feedbackLabels)[])
+    fields.value[k] = item?.[k] || ''
+  checkin.value = item?.nextCheckinDate || ''
   status.value = item?.followupStatus ?? 'COMMENT'
 }
 // 草稿版本只随首次读取或本人成功保存的心得推进，不能取自评语回执。
@@ -51,6 +61,7 @@ const reflectionRevision = ref(0)
 function bindReflection(r: ReviewDTO) {
   reflectionRevision.value = r.reflection?.revision ?? 0
   summary.value = r.reflection?.summary ?? ''
+  discoveries.value = r.reflection?.discoveries || ''
   blockers.value = r.reflection?.blockers ?? ''
   nextAdjustments.value = r.reflection?.nextAdjustments ?? ''
 }
@@ -70,6 +81,7 @@ async function run(action: 'read' | 'reflect' | 'comment') {
         termId,
         summary: summary.value,
         blockers: blockers.value,
+        discoveries: discoveries.value,
         nextAdjustments: nextAdjustments.value,
         revision: reflectionRevision.value,
       })
@@ -77,7 +89,13 @@ async function run(action: 'read' | 'reflect' | 'comment') {
       toast('本周心得复盘已保存')
     } else {
       const item = editing.value
-      const payload = { termId, content: content.value, followupStatus: status.value }
+      const payload = {
+        termId,
+        ...fields.value,
+        nextCheckinDate: checkin.value || null,
+        content: content.value,
+        followupStatus: status.value,
+      }
       const response = item
         ? await request<ReviewDTO>(base + '/followups/' + item.id, 'PATCH', {
             ...payload,
@@ -134,7 +152,7 @@ void run('read')
         </h4>
         <template v-if="self">
           <label class="block"
-            >本周收获与心得<textarea
+            >本周我创造了什么成果？<textarea
               v-model="summary"
               class="field"
               maxlength="2000"
@@ -143,7 +161,7 @@ void run('read')
             />
           </label>
           <label class="block"
-            >卡点与未完成原因<textarea
+            >我的行动与承诺还有什么差距？<textarea
               v-model="blockers"
               class="field"
               maxlength="1000"
@@ -151,7 +169,14 @@ void run('read')
             />
           </label>
           <label class="block"
-            >下周改进与行动调整<textarea
+            >我发现了哪些可以改变的行为或方法？<textarea
+              class="field"
+              maxlength="1000"
+              :readonly="busy"
+              v-model="discoveries"
+            /></label
+          ><label class="block"
+            >下周我选择采取什么行动、需要哪些支持？<textarea
               v-model="nextAdjustments"
               class="field"
               maxlength="1000"
@@ -176,9 +201,10 @@ void run('read')
         >
           <strong v-if="conflict">服务器最新保存的心得 · 请与上方草稿对比</strong>
           <template v-if="data.reflection">
-            <p>本周收获与心得 · {{ data.reflection.summary }}</p>
-            <p>卡点与未完成原因 · {{ data.reflection.blockers || '—' }}</p>
-            <p>下周改进与行动调整 · {{ data.reflection.nextAdjustments || '—' }}</p>
+            <p>本周我创造了什么成果？ · {{ data.reflection.summary }}</p>
+            <p>我的行动与承诺还有什么差距？ · {{ data.reflection.blockers || '—' }}</p>
+            <p>我发现了哪些可以改变的行为或方法？ {{ data.reflection.discoveries || '—' }}</p>
+            <p>下周我选择采取什么行动、需要哪些支持？ · {{ data.reflection.nextAdjustments || '—' }}</p>
           </template>
           <p v-else>该学员本周暂未填写心得复盘</p>
         </div>
@@ -201,14 +227,14 @@ void run('read')
           <button
             type="button"
             v-if="f.canEdit && comment && !editing"
-            :disabled="blocked || !!content.trim()"
+            :disabled="blocked || written || !!checkin"
             class="btn"
             @click="edit(f)"
           >
             ✎ 编辑
           </button>
         </div>
-        <p class="whitespace-pre-wrap text-sm">{{ f.content }}</p>
+        <Feedback :item="f" />
         <p class="text-slate-500">
           {{ dateTime(f.createdAt) }}
           <span v-if="f.revision > 1">已编辑 · {{ dateTime(f.updatedAt) }}</span>
@@ -223,6 +249,13 @@ void run('read')
               <option v-for="(name, key) in statuses" :key="key" :value="key">{{ name }}</option>
             </select></label
           >
+          <label class="block" v-for="(label, k) in feedbackLabels" :key="k"
+            >{{ label
+            }}<textarea class="field" maxlength="1000" rows="2" :readonly="busy" v-model="fields[k]" />
+          </label>
+          <label class="block"
+            >后续沟通日期<input class="field" type="date" v-model="checkin" :readonly="busy"
+          /></label>
           <label class="block"
             >跟进评语<textarea
               class="field"
@@ -232,12 +265,7 @@ void run('read')
               placeholder="仅系统内可见，不推送企微群"
             />
           </label>
-          <button
-            type="button"
-            class="primary"
-            :disabled="blocked || !content.trim()"
-            @click="run('comment')"
-          >
+          <button type="button" class="primary" :disabled="blocked || !written" @click="run('comment')">
             {{ editing ? '保存评语修改' : '新增跟进评语' }}
           </button>
           <button type="button" v-if="editing" class="btn ml-2" :disabled="busy" @click="edit()">

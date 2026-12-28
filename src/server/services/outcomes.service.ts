@@ -136,8 +136,16 @@ function subject(c: Ctx, m: string, t: number, b: Row, write: boolean): GoalScop
   return { termId: t, moduleCode: m, userId }
 }
 export function outcomeHistory(c: Ctx, m: string, t: number, b: Row) {
-  const s = subject(c, m, t, b, false),
-    g = locate(b)
+  const s = subject(c, m, t, b, false)
+  if (b.archived === '1') {
+    return c.db.all(
+      `select goal_level, period_key, goal_id, goal_content_snapshot, goal_deleted_at
+       from goal_outcomes where term_id=? and module_code=? and user_id=?
+       and goal_deleted_at is not null order by goal_deleted_at desc, goal_id desc`,
+      ...scopeKeys(s),
+    )
+  }
+  const g = locate(b)
   const args = locatorKeys(s, g)
   const head = found(c.db.one('select * from goal_outcomes where ' + goalWhere, ...args))
   return {

@@ -1,11 +1,11 @@
 import { onBeforeUnmount, ref, shallowRef } from 'vue'
-import type { MemberDTO, FollowupStatus } from '../shared/types'
+import type { FollowupDTO, MemberDTO, FollowupStatus } from '../shared/types'
 import { useSession } from './session'
 
 export const statuses: Record<FollowupStatus, string> = {
-  COMMENT: '常规点评',
-  FOLLOWING: '待继续跟进',
-  RESOLVED: '已跟进闭环',
+  COMMENT: '支持与反馈',
+  FOLLOWING: '待继续支持',
+  RESOLVED: '已完成本次跟进',
 }
 type WeekRef = { participating?: boolean; weekStart: string; weekLabel: string }
 export type ReviewContext = WeekRef & {
@@ -33,4 +33,17 @@ export function useReview(refresh: () => void) {
       refresh,
     }
   }
+}
+export const feedbackLabels = {
+  observation: '观察事实',
+  appreciation: '欣赏/肯定',
+  question: '启发提问',
+  suggestedNextStep: '学员可选择的下一步',
+}
+export function additional(f: FollowupDTO) {
+  const lines = Object.keys(feedbackLabels)
+    .map((k) => f[k as keyof typeof feedbackLabels])
+    .filter(Boolean)
+    .join('\n')
+  return f.content === Array.from(lines).slice(0, 2000).join('') ? '' : f.content
 }

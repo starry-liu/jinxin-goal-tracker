@@ -16,6 +16,9 @@ import {
   problem,
 } from './session'
 import type { WorkbenchPanoramaDTO as Board, GoalDTO } from '../shared/types'
+import ArchivedOutcomes from './ArchivedOutcomes.vue'
+import Vision from './Vision.vue'
+import OutcomeButton from './OutcomeButton.vue'
 import Roster from './Roster.vue'
 import LayerState from './LayerState.vue'
 import LockPanel from './LockPanel.vue'
@@ -188,6 +191,7 @@ function step(delta: number) {
 function key(e: KeyboardEvent) {
   if (
     !s.inspect ||
+    s.personal ||
     e.altKey ||
     e.metaKey ||
     e.ctrlKey ||
@@ -250,7 +254,7 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
   >
     <div
       class="bg-white rounded-xl border border-indigo-200/90 shadow-sm px-3.5 py-2.5 space-y-2"
-      v-if="s.inspect"
+      v-if="s.inspect && !s.personal"
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
@@ -424,13 +428,15 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
         </div>
       </div>
       <div class="px-4 py-2.5 bg-white flex flex-wrap items-center justify-between gap-2.5">
+        <ArchivedOutcomes :key="target.id" :user-id="target.id" />
+        <Vision v-if="self && s.personal" :term-id="termId" />
         <div class="flex-1 min-w-[260px]">
           <div class="flex items-center gap-2 mb-1.5">
             <span class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900"
               ><span
                 class="w-5 h-5 rounded bg-slate-900 text-white text-[11px] flex items-center justify-center"
                 >总</span
-              >本学期总目标 (第一级 · {{ board.termGoals.length }}/5 条)</span
+              >本期成果承诺 (第一级 · {{ board.termGoals.length }}/5 条)</span
             >
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -442,7 +448,17 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
               <span
                 class="px-1.5 py-0.2 rounded bg-slate-800 text-white font-bold text-[10px] shrink-0 mt-0.5"
                 >总目标 {{ i + 1 }}</span
-              ><span class="font-medium leading-relaxed">{{ g.content }}</span>
+              >
+              <div class="min-w-0">
+                <span class="font-medium leading-relaxed">{{ g.content }}</span
+                ><OutcomeButton
+                  level="L1"
+                  :goal="g"
+                  :user-id="target.id"
+                  :invalid="unavailable"
+                  @refresh="load(target.id)"
+                />
+              </div>
             </div>
             <div v-if="!board.termGoals.length" class="text-xs text-rose-600 py-1">
               暂未设定本学期总目标（正式提交前必填）
@@ -600,14 +616,20 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
               总监修改 / 补录 {{ month(m.yearMonth) }}目标
             </button>
             <div class="flex flex-wrap items-center gap-1.5 flex-1">
-              <span class="text-[11px] font-bold text-slate-600 shrink-0"
-                >{{ month(m.yearMonth) }}目标：</span
+              <span class="text-[11px] font-bold text-slate-600 shrink-0">本月成果承诺</span
               ><span
                 v-for="(g, i) in m.monthGoals"
                 :key="g.id"
-                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-100 text-xs text-slate-800 shadow-sm"
-                ><strong class="text-indigo-700">M{{ i + 1 }}.</strong>{{ g.content }}</span
-              >
+                class="inline-flex flex-wrap max-w-full items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-100 text-xs text-slate-800 shadow-sm"
+                ><strong class="text-indigo-700">M{{ i + 1 }}.</strong>{{ g.content
+                }}<OutcomeButton
+                  level="L2"
+                  :period="m.yearMonth"
+                  :goal="g"
+                  :user-id="target.id"
+                  :invalid="unavailable"
+                  @refresh="load(target.id)"
+              /></span>
               <span class="text-xs text-slate-400 italic" v-if="!m.monthGoals.length"
                 >暂未设定 {{ month(m.yearMonth) }}目标</span
               ><button

@@ -25,7 +25,7 @@ function network(c: Ctx, t: number) {
   const users = new Map(
     db
       .all(
-        "select id,display_name,avatar_bg,is_coach from users where status='ACTIVE' order by sort_order,id",
+        "select id,display_name,avatar_bg,title,is_coach from users where status='ACTIVE' order by sort_order,id",
       )
       .map((x) => [x.id, x]),
   )
@@ -406,7 +406,9 @@ function team(c: Ctx, t: number) {
     termName: term.name,
     actions: { total, done, progress: total ? Math.round((done * 1000) / total) / 10 : null },
     moments,
-    partner: partner ? person(net!.users.get(partner.id)!) : null,
+    partner: partner
+      ? { ...person(net!.users.get(partner.id)!), title: net!.users.get(partner.id)!.title }
+      : null,
   }
 }
 
@@ -454,7 +456,14 @@ export function communityRoutes(r: Register) {
   r('POST', requests, (c, b) => support(c, b))
   r('GET', requests, (c, b) => {
     allowOnly(b, ['termId'])
-    return network(c, current(c, b)).requests()
+    const net = network(c, current(c, b))
+    return net
+      .requests()
+      .map((x) => ({
+        ...x,
+        requesterName: net.users.get(x.requesterId)?.displayName,
+        supporterName: net.users.get(x.supporterId)?.displayName,
+      }))
   })
   r('GET', requests + '/:id', (c, b, p) => support(c, b, id(p.id), true))
   r('PATCH', requests + '/:id', (c, b, p) => support(c, b, id(p.id)))
@@ -503,6 +512,7 @@ export function supportQueue(c: Ctx, data: import('../../shared/types.js').Repor
         overdue,
         done: w.done,
         total: w.total,
+        following: following.has(user.id),
         warning: warning ?? null,
         status: completed ? 'COMPLETED' : arranged ? 'SUPPORT_ARRANGED' : 'NEEDS_ACTION',
         requests: mine.map((x) => ({

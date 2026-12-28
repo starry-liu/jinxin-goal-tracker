@@ -357,6 +357,7 @@ try {
   await click('退出登录')
   step('学员四级目标、未到月、周草稿、正式提交')
   await login('lin')
+  await link(/总报表/)
   await btn(/感召模块/).click()
   await text('感召模块暂未开放')
   // Delay a real response so the next module wins even when it arrives first.
@@ -410,7 +411,7 @@ try {
     await text('回访客户' + d)
   }
   await text(/每日行动 5\/5天/)
-  await btn('✓ 正式提交', row).click()
+  await btn('确认本周承诺（正式提交）', row).click()
   await confirm('确认正式提交')
   const today = page.getByLabel('打卡任务 回访客户一')
   await today.check()
@@ -518,6 +519,7 @@ try {
   await click('退出登录')
   step('总监只读巡检、键盘切换、权限守卫')
   await login('chen')
+  await click(/督导视角/)
   await link(/个人维护与督导巡检/)
   await text(/陈默 · 个人目标/)
   await page.keyboard.press('ArrowRight')
@@ -550,6 +552,7 @@ try {
   await fill('登录账号', 'chen')
   await fill('密码', fresh)
   await click('登录')
+  await click(/督导视角/)
   await btn(/授权解锁补交/)
     .first()
     .click()
@@ -609,6 +612,7 @@ try {
   await fill('登录账号', 'lin')
   await fill('密码', fresh)
   await click('登录')
+  await click(/督导视角/)
   await link(/个人维护与督导巡检/)
   const mine = page.locator('button[id^=student-]').filter({ hasText: '林舒' })
   async function inspectProgress(week, month) {

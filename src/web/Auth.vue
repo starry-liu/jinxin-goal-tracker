@@ -50,7 +50,7 @@ async function submit() {
         : { ...(!setup.value ? { oldPassword: password.value } : {}), newPassword: newPassword.value },
     )
     const q = String(route.query.redirect || '')
-    const target = /^\/(reports|workbench|admin|today)(\?|$)/.test(q) ? q : '/reports'
+    const target = /^\/(reports|workbench|admin|today|reviews|team)(\?|$)/.test(q) ? q : '/'
     await router.replace(
       s.user?.mustChangePassword ? { path: '/change-password', query: { redirect: target } } : target,
     )

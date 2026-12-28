@@ -838,6 +838,10 @@ export interface SupportRequestDTO {
   updatedAt: number
   revision: number
 }
+export type SupportListItem = Omit<SupportRequestDTO, 'needText' | 'preferredTime' | 'responseText'> & {
+  requesterName: string
+  supporterName: string
+}
 export interface MomentDTO {
   id: number
   termId: number
@@ -859,7 +863,7 @@ export interface TeamDTO extends CultureContext {
   termName: string
   actions: { total: number; done: number; progress: number | null }
   moments: MomentDTO[]
-  partner: CommunityMember | null
+  partner: MemberDTO | null
 }
 export type GoalSummary = GoalLocator & { moduleCode: ModuleCode; content: string } & Omit<
     GoalCriteria,
@@ -907,6 +911,7 @@ export interface SupportQueueDTO {
   overdue: number
   done: number
   total: number
+  following: boolean
   warning: QueueCardDTO | null
   status: 'NEEDS_ACTION' | 'SUPPORT_ARRANGED' | 'COMPLETED'
   requests: Pick<SupportRequestDTO, 'id' | 'status' | 'responseKind' | 'viewedAt'>[]

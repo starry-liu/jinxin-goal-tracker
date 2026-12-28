@@ -5,6 +5,7 @@ import { futureStatus } from './planFeedback'
 import CopyWeekModal from './CopyWeekModal.vue'
 import { useReview, statuses } from './reviews'
 import PlanModal from './PlanModal.vue'
+import OutcomeButton from './OutcomeButton.vue'
 import GoalListModal from './GoalListModal.vue'
 import DailyPlanModal from './DailyPlanModal.vue'
 import LockPanel from './LockPanel.vue'
@@ -265,6 +266,22 @@ async function check(t: Action) {
             </p>
           </div>
         </div>
+        <details v-if="w.isSealed && w.snapshotId" class="text-xs">
+          <summary class="cursor-pointer text-indigo-700">封存周的本期与本月承诺</summary>
+          <template v-for="level in ['L1', 'L2'] as const" :key="level">
+            <div v-for="g in level === 'L1' ? w.termGoals : w.monthGoals" :key="g.id" class="inset-card">
+              {{ level }} · {{ g.content }}
+              <OutcomeButton
+                :level="level"
+                :period="level === 'L1' ? '' : w.yearMonth"
+                :goal="g"
+                :user-id="target.id"
+                :invalid="invalid"
+                @refresh="emit('refresh')"
+              />
+            </div>
+          </template>
+        </details>
         <div class="space-y-1.5 pt-1">
           <div
             v-for="g in goals"
@@ -281,7 +298,7 @@ async function check(t: Action) {
                 class="text-left text-[11px] leading-snug text-slate-800 flex-1"
                 @click="highlight = highlight === g.id ? undefined : g.id"
               >
-                <span class="font-bold text-emerald-700 mr-1">周目标#{{ g.num }}</span>
+                <span class="font-bold text-emerald-700 mr-1">本周承诺 #{{ g.num }}</span>
                 <span class="font-medium">{{ g.content }}</span>
               </button>
               <template v-if="goalEdit"
@@ -294,8 +311,17 @@ async function check(t: Action) {
                 </button></template
               >
             </div>
+            <OutcomeButton
+              level="L3"
+              :period="w.weekStart"
+              :goal="g"
+              :user-id="target.id"
+              :invalid="invalid"
+              @refresh="emit('refresh')"
+            />
             <div class="mt-1 flex items-center justify-between text-[10px] text-slate-500 tabular-nums">
-              <span>关联行动</span><span class="font-semibold">{{ g.done }}/{{ g.count }} 项完成</span>
+              <span>每日有效行动</span
+              ><span class="font-semibold">{{ g.done }}/{{ g.count }} 项完成</span>
             </div>
           </div>
           <div
@@ -356,7 +382,7 @@ async function check(t: Action) {
               v-if="w.permissions.canSubmitWeek"
               @click="edit('submit')"
             >
-              ✓ 正式提交
+              确认本周承诺（正式提交）
             </button></template
           >
         </div>

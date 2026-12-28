@@ -463,6 +463,15 @@ test.each(['L1', 'L2', 'L3'])(
     expect(next.currentOutcome.outcomeStatus).toBe('UNRECORDED')
     const h = await f.get(outcome + '/history' + query(g), token)
     expect(h.goalDeletedAt).toBe(f.now)
+    expect(await f.get(outcome + '/history?archived=1', token)).toEqual([
+      {
+        goalLevel: level,
+        periodKey: period,
+        goalId: g.goalId,
+        goalContentSnapshot: x[key][0].content,
+        goalDeletedAt: f.now,
+      },
+    ])
     expect(h.versions.map((r: Row) => r.actualOutcome)).toEqual(['尚待确认', '补充'])
     expect(h.versions[0].goalContentSnapshot).toBe(x[key][0].content)
     for (const sql of [

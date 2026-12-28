@@ -7,6 +7,7 @@ import Members from './Members.vue'
 import Rules from './Rules.vue'
 import Terms from './Terms.vue'
 import Wecom from './Wecom.vue'
+import CultureAdmin from './CultureAdmin.vue'
 import Backups from './Backups.vue'
 const tabs = [
   { key: 'users', label: '👥 成员与各模块总监设定' },
@@ -14,6 +15,7 @@ const tabs = [
   { key: 'terms', label: '📅 学期周期设定与排期对齐' },
   { key: 'wecom', label: '🤖 企微双通道与分片日志' },
   { key: 'backups', label: '💾 SQLite 在线热备与审计' },
+  { key: 'culture', label: '🌱 团队文化与成长设置' },
 ]
 const views = [Members, Rules, Terms, Wecom]
 const route = useRoute(),
@@ -97,6 +99,10 @@ void health()
       <button class="btn ml-auto" @click="health">↻ 刷新状态</button>
     </section>
     <Backups v-if="tab === 4" @health="health" :key="s.code" />
-    <component v-else :is="views[tab]" :key="s.code" />
+    <CultureAdmin v-else-if="tab === 5" /><Terms v-else-if="tab === 2" @culture="tab = 5" /><component
+      v-else
+      :is="views[tab]"
+      :key="s.code"
+    />
   </div>
 </template>

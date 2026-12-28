@@ -2,6 +2,7 @@
 import { ref, watch, onUnmounted } from 'vue'
 import { request, useSession, toast, warn, yearMonth, range, problem, type Term } from './session'
 import Modal from './Modal.vue'
+defineEmits<{ culture: [] }>()
 const s = useSession(),
   terms = ref<Term[]>([]),
   settings = ref({ systemTitle: '', appBaseUrl: '' })
@@ -101,6 +102,7 @@ async function save() {
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-sm font-bold text-slate-900">学期时间周期设定与起止日对齐</h2>
+          <button class="btn" @click="$emit('culture')">团队文化与成长设置 →</button>
           <p class="text-xs text-slate-500">
             起日自动对齐所在周一，结束日自动对齐所在周日；已有计划/打卡数据的学期锁定起止日期（仅可改名称）。
           </p>

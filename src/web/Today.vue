@@ -2,6 +2,11 @@
 import { ref, computed, watch } from 'vue'
 import { request, toast, warn, useSession, weekday, dateTime, pct, due, short } from './session'
 import type { TodayDTO, TodayModuleDTO, TodayTaskDTO } from '../shared/types'
+import Journey from './Journey.vue'
+import Vision from './Vision.vue'
+import SupportModal from './SupportModal.vue'
+import { responses, results } from './growth'
+const support = ref('')
 import Empty from './Empty.vue'
 import { useReview } from './reviews'
 const s = useSession(),
@@ -98,12 +103,30 @@ async function toggle(e: Event, m: TodayModuleDTO, t: TodayTaskDTO) {
 </script>
 <template>
   <div class="space-y-3 text-xs [overflow-wrap:anywhere]">
+    <Journey v-if="data" :info="data" :name="data.term?.name" />
+    <section v-if="data?.term" class="panel space-y-3">
+      <h2 class="text-base font-bold text-indigo-950">我的本期成果承诺</h2>
+      <RouterLink
+        v-for="g in data.commitments"
+        :key="g.id"
+        class="block inset-card text-sm"
+        :to="{ path: '/workbench', query: { moduleCode: g.moduleCode, termId: data.term.id } }"
+        >{{ s.modules.find((m) => m.moduleCode === g.moduleCode)?.moduleName }} · {{ g.content }}
+        <span class="badge">{{
+          results[g.currentOutcome?.outcomeStatus ?? 'UNRECORDED']
+        }}</span></RouterLink
+      >
+      <RouterLink v-if="!data.commitments.length" class="btn inline-block" to="/workbench"
+        >去我的承诺设定本期目标 →</RouterLink
+      >
+      <Vision :term-id="data.term.id" />
+    </section>
     <section
       class="rounded-xl p-4 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-2"
     >
       <div>
         <h1 class="font-bold text-base">
-          ⚡ 今日行动
+          ⚡ 今日有效行动 · 已完成 / 计划
           <span v-if="total" class="ml-2 tabular-nums">{{ total.done }} / {{ total.count }}</span>
         </h1>
         <p v-if="data" class="text-indigo-200 mt-1">
@@ -202,5 +225,64 @@ async function toggle(e: Event, m: TodayModuleDTO, t: TodayTaskDTO) {
         </button>
       </section>
     </div>
+    <template v-if="data?.term">
+      <section class="panel space-y-3">
+        <h2 class="font-bold text-base">本周行动进度</h2>
+        <div v-for="m in data.modules" :key="m.moduleCode" class="inset-card">
+          <RouterLink :to="link(m)" class="actions justify-between"
+            ><b>{{ m.moduleName }} · {{ short(m.weekStart) }} – {{ short(m.weekEnd) }}</b
+            ><span
+              >{{ m.submitted ? '已正式提交' : '去确认本周承诺 →' }} · {{ pct(m.weekProgress) }}</span
+            ></RouterLink
+          >
+          <div class="rounded-full bg-slate-200 h-1.5">
+            <div
+              class="rounded-full bg-teal-500 h-full"
+              :style="{ width: (m.weekProgress ?? 0) + '%' }"
+            />
+          </div>
+          {{
+            m.isSealed
+              ? '已封存'
+              : !m.todayStats.isRequired
+                ? '今日免做'
+                : m.todayStats.totalCount
+                  ? '今日完成 ' + m.todayStats.doneCount + ' / ' + m.todayStats.totalCount
+                  : '今日暂无行动'
+          }}
+          · {{ due(m) }}
+        </div>
+      </section>
+      <section class="panel space-y-2">
+        <h2 class="font-bold text-base">需要支持 · 伙伴回应</h2>
+        <p v-if="data.supportSummary">
+          待我回应 {{ data.supportSummary.pendingIncoming }} · 等待回复
+          {{ data.supportSummary.pendingOutgoing }} ·
+          {{
+            data.supportSummary.latestPartnerResponse
+              ? '最新回应 ' + responses[data.supportSummary.latestPartnerResponse]
+              : '暂无伙伴回应'
+          }}
+        </p>
+        <div class="actions">
+          <button class="primary" @click="support = 'create'">申请支持</button
+          ><button class="btn" @click="support = 'list'">查看详情</button>
+        </div>
+      </section>
+      <section class="panel space-y-2">
+        <h2 class="text-base font-bold">本周成长复盘</h2>
+        <button v-for="m in data.modules" :key="m.moduleCode" class="btn mr-2" @click="review(m)">
+          {{ m.moduleName }} · {{ m.reflectionSummary.hasReflection ? '已复盘' : '写复盘' }} ·
+          {{ m.reflectionSummary.followupCount }} 条反馈
+        </button>
+        <RouterLink class="block text-indigo-700" to="/reviews">进入成长复盘 →</RouterLink>
+      </section>
+      <SupportModal
+        v-if="support && s.current"
+        :create="support === 'create'"
+        @close="support = ''"
+        @refresh="load"
+      />
+    </template>
   </div>
 </template>

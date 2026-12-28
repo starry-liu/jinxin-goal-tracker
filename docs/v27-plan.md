@@ -6,7 +6,7 @@
 |---|---|---|---|
 |数据|users、terms、module_configs、participation_periods、week_rules、week_submissions、daily_tasks、weekly_snapshots 及修订视图、触发器|M1 system_settings 增键，三个目标表增可选字段|M1 文化、阶段、模板、愿景、成果头与流水、快照共享授权。M2 配对、支持、成长瞬间与反馈字段|
 |服务及路由|Fastify 鉴权、事务、补封、北京时间、layers、ledger、copy、review|M1 bootstrap、today、工作台、goals、历史修订读取新字段；复制仍仅复制目标文字|文化设置与读取、愿景、独立成果、撤权和删除确认|
-|前端（M3）|App、Today、Workbench、WeekRow、GoalListModal、DailyPlanModal、ReviewModal、Reports、Terms、Admin、PWA|手机四栏、旅程六段首页、承诺与标准编辑、复盘第四问、教练反馈、三视图|文化表单、成果观察、成长伙伴、支持请求、团队成长瞬间、四份操作说明|
+|前端（M3）|App、Today、Workbench、WeekRow、GoalListModal、DailyPlanModal、ReviewModal、Reports、Terms、Admin、PWA|手机四栏、旅程六段首页、承诺与标准编辑、复盘第四问、教练反馈、三视图|文化表单、成果观察、成长伙伴、支持请求、团队成长瞬间、技术对照与三份角色指南|
 |权限|本人、启用模块总监、教练、管理员与组合身份；按请求重新鉴权|总监可协助成果纠错，不能代授权；复盘继续本人及原督导可见|M1 仅记录本人授权，M2 仅有效配对并明确授权才可见，失格即时撤权|
 |报表导出|行动矩阵、周明细、图表、成绩、历史及 CSV 原口径|M2 在队列增加待支持|M2 按层级和复合键去重的成果视图和独立 CSV，不导出私人反思|
 |企微|渠道、时间、开关、限频、重试、去重、数字、名单和提醒|M2 仅改标题及引导语|不新增发送任务，不传私人内容及成果证据|
@@ -126,3 +126,34 @@ POST /terms/:termId/moments 传 kind（MOMENT、CONTRIBUTION）和 outcomeSummar
 - GET /reports/:moduleCode/outcomes/export?termId= 仅管理员、教练、当前板块总监可导出全部当前可见学员，UTF-8 BOM。列明统计日期、名单范围、周期、标准、实际成果、未记录或封存时点。无证据备注、复盘、愿景、支持交流或伙伴信息。
 - GET /reports/:moduleCode/support-queue?termId=&focusWeek= 仅上述督导可见。返回 SupportQueueDTO[]，含当前周预警、未交与欠项、本人受邀且仍可见的未结束请求摘要。已正式提交且全周非零行动全部完成为 COMPLETED。有 FOLLOWING 评语或本人已同意协助为 SUPPORT_ARRANGED，其他需处理项为 NEEDS_ACTION。查看请求正文仍需单独核验权限。
 - 企微仅更新四类标题与引导语，沿用原计划时点、开关、双渠道、真实数字、名单、提醒、限频、分片与重试。没有新增通知任务。测试使用模拟传输，见 tests/v27-m2.test.ts。
+
+## M3 前端页面、组件与交付清单
+
+本阶段沿用 v6 数据库和已有角色。无新增数据库版本、无新增前端依赖。界面文案中的“承诺”仍使用原目标主键与周一归属月，旅程天数、行动完成率、真实成果状态分别展示。
+
+| 页面 | 组件与数据流 | 保留与变化 |
+| --- | --- | --- |
+| 登录与全站 | main.ts、session.ts、App.vue、Auth.vue | 保留安全回跳、跨标签会话、PWA 离线壳、前台和联网校准。学员默认 /today，纯督导默认 /reports。复合身份可切换本人和督导视角。手机本人视角固定四栏并预留安全区。 |
+| /today | Today、Journey、Vision | 品牌旅程、本期成果承诺与愿景、今日有效行动、本周进度、支持摘要、成长复盘。打卡等候服务器确认，沿用原倒计时和往日欠项。 |
+| /workbench | Workbench、WeekRow、GoalListModal、Criteria、PlanModal、HistoryEditor | 独立编辑 L1/L2/L3，按板块加载可折叠提示和选填标准。保留 L4 按日编排、复制上周、铺满、四级锁、原位纠错、历史修订与纯净提交。封存周可展开该周的上级承诺。 |
+| 成果与授权 | OutcomeButton、OutcomeModal、OutcomeImpact、ArchivedOutcomes | 按学期、板块、学员、层级、周期与目标 ID 定位。正文保存不夹带授权，独立切换传 shareRevision。冲突保留本地输入供核对。按需显示封存结果、晚到更新和历史流水。删除确认冻结原请求，保留任务和成果两种确认凭据。 |
+| /reviews | Reviews、ReviewModal、Feedback、reviews.ts | 本人已开始的参与周按时间倒序，展示承诺与引用成果。四问复盘、结构化反馈及沟通日期兼容旧记录，反馈与复盘各自校验版本。 |
+| 支持与配对 | SupportModal、Team、MomentModal | 首页、复盘、团队和待支持共用请求面板。候选、收发、首读和回应由服务端裁定。团队展示文化、里程碑、集体行动、邀请、授权摘要与公开分享。服务端逐次验权，前台团队页每 10 秒复查，也可点刷新团队，已读内容无法远程收回。 |
+| /reports | Reports、GrowthReport | 保留行动矩阵、图表和原 CSV。按层级独立汇总成果并支持授权下钻与独立 CSV。待支持只向授权督导显示，处理请求及反馈不改变行动判定。 |
+| /admin | Admin、Terms、CultureAdmin | 原学期排期和规则保持独立，新增品牌、分学期文化与里程碑、分板块模板、管理员协调邀请。协调不等于配对成功。 |
+
+### M3 读取契约补充
+
+沿用 /api/v1 前缀。以下字段在原权限检查后返回，不扩大写权限。
+
+- GET /terms/:termId/team 的有效 partner 增加 title。配对共享仍以 /partner-pairs/shared 单独验权。
+- GET /support-requests 列表增加 requesterName 与 supporterName，供收发列表识别双方。请求长文在打开详情时读取。
+- GET /reports/:moduleCode/support-queue 增加 following，表示对应周是否有待继续支持的跟进。
+- GET /workbench/:moduleCode/outcomes/history?archived=1&termId=…&userId=… 按原本人或板块巡检权限返回已归档目标索引，每项含 goalLevel、periodKey、goalId、goalContentSnapshot、goalDeletedAt。选择一项后按原完整定位参数读取 versions，不会复活已删除目标。
+
+### 验收与操作说明
+
+- Node 22 依次执行 `npm test`、`npm run build`、`npm run test:e2e`。沿用 e2e.mjs（含 v24）、v25-e2e.mjs、v26-e2e.mjs 的业务校验。
+- v27-e2e.mjs 使用临时空库、固定北京时间与独立浏览器上下文，在 1440×1000、375×812、390×844 验证管理员、本人、兼任总监与教练。校验导航、横向溢出、锁后录入、删除确认与归档、授权收回、配对解除、公开分享、支持闭环、成果导出与 API 零缓存。删除确认按真实 409 及业务码单独断言。
+- [学员手机端简明使用说明](guide-student-mobile.md) · [教练与总监操作说明](guide-coach-director.md) · [管理员文化配置说明](guide-admin-culture.md)
+- 本地测试与提交不代表生产切换。上线仍需独立 Gate B 签收和热备。

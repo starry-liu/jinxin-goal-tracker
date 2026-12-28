@@ -250,7 +250,7 @@ async function run(width) {
       list.map((t) => t.content),
     )
     assert.equal(draft.locks.L4.automaticAt, now + 9000000)
-    await click('✓ 正式提交', row)
+    await click('确认本周承诺（正式提交）', row)
     await save('确认正式提交')
     assert.deepEqual(writes[4][1], { termId: 1, revision: draft.revision })
     const check = row.getByLabel('打卡任务 阅读')

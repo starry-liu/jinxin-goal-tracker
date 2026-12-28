@@ -178,6 +178,11 @@ test('M2 伙伴只读授权摘要，双方支持与解除后重配隔离', async
   await f.post(follow, { userId: b.id, content: '秘密评语' }, coach.token)
   const s = await f.post(support, { supporterId: id, needText: '双方请求' }, b.token)
   const view = await f.get(shared, token)
+  expect((await f.get(team, token)).partner).toHaveProperty('title')
+  expect((await f.get(support, token)).find((r: Row) => r.id === s.id)).toMatchObject({
+    requesterName: 'Bob',
+    supporterName: 'Alice',
+  })
   expect(view.growthVision).toBe('领袖愿景')
   expect(view.goals).toMatchObject([{ content: '共同承诺', successCriteria: '公开标准' }])
   expect(view.outcomes).toMatchObject([{ actualOutcome: '开放成果' }])

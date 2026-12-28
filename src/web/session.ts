@@ -150,6 +150,17 @@ export const useSession = defineStore('session', () => {
     termId.value =
       terms.value.find((t) => t.id === Number(q.termId || termId.value))?.id || current.value?.id || 0
   }
+  const partnerLabel = ref('成长伙伴')
+  const supervising = ref(false)
+  const mixed = computed(
+    () =>
+      !!(
+        user.value?.isStudent &&
+        (user.value.isAdmin || user.value.isCoach || user.value.directorModules.length)
+      ),
+  )
+  const personal = computed(() => !!user.value?.isStudent && !(mixed.value && supervising.value))
+  const home = computed(() => (user.value?.isStudent ? '/today' : '/reports'))
   const bootstrapFailed = ref(false),
     syncKey = ref(0),
     syncing = ref(false)
@@ -173,6 +184,7 @@ export const useSession = defineStore('session', () => {
       currentUser: User
       modules: Mod[]
       terms: Term[]
+      culture?: { partnerLabel: string }
       systemTitle: string
       serverTime: number
     }>('/auth/bootstrap').catch((error) => {
@@ -188,6 +200,7 @@ export const useSession = defineStore('session', () => {
     now.value = b.serverTime
     modules.value = b.modules
     terms.value = b.terms
+    partnerLabel.value = b.culture?.partnerLabel || '成长伙伴'
     title.value = b.systemTitle
     document.title = title.value
     select({})
@@ -196,6 +209,7 @@ export const useSession = defineStore('session', () => {
     if (token.value !== expectedToken) return
     generation++
     bootstrapFailed.value = false
+    supervising.value = false
     messages.value = []
     token.value = ''
     user.value = undefined
@@ -217,6 +231,11 @@ export const useSession = defineStore('session', () => {
   }
   return {
     token,
+    personal,
+    mixed,
+    supervising,
+    home,
+    partnerLabel,
     user,
     modules,
     terms,

@@ -9,6 +9,8 @@ import type {
   GoalInput,
   SnapshotRevisionRequest,
 } from '../shared/types'
+import Criteria from './Criteria.vue'
+import OutcomeImpact from './OutcomeImpact.vue'
 import Modal from './Modal.vue'
 const props = defineProps<{ week: WorkbenchWeekDTO; target: MemberDTO; invalid?: boolean }>()
 const emit = defineEmits<{ saved: []; close: [] }>()
@@ -38,7 +40,13 @@ async function load() {
     const d = await request<RevisionHistoryDTO>(url)
     data.value = d
     for (const k of Object.keys(titles) as (keyof typeof titles)[])
-      goals.value[k] = d.current[k].map(({ id, content }) => ({ id, content }))
+      goals.value[k] = d.current[k].map(({ id, content, successCriteria, targetValue, targetUnit }) => ({
+        id,
+        content,
+        successCriteria,
+        targetValue,
+        targetUnit,
+      }))
     tasks.value = d.current.dailyTasks
       .filter((t) => dates.value.includes(t.taskDate))
       .map((t) => ({ id: t.id, content: t.content, taskDate: t.taskDate, link: t.weekGoalId }))
@@ -74,6 +82,8 @@ async function save() {
     await request(url, 'POST', {
       ...body,
       previewVersion: preview.value.previewVersion,
+      confirmedGoalIds: preview.value.outcomeConfirmation?.goalIds,
+      outcomeConfirmationVersion: preview.value.outcomeConfirmation?.outcomeConfirmationVersion,
       confirmedTaskIds: preview.value.resets.map((t) => t.id),
     })
     toast('已追加历史修订，原件保留')
@@ -129,7 +139,16 @@ async function save() {
           <div v-for="(d, i) in [v.before, v.after]" :key="i" class="mt-2 rounded bg-slate-50 p-2">
             <b>{{ i ? '修订后' : '修订前' }} · {{ status[d.submission.submissionFinalStatus || ''] }}</b>
             <p v-for="(label, k) in titles" :key="k">
-              {{ label }} · {{ d[k].map((g) => g.content).join('、') }}
+              {{ label }} ·
+              {{
+                d[k]
+                  .map((g) =>
+                    [g.content, g.successCriteria, g.targetValue, g.targetUnit]
+                      .filter((v) => v != null && v !== '')
+                      .join(' '),
+                  )
+                  .join('、')
+              }}
             </p>
             <p v-for="t in d.dailyTasks" :key="t.id">
               {{ t.taskDate }} {{ t.content }} {{ t.isCompleted ? '✓' : '未完成' }}
@@ -142,6 +161,7 @@ async function save() {
           <p class="hint">
             修订原因 · {{ reason }}<br />将清除 {{ preview.resets.length }} 条打卡，原始封周记录保留。
           </p>
+          <OutcomeImpact v-if="preview.outcomeConfirmation" :impact="preview.outcomeConfirmation" />
           <p v-for="t in preview.resets" :key="t.id" class="text-rose-700">
             {{ t.taskDate }} · {{ t.content }} · {{ dateTime(t.completedAt) }}
           </p>
@@ -159,13 +179,16 @@ async function save() {
           </p>
           <div v-for="(label, k) in titles" :key="k">
             <b>{{ label }}</b>
-            <div class="flex gap-1" v-for="(g, i) in goals[k]" :key="g.id || g.clientId">
-              <input
-                class="field"
-                :aria-label="label + (i + 1)"
-                v-model.trim="g.content"
-                required
-              /><button type="button" class="btn" @click="remove(k, i)">✕</button>
+            <div class="space-y-1" v-for="(g, i) in goals[k]" :key="g.id || g.clientId">
+              <div class="flex gap-1">
+                <input
+                  class="field"
+                  :aria-label="label + (i + 1)"
+                  v-model.trim="g.content"
+                  required
+                /><button type="button" class="btn" @click="remove(k, i)">✕</button>
+              </div>
+              <Criteria :goal="g" />
             </div>
             <button
               type="button"
@@ -210,7 +233,16 @@ async function save() {
           {{ status[original.submission.submissionFinalStatus || ''] }}</strong
         >
         <p v-for="(label, k) in titles" :key="k">
-          {{ label }} · {{ original[k].map((g) => g.content).join('、') || '—' }}
+          {{ label }} ·
+          {{
+            original[k]
+              .map((g) =>
+                [g.content, g.successCriteria, g.targetValue, g.targetUnit]
+                  .filter((v) => v != null && v !== '')
+                  .join(' '),
+              )
+              .join('、') || '—'
+          }}
         </p>
         <p v-for="t in original.dailyTasks" :key="t.id">
           {{ t.taskDate }} · {{ t.content }} ·

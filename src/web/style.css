@@ -126,3 +126,52 @@ td {
 [role='status'].fixed {
   bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
 }
+@layer components {
+  .growth {
+    @apply space-y-4 text-sm leading-relaxed text-slate-700;
+    overflow-wrap: anywhere;
+  }
+  .growth h2 {
+    @apply font-bold text-base text-indigo-950;
+  }
+  .growth .panel {
+    @apply p-4 sm:p-5 space-y-3 min-w-0;
+  }
+  .actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+  .inset-card {
+    @apply rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2 min-w-0;
+  }
+  .hero {
+    @apply bg-indigo-950 rounded-xl text-white p-5 space-y-2;
+  }
+}
+.field,
+select {
+  min-width: 0;
+  max-width: 100%;
+}
+[role='dialog'] {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 767px) {
+  .learner-nav {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  body:has(.learner-nav) #app > main {
+    padding-bottom: 5.5rem;
+  }
+  body:has(.learner-nav) [role='status'].fixed {
+    bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+  html:has(.learner-nav) {
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+  [role='dialog'] {
+    max-height: calc(96dvh - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px));
+  }
+  .growth .btn {
+    min-height: 40px;
+  }
+}

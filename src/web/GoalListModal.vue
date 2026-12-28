@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, nextTick, onMounted } from 'vue'
 import type { GoalInput, MemberDTO, LayerLocks, WorkbenchWeekDTO as Week } from '../shared/types'
-import { month, toast } from './session'
+import Criteria from './Criteria.vue'
+import type { ModulePromptDTO } from '../shared/types'
+import { month, toast, request, useSession, warn } from './session'
 import LayerState from './LayerState.vue'
 import PlanModal from './PlanModal.vue'
+const prompts = ref<ModulePromptDTO>()
+request<ModulePromptDTO>('/modules/' + useSession().code + '/prompts')
+  .then((x) => (prompts.value = x))
+  .catch(warn)
 const p = defineProps<{
   level: 'L1' | 'L2' | 'L3'
   items: GoalInput[]
@@ -28,7 +34,15 @@ const name =
       ? ym!.slice(0, 4) + '年' + month(ym!) + ' 月度目标'
       : '周目标内容'
 const rows = ref<GoalInput[]>(
-  p.items.length ? p.items.map(({ id, content }) => ({ id, content })) : [{ content: '' }],
+  p.items.length
+    ? p.items.map(({ id, content, successCriteria, targetValue, targetUnit }) => ({
+        id,
+        content,
+        successCriteria,
+        targetValue,
+        targetUnit,
+      }))
+    : [{ content: '' }],
 )
 const clean = computed(() => rows.value.filter((x) => x.content.trim()))
 const endpoint =
@@ -47,7 +61,7 @@ const payload = computed(() =>
 const root = ref<HTMLElement>()
 async function focus(i: number) {
   await nextTick()
-  root.value?.querySelectorAll('input')[i]?.focus()
+  root.value?.querySelectorAll<HTMLInputElement>('input[enterkeyhint]')[i]?.focus()
 }
 onMounted(() =>
   focus(
@@ -96,6 +110,12 @@ function protectedRow(id?: number) {
     @close="emit('close')"
     @saved="emit('saved')"
   >
+    <details v-if="prompts?.promptsEnabled" class="hint">
+      <summary>板块目标提示与示例</summary>
+      <p>{{ prompts.goalPrompt }}</p>
+      <p>{{ prompts.criteriaPrompt }}</p>
+      <p>示例 · {{ prompts.example }}</p>
+    </details>
     <LayerState v-if="lock" :level="level" :lock="lock" />
     <div v-if="level !== 'L1'" class="hint">
       <b>{{ level === 'L2' ? '本学期总目标参考' : '当月目标参考' }}</b>
@@ -124,6 +144,7 @@ function protectedRow(id?: number) {
             ✕
           </button>
         </div>
+        <Criteria :goal="g" />
         <p v-if="protectedRow(g.id)" class="text-xs text-amber-700">已关联每日行动且 L4 已锁</p>
       </div>
     </div>

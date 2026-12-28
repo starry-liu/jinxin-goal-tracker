@@ -17,6 +17,9 @@ const router = createRouter({
     { path: '/change-password', component: Auth },
     // A passive tab must not reopen a roster or another student's workspace after a login elsewhere.
     { path: '/session', component: { render: () => null } },
+    { path: '/', component: { render: () => null } },
+    { path: '/reviews', component: () => import('./Reviews.vue') },
+    { path: '/team', component: () => import('./Team.vue') },
     { path: '/today', component: () => import('./Today.vue') },
     { path: '/reports', component: () => import('./Reports.vue') },
     { path: '/workbench', component: () => import('./Workbench.vue') },
@@ -43,10 +46,21 @@ router.beforeEach(async (to) => {
         query: { redirect: to.path === '/login' ? to.query.redirect : to.fullPath },
       }
     )
-  if (to.path === '/login') return '/reports'
-  session.select(to.query)
+  if (to.path === '/login' || to.path === '/') return session.home
+  session.select(to.path === '/today' ? { ...to.query, termId: session.current?.id } : to.query)
+  if (['/today', '/reviews'].includes(to.path)) session.supervising = false
   if (
-    (to.path === '/today' && !session.user?.isStudent) ||
+    session.mixed &&
+    (to.path === '/reports' ||
+      to.path === '/admin' ||
+      (to.path === '/workbench' &&
+        to.query.userId &&
+        Number(to.query.userId) !== session.user?.id &&
+        session.inspect))
+  )
+    session.supervising = true
+  if (
+    (['/today', '/reviews'].includes(to.path) && !session.user?.isStudent) ||
     (to.path === '/admin' && !session.user?.isAdmin) ||
     (to.path === '/workbench' && !session.canEnter)
   ) {

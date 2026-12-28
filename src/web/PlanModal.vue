@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import axios from 'axios'
+import OutcomeImpact from './OutcomeImpact.vue'
+import type { OutcomeImpactDTO } from '../shared/types'
+const impact = ref<OutcomeImpactDTO>()
 import Modal from './Modal.vue'
 import { request, toast, dateTime, useSession } from './session'
 import { submitMessage } from './planFeedback'
@@ -41,7 +44,11 @@ watch(
   { immediate: true, flush: 'sync' },
 )
 function draftText() {
-  const rows = (frozen.dailyTasks ?? frozen.weekGoals ?? []) as {
+  const rows = (frozen.dailyTasks ??
+    frozen.weekGoals ??
+    frozen.termGoals ??
+    frozen.monthGoals ??
+    []) as {
     taskDate?: string
     content: string
     weekGoalId?: number
@@ -55,7 +62,7 @@ function draftText() {
     .join('\n')
 }
 async function save() {
-  if (!confirm.value)
+  if (!confirm.value && !impact.value)
     frozen = JSON.parse(
       JSON.stringify({
         termId,
@@ -66,6 +73,8 @@ async function save() {
   try {
     const result = await request<Week>('/workbench/' + code + endpoint, p.submit ? 'POST' : 'PUT', {
       ...frozen,
+      confirmedGoalIds: impact.value?.goalIds,
+      outcomeConfirmationVersion: impact.value?.outcomeConfirmationVersion,
       confirmedTaskIds: confirm.value?.taskIds,
       confirmationVersion: confirm.value?.confirmationVersion,
     })
@@ -73,12 +82,17 @@ async function save() {
     emit('saved')
   } catch (e) {
     const r = axios.isAxiosError(e) ? e.response?.data : null
+    if (r?.code === 'OUTCOME_CHANGE_CONFIRMATION_REQUIRED') {
+      impact.value = r.data
+      return false
+    }
     if (r?.code === 'TASK_CHANGE_CONFIRMATION_REQUIRED' && r.data.revision === frozen.revision) {
       confirm.value = r.data
       return false
     }
     if (['VERSION_CONFLICT', 'TASK_CHANGE_CONFIRMATION_REQUIRED'].includes(r?.code)) {
       conflict.value = true
+      impact.value = undefined
       confirm.value = undefined
       emit('saved')
       throw Error(
@@ -97,8 +111,8 @@ async function save() {
 </script>
 <template>
   <Modal
-    :title="confirm ? '确认清除完成状态' : title"
-    :ok="confirm ? '确认清除并保存' : ok"
+    :title="impact ? '确认关联成果影响' : confirm ? '确认清除完成状态' : title"
+    :ok="impact ? '确认影响并保存' : confirm ? '确认清除并保存' : ok"
     :save="save"
     :disabled="disabled || incomplete || conflict || (correct && !reason.trim())"
     :invalid="
@@ -112,7 +126,7 @@ async function save() {
     "
     @close="emit('close')"
   >
-    <div v-if="confirm && invalidated" class="space-y-2">
+    <div v-if="(confirm || impact) && invalidated" class="space-y-2">
       <label
         >未保存草稿（只读，可复制）<textarea
           readonly
@@ -128,7 +142,8 @@ async function save() {
         {{ t.taskDate }} · {{ t.content }} · {{ t.completedAt ? dateTime(t.completedAt) : '未完成' }}
       </p>
     </div>
-    <div v-show="!confirm" class="space-y-3 [overflow-wrap:anywhere]">
+    <OutcomeImpact v-if="impact && !invalidated" :impact="impact" />
+    <div v-show="!confirm && !impact" class="space-y-3 [overflow-wrap:anywhere]">
       <p v-if="disabled" class="hint">权限已变化，已保留输入，请核对当前锁状态。</p>
       <slot />
       <label v-if="correct" class="block hint"

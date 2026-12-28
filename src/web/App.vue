@@ -18,25 +18,44 @@ const main = computed(
 watch(main, (visible) => {
   if (!visible) review.value = undefined
 })
+watch(
+  () => s.user?.isStudent,
+  (student) => {
+    if (student === false && ['/today', '/reviews'].includes(route.path)) void router.replace('/reports')
+  },
+)
+const personalLinks = [
+  { path: '/today', label: '今日行动', icon: '⚡' },
+  { path: '/workbench', label: '我的承诺', icon: '◎' },
+  { path: '/reviews', label: '成长复盘', icon: '✎' },
+  { path: '/team', label: '团队', icon: '♧' },
+]
 const nav = computed(() => [
-  { path: '/reports', label: '📊 总报表 (月/周全景)' },
-  ...(s.user?.isStudent ? [{ path: '/today', label: '⚡ 今日行动' }] : []),
-  ...(s.canEnter
-    ? [
-        {
-          path: '/workbench',
-          label: s.user?.isCoach
-            ? '👁️ 教练巡检与跟进'
-            : s.user?.isStudent
-              ? s.inspect
-                ? '🎯 个人维护与督导巡检'
-                : '🎯 我的目标维护与复盘'
-              : '👁️ 学员维护页巡检 (总监视角)',
-        },
-      ]
-    : []),
-  ...(s.user?.isAdmin ? [{ path: '/admin', label: '⚙️ 系统设定后台 (时间/成员/总监)' }] : []),
+  ...(s.personal
+    ? personalLinks
+    : [
+        ...(s.canEnter
+          ? [
+              {
+                path: '/workbench',
+                label: s.user?.isCoach
+                  ? '👁️ 教练巡检与跟进'
+                  : s.mixed
+                    ? '🎯 个人维护与督导巡检'
+                    : '👁️ 学员巡检',
+              },
+            ]
+          : []),
+        { path: '/team', label: '团队' },
+      ]),
+  { path: '/reports', label: '📊 总报表' },
+  ...(s.user?.isAdmin ? [{ path: '/admin', label: '⚙️ 系统设定后台' }] : []),
 ])
+function switchView(supervise: boolean) {
+  s.supervising = supervise
+  const moduleCode = supervise && !s.inspect ? s.user?.enabledDirectorModules?.[0] : s.code
+  router.push({ path: supervise ? '/reports' : '/today', query: { moduleCode, termId: s.current?.id } })
+}
 const week = computed(() => s.current?.weeks.find((w) => w.weekStart <= s.today && w.weekEnd >= s.today))
 async function logout() {
   const expected = s.token
@@ -81,7 +100,7 @@ function change(moduleCode: string, termId = s.termId) {
   </section>
   <header
     v-if="main && s.user"
-    class="[overflow-wrap:anywhere] sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm"
+    class="[overflow-wrap:anywhere] md:sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm"
   >
     <div class="max-w-[1440px] mx-auto px-4 sm:px-6">
       <div class="flex flex-wrap items-center justify-between gap-3 py-2.5">
@@ -118,25 +137,30 @@ function change(moduleCode: string, termId = s.termId) {
               :aria-label="n.label"
               :to="{ path: n.path, query: { moduleCode: s.code, termId: s.termId } }"
               class="px-3 py-1.5 rounded-md text-xs font-semibold transition whitespace-nowrap"
-              :class="
+              :class="[
+                s.personal && personalLinks.some((x) => x.path === n.path) ? 'hidden md:block' : '',
                 route.path === n.path
                   ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
-              "
-              ><span class="hidden sm:inline">{{ n.label }}</span
-              ><span class="sm:hidden">{{
-                n.path === '/reports'
-                  ? '📊 总报表'
-                  : n.path === '/today'
-                    ? n.label
-                    : n.path === '/admin'
-                      ? '⚙️ 系统设定'
-                      : s.user.isStudent
-                        ? '🎯 工作台'
-                        : '👁️ 巡检'
-              }}</span></RouterLink
+                  : 'text-slate-600 hover:text-slate-900',
+              ]"
+              >{{ n.label }}</RouterLink
             >
           </nav>
+          <div v-if="s.mixed" class="flex gap-1">
+            <button
+              :class="s.personal ? 'primary' : 'btn'"
+              :aria-pressed="s.personal"
+              @click="switchView(false)"
+            >
+              👤 本人视角</button
+            ><button
+              :class="s.personal ? 'btn' : 'primary'"
+              :aria-pressed="!s.personal"
+              @click="switchView(true)"
+            >
+              👁️ 督导视角
+            </button>
+          </div>
         </div>
         <div
           class="flex items-center gap-1.5 bg-slate-100/90 p-1 rounded-lg border border-slate-200 max-w-full overflow-x-auto shrink-0 whitespace-nowrap modules"
@@ -217,6 +241,22 @@ function change(moduleCode: string, termId = s.termId) {
         :key="route.path === '/admin' ? 'admin' : route.fullPath + '|' + s.code + '|' + s.termId"
     /></RouterView>
   </main>
+  <nav
+    v-if="main && s.personal"
+    aria-label="学员导航"
+    class="learner-nav md:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-4 bg-white border-t shadow-lg"
+  >
+    <RouterLink
+      v-for="l in personalLinks"
+      :key="l.path"
+      :to="{ path: l.path, query: { termId: s.termId, moduleCode: s.code } }"
+      :aria-label="l.label"
+      class="grid place-items-center py-2 text-xs font-semibold"
+      :class="route.path === l.path ? 'text-indigo-700 bg-indigo-50' : 'text-slate-600'"
+      ><span aria-hidden="true" class="text-xl">{{ l.icon }}</span
+      >{{ l.label }}</RouterLink
+    >
+  </nav>
   <ReviewModal v-if="main && review" :context="review" @close="review = undefined" />
   <Teleport to="body"
     ><div

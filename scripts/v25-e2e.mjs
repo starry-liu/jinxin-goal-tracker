@@ -192,11 +192,11 @@ async function verify(width, gate) {
       assert.equal(await career.getByText(/往日未完成/).count(), 0)
       await layout()
       const reflect = async (text) => {
-        const input = dialog.getByLabel('本周收获与心得')
+        const input = dialog.getByLabel('本周我创造了什么成果？')
         for (const value of [text, text + '更新']) {
           await input.fill(value)
-          await dialog.getByLabel('卡点与未完成原因').fill('时间不足')
-          await dialog.getByLabel('下周改进与行动调整').fill('提前预约')
+          await dialog.getByLabel('我的行动与承诺还有什么差距？').fill('时间不足')
+          await dialog.getByLabel('下周我选择采取什么行动、需要哪些支持？').fill('提前预约')
           const saved = page.waitForResponse('**/reflection')
           await click('保存心得复盘', dialog)
           const r = (await (await saved).json()).data.reflection
@@ -223,7 +223,7 @@ async function verify(width, gate) {
       await reflect('封周心得')
       assert.deepEqual(snapshot(), frozen)
       await click(/已复盘/, row(current))
-      const unsaved = dialog.getByLabel('本周收获与心得')
+      const unsaved = dialog.getByLabel('本周我创造了什么成果？')
       await unsaved.fill('切换前未保存的内容')
       await page.goBack()
       await seen('原学员已不可操作', dialog)
@@ -313,12 +313,12 @@ async function verify(width, gate) {
         }
         await click(/已复盘/, row(current))
         await seen('当周心得更新', dialog)
-        assert.equal(await dialog.getByLabel('本周收获与心得').count(), 0)
+        assert.equal(await dialog.getByLabel('本周我创造了什么成果？').count(), 0)
         assert.equal(await button(/删除|编辑/, dialog).count(), 0)
         if (name !== 'owner') await seen('owner修订', dialog)
         if (name === 'admin') {
           await seen('coach修订', dialog)
-          await seen('已跟进闭环', dialog)
+          await seen('已完成本次跟进', dialog)
           assert.equal(await dialog.locator('textarea').count(), 0)
           await close()
           await go('/admin')
@@ -395,7 +395,7 @@ async function verify(width, gate) {
           for (const tab of [page, second]) {
             await enter(tab, auth, '/today')
             await click(/周心得/, tab.locator('[data-module=career]'))
-            const input = tab.getByLabel('本周收获与心得')
+            const input = tab.getByLabel('本周我创造了什么成果？')
             await input.waitFor()
             assert.equal(await input.inputValue(), '初稿')
             await input.fill(tab === page ? 'A 的未保存心得' : 'B 的最新心得')
@@ -420,7 +420,7 @@ async function verify(width, gate) {
           assert.equal((await response.json()).code, 'VERSION_CONFLICT')
           await seen('VERSION_CONFLICT', dialog)
           await seen('B 的最新心得', dialog)
-          assert.equal(await dialog.getByLabel('本周收获与心得').inputValue(), 'A 的未保存心得')
+          assert.equal(await dialog.getByLabel('本周我创造了什么成果？').inputValue(), 'A 的未保存心得')
           assert(await button('保存心得复盘', dialog).isDisabled())
           const currentValue = (await api(auth, reviewUrl)).reflection
           assert.equal(currentValue.summary, 'B 的最新心得')
