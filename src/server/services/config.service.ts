@@ -1,16 +1,5 @@
-import {
-  directors,
-  audit,
-  check,
-  flag,
-  found,
-  hash,
-  id,
-  str,
-  iso,
-  type Row,
-  type Ctx,
-} from '../core.js'
+import { syncPlan } from './rule-sync.service.js'
+import { directors, audit, check, flag, found, hash, id, str, iso, type Row, type Ctx } from '../core.js'
 import { periodTime, evaluate, missingLevels } from './layers.service.js'
 import { at, add, calendar, schedule, monday, date } from './calendar.service.js'
 import {
@@ -44,7 +33,7 @@ function mask(cfg: Row) {
     directorWebhookConfigured: !!directorWebhookUrl,
   }
 }
-function generate(c: Ctx, t: Row, cfg: Row) {
+function generate(c: Ctx, t: Row, cfg: Row, missingOnly = false) {
   const { db, now } = c,
     applied: string[] = []
   if (!cfg.isEnabled) return applied
@@ -55,7 +44,9 @@ function generate(c: Ctx, t: Row, cfg: Row) {
     const old = db.one('select * from week_rules where ' + whereWeek, ...params)
     if (
       old &&
-      (old.sealedAt ||
+      (missingOnly ||
+        old.sealedAt ||
+        old.weekLockAt <= now ||
         x.openAt <= now ||
         db.one('select 1 from week_submissions s where ' + whereWeek + ' and ' + realPlan, ...params))
     )
@@ -128,9 +119,7 @@ function verifyArchive(c: Ctx, termId: number) {
       }
       // An earlier denominator is a projection. Use the same boundary and exemptions as sealing.
       const plans = new Map(
-        db
-          .all('select * from week_submissions where ' + whereWeek, ...key(w))
-          .map((s) => [s.userId, s]),
+        db.all('select * from week_submissions where ' + whereWeek, ...key(w)).map((s) => [s.userId, s]),
       )
       for (const p of roster(c, w, w.weekLockAt)) {
         const s = deriveSubmission(w, plans.get(p.userId), p)
@@ -359,6 +348,9 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     }
   }
   const extension = b.applyToCurrentWeek === true
+  for (const k of ['syncUnsealedWeeks', 'clearTransitionLocks'])
+    check(b[k] === undefined || typeof b[k] === 'boolean')
+  const sync = !extension && next.isEnabled && b.syncUnsealedWeeks === true
   if (extension)
     check(
       (b.termId === undefined || b.termId === current?.id) &&
@@ -386,13 +378,30 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     for (const periodKey of ['', ...cal.months]) {
       const rule = oldPeriods.find((x) => x.termId === term.id && x.periodKey === periodKey)
       const explicit = term.id === b.termId && Object.hasOwn(exact, periodKey)
+      const prefix = periodKey ? 'monthLock' : 'termLock'
+      const clearedTransition =
+        !extension &&
+        !!rule?.isTransition &&
+        (!explicit || exact[periodKey] === null) &&
+        (b.clearTransitionLocks === true ||
+          ['WeekNo', 'Day', 'Time'].some((k) => old[prefix + k] !== next[prefix + k]))
       const before = rule?.lockAt ?? periodTime(cal.weeks, old, periodKey)
       const after =
-        (explicit ? exact[periodKey] : rule?.lockAt) ?? periodTime(cal.weeks, next, periodKey)
+        (explicit ? exact[periodKey] : clearedTransition ? null : rule?.lockAt) ??
+        periodTime(cal.weeks, next, periodKey)
       const pinned =
-        term.activatedAt != null && before <= now && (explicit ? after > now : after !== before)
-      check(!(explicit && pinned), 'PLAN_LOCKED', 409, { periodKey })
-      periodChanges.push({ termId: term.id, periodKey, before, after: pinned ? before : after, pinned })
+        term.activatedAt != null &&
+        before <= now &&
+        (explicit && !clearedTransition ? after > now : after !== before)
+      check(!(explicit && !clearedTransition && pinned), 'PLAN_LOCKED', 409, { periodKey })
+      periodChanges.push({
+        termId: term.id,
+        periodKey,
+        before,
+        after: pinned ? before : after,
+        pinned,
+        clearedTransition,
+      })
     }
   }
   const people =
@@ -433,6 +442,8 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
           })
           .filter((x) => !x.exempt)
       : []
+  const syncedWeeks: string[] = [],
+    applySync: (() => void)[] = []
   const affected: Row[] = [],
     retained: Row[] = []
   for (const t of terms) {
@@ -452,6 +463,16 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
         x.weekStart,
       )!.n
       const week = { termId: t.id, weekStart: x.weekStart, weekLabel: x.weekLabel, affectedCount }
+      if (sync && prior && !prior.sealedAt && prior.weekLockAt > now) {
+        const plan = syncPlan(c, prior, next)
+        if (plan.reason) retained.push({ ...week, reason: plan.reason })
+        else {
+          affected.push(week)
+          syncedWeeks.push(x.weekStart)
+          applySync.push(plan.apply)
+        }
+        continue
+      }
       const reason =
         prior && (prior.sealedAt || prior.weekLockAt <= now)
           ? 'SEALED'
@@ -475,6 +496,21 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
   // A timestamp-only timeout row is not a real plan. Bind preview to people and protected weeks.
   const previewVersion = hash([
     next,
+    sync,
+    syncedWeeks,
+    b.clearTransitionLocks,
+    sync
+      ? db.all(
+          `select id,revision+case when is_exempt=0 and required_dates_json!='[]' and
+       ((status='DRAFT' and deadline_at<=?) or (status='UNLOCKED' and unlock_expires_at<=?)) then 1 else 0 end revision
+       from week_submissions s where module_code=? and ` +
+            realPlan +
+            ' order by id',
+          iso(now),
+          iso(now),
+          m,
+        )
+      : [],
     periodChanges,
     oldPeriods,
     exact,
@@ -492,6 +528,7 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
   const result = {
     old: mask(old),
     next: mask(next),
+    syncedWeeks,
     periodChanges,
     oldPeriods,
     exact,
@@ -516,25 +553,23 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     'module_code=?',
     m,
   )
-  for (const x of periodChanges)
-    if (x.pinned)
-      db.insert('period_lock_rules', {
-        termId: x.termId,
-        moduleCode: m,
-        periodKey: x.periodKey,
-        lockAt: x.before,
-      })
-  for (const [periodKey, lockAt] of Object.entries(exact)) {
+  for (const x of periodChanges) {
+    const explicit = x.termId === b.termId && Object.hasOwn(exact, x.periodKey)
+    if (!explicit && !x.clearedTransition && !x.pinned) continue
     db.run(
       'delete from period_lock_rules where term_id=? and module_code=? and period_key=?',
-      b.termId,
+      x.termId,
       m,
-      periodKey,
+      x.periodKey,
     )
+    const lockAt = x.pinned ? x.before : explicit ? exact[x.periodKey] : null
     if (lockAt !== null)
-      db.insert('period_lock_rules', { termId: b.termId, moduleCode: m, periodKey, lockAt })
+      db.insert('period_lock_rules', { termId: x.termId, moduleCode: m, periodKey: x.periodKey, lockAt })
   }
-  if (!extension) for (const term of terms) generate(c, term, next)
+  if (!extension) {
+    for (const apply of applySync) apply()
+    for (const term of terms) generate(c, term, next, sync)
+  }
   if (extension && w) {
     for (const p of roster(c, w)) {
       const s = readSub(c, w, p.userId, p)

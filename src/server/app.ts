@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type HTTPMethods } from 'fastify'
 import jwt from '@fastify/jwt'
-import limit from '@fastify/rate-limit'
+import { loginLimit } from './services/login-limit.js'
 import serve from '@fastify/static'
 import { resolve } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -40,7 +40,7 @@ export async function createApp(
     app = Fastify({ logger: false })
   migrate(db, clock.now())
   await app.register(jwt, { secret: setting(db, 'jwt_secret') })
-  await app.register(limit, { global: false })
+  const limit = loginLimit(clock)
   const scheduler = new Scheduler(db, clock, options.transport ?? send, options.live ?? false)
   scheduler.start()
   app.addHook('onClose', async () => {
@@ -56,6 +56,10 @@ export async function createApp(
         : (e.statusCode >= 400 && e.statusCode < 500) || e.code?.startsWith('SQLITE_CONSTRAINT')
           ? 400
           : 500
+    if (req.routeOptions.url === '/api/v1/auth/login' && [400, 401, 403].includes(status)) {
+      const blocked = limit(req, reply, 'failure')
+      if (blocked) return blocked
+    }
     if (status === 500) console.error('请求失败', req.routeOptions.url, e.code ?? e.name)
     return reply.code(status).send(
       e.business
@@ -73,8 +77,9 @@ export async function createApp(
       app.route({
         method,
         url: '/api/v1' + path,
-        config: login ? { rateLimit: { max: 15, timeWindow: 300000 } } : {},
+
         handler: async (req, reply) => {
+          if (login && limit(req, reply, 'check')) return reply
           const params = req.params as Row,
             b = (method === 'GET' ? req.query : (req.body ?? {})) as Row
           check(b && typeof b === 'object' && !Array.isArray(b))
@@ -103,9 +108,7 @@ export async function createApp(
             ctx.now = clock.now()
             if (b.previewOnly)
               check(
-                (path === '/admin/terms' ||
-                  path === '/admin/users/:id' ||
-                  path.startsWith('/locks/')) &&
+                (path === '/admin/terms' || path === '/admin/users/:id' || path.startsWith('/locks/')) &&
                   b.previewOnly === true,
               )
             if (!login) Object.assign(ctx, auth(app, req, ctx, path))
@@ -122,6 +125,7 @@ export async function createApp(
           }
           // Async backups run after the synchronous authorization transaction.
           const result = db.tx(() => ({ data: execute() }))
+          if (login) limit(req, reply, 'success')
           const data = await result.data
           if (
             method !== 'GET' &&

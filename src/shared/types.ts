@@ -494,6 +494,54 @@ export type TaskInput = GoalInput & {
   weekGoalId?: number | null
   weekGoalClientId?: string
 }
+interface SplitWrite {
+  termId?: number
+  targetUserId?: number
+  reason?: string
+}
+export interface TermGoalWriteDTO {
+  termGoals: GoalDTO[]
+  termGoalsVersion: string
+}
+export interface MonthGoalWriteDTO {
+  yearMonth: string
+  monthGoals: GoalDTO[]
+  monthGoalsVersion: string
+}
+export interface TermGoalWriteRequest extends SplitWrite {
+  termGoalsVersion: string
+  termGoals: GoalInput[]
+}
+export interface MonthGoalWriteRequest extends SplitWrite {
+  monthGoalsVersion: string
+  monthGoals: GoalInput[]
+}
+interface SplitWeekWrite extends SplitWrite {
+  revision: number
+  confirmedTaskIds?: number[]
+  confirmationVersion?: string
+}
+export interface WeekGoalWriteRequest extends SplitWeekWrite {
+  weekGoals: GoalInput[]
+}
+export interface DailyTaskWriteRequest extends SplitWeekWrite {
+  dailyTasks: Omit<TaskInput, 'weekGoalClientId'>[]
+}
+export interface SubmitSavedRequest extends SplitWeekWrite {
+  confirmSubmit?: boolean
+}
+export interface PeriodChangeDTO {
+  termId: number
+  periodKey: string
+  before: number
+  after: number
+  pinned: boolean
+  clearedTransition?: boolean
+}
+export interface RuleSyncPreviewDTO {
+  syncedWeeks: string[]
+  periodChanges: PeriodChangeDTO[]
+}
 export interface GoalWriteRequest {
   termId: number
   targetUserId?: number
@@ -514,6 +562,8 @@ export interface PlanWriteRequest extends Partial<GoalWriteRequest> {
   saveUpper?: boolean
 }
 export interface RuleLockFields {
+  clearTransitionLocks?: boolean
+  syncUnsealedWeeks?: boolean
   termLockWeekNo: number
   termLockDay: number
   termLockTime: string

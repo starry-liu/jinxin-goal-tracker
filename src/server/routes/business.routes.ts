@@ -411,6 +411,51 @@ export function businessRoutes(r: Register) {
     }
     return detail(c, b, p.moduleCode, id(selected ?? c.actor.id), true)
   })
+  for (const [url, field] of [
+    ['/term-goals', 'termGoals'],
+    ['/months/:yearMonth/goals', 'monthGoals'],
+    ['/week/:weekStart/goals', 'weekGoals'],
+    ['/week/:weekStart/tasks', 'dailyTasks'],
+  ] as const) {
+    r('PUT', a + url, (c, b, p) => {
+      const upper = field === 'termGoals' || field === 'monthGoals'
+      const allowed = [
+        'termId',
+        'targetUserId',
+        'reason',
+        field,
+        ...(upper ? [field + 'Version'] : ['revision', 'confirmedTaskIds', 'confirmationVersion']),
+      ]
+      check(Object.keys(b).every((k) => allowed.includes(k)) && Array.isArray(b[field]))
+      const itemKeys = [
+        'content',
+        'id',
+        'clientId',
+        ...(field === 'dailyTasks' ? ['taskDate', 'weekGoalId'] : []),
+      ]
+      check(
+        b[field].every(
+          (x: unknown) =>
+            x &&
+            typeof x === 'object' &&
+            !Array.isArray(x) &&
+            Object.keys(x).every((k) => itemKeys.includes(k)),
+        ),
+      )
+      const m = p.moduleCode,
+        t = scope(c, b, m, true)
+      if (upper)
+        return saveUpper(
+          c,
+          m,
+          { ...b, termId: t.id, yearMonth: p.yearMonth },
+          field === 'termGoals' ? 'term' : 'month',
+        )
+      const w = found(weeks(c, t.id, m).find((x) => x.weekStart === p.weekStart))
+      savePlan(c, w, b, false, field === 'weekGoals' ? 'L3' : 'L4')
+      return detail(c, { termId: t.id, weekStart: w.weekStart }, m, target(c, m, b))
+    })
+  }
   r('PUT', a + '/upper-goals', (c, b, p) => {
     scope(c, b, p.moduleCode, true)
     return saveUpper(c, p.moduleCode, b)

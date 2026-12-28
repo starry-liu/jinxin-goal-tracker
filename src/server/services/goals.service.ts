@@ -12,19 +12,24 @@ import {
 } from './participation.service.js'
 import { weekday, date } from './calendar.service.js'
 import { planWindow } from './window.js'
+type UpperLevel = 'term' | 'month'
+function readGoals(c: Ctx, t: number, m: string, u: number, ym: string, level: UpperLevel) {
+  const month = level === 'month'
+  return c.db.all(
+    'select id,content,sort_order,updated_at from ' +
+      level +
+      '_goals where term_id=? and module_code=? and user_id=?' +
+      (month ? ' and year_month=?' : '') +
+      ' order by sort_order,id',
+    t,
+    m,
+    u,
+    ...(month ? [ym] : []),
+  )
+}
 export function upper(c: Ctx, t: number, m: string, u: number, ym: string) {
-  const scope = [t, m, u],
-    q = ' where term_id=? and module_code=? and user_id=?',
-    order = ' order by sort_order,id'
-  const termGoals = c.db.all(
-    'select id,content,sort_order,updated_at from term_goals' + q + order,
-    ...scope,
-  )
-  const monthGoals = c.db.all(
-    'select id,content,sort_order,updated_at from month_goals' + q + ' and year_month=?' + order,
-    ...scope,
-    ym,
-  )
+  const termGoals = readGoals(c, t, m, u, ym, 'term'),
+    monthGoals = readGoals(c, t, m, u, ym, 'month')
   return {
     termGoals,
     monthGoals,
@@ -83,16 +88,19 @@ function authorize(c: Ctx, b: Row, lock: import('../../shared/types.js').LayerLo
   )
   str(b.reason)
 }
-export function saveUpper(c: Ctx, m: string, b: Row) {
+export function saveUpper(c: Ctx, m: string, b: Row): ReturnType<typeof upper>
+export function saveUpper(c: Ctx, m: string, b: Row, only: UpperLevel): Row
+export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel) {
   const t = id(b.termId),
     u = target(c, m, b),
     ym = b.yearMonth
   activeTerm(c, t)
   const ws = weeks(c, t, m)
+  if (only === 'month') check(/^\d{4}-\d{2}$/.test(ym) && ws.some((x) => x.yearMonth === ym))
   const candidates = ws.filter(
     (x) =>
       (!b.weekStart || b.weekStart === x.weekStart) &&
-      x.yearMonth === ym &&
+      (only === 'term' || x.yearMonth === ym) &&
       !x.sealedAt &&
       x.weekLockAt > c.now,
   )
@@ -108,23 +116,37 @@ export function saveUpper(c: Ctx, m: string, b: Row) {
   )
   check(w, 'NOT_PARTICIPATING', 409)
   const locks = evaluate(c, w, u, writable(c, w, u))
-  const old = upper(c, t, m, u, ym)
-  version(
-    b.termGoalsVersion === old.termGoalsVersion && b.monthGoalsVersion === old.monthGoalsVersion,
-    {
-      termGoalsVersion: old.termGoalsVersion,
-      monthGoalsVersion: old.monthGoalsVersion,
-    },
-  )
+  function readScope() {
+    if (!only) return upper(c, t, m, u, ym)
+    const list = readGoals(c, t, m, u, ym, only)
+    // Return only this level's data and fingerprint to split callers.
+    return only === 'term'
+      ? { termGoals: list, termGoalsVersion: hash(list) }
+      : { yearMonth: ym, monthGoals: list, monthGoalsVersion: hash(list) }
+  }
+  const old = readScope()
+  if (only) {
+    const key = only === 'term' ? 'termGoalsVersion' : 'monthGoalsVersion'
+    version(b[key] === old[key], old)
+    const layer = only === 'term' ? 'L1' : 'L2'
+    authorize(c, b, locks[layer], layer)
+  } else
+    version(
+      b.termGoalsVersion === old.termGoalsVersion && b.monthGoalsVersion === old.monthGoalsVersion,
+      { termGoalsVersion: old.termGoalsVersion, monthGoalsVersion: old.monthGoalsVersion },
+    )
   for (const level of ['term', 'month'] as const) {
     const month = level === 'month',
       k = month ? 'monthGoals' : 'termGoals',
       table = level + '_goals'
-    if (b[k] === undefined) continue
+    if ((only && only !== level) || b[k] === undefined) continue
+    const previous = old[k]!
     const items = lines(b[k], 5)
     if (
-      items.length === old[k].length &&
-      items.every((x, i) => x.content === old[k][i].content && (x.id == null || x.id === old[k][i].id))
+      items.length === previous.length &&
+      items.every(
+        (x, i) => x.content === previous[i].content && (x.id == null || x.id === previous[i].id),
+      )
     )
       continue
     const levelKey = month ? 'L2' : 'L1'
@@ -156,7 +178,7 @@ export function saveUpper(c: Ctx, m: string, b: Row) {
     items.forEach((x, i) => {
       const data = { content: x.content, sortOrder: i + 1, updatedAt: c.now }
       if (x.id != null) {
-        const prev = old[k].find((g) => g.id === x.id)
+        const prev = previous.find((g) => g.id === x.id)
         check(prev)
         if (prev.content !== x.content || prev.sortOrder !== i + 1)
           c.db.update(table, data, 'id=?', x.id)
@@ -170,23 +192,35 @@ export function saveUpper(c: Ctx, m: string, b: Row) {
           createdAt: c.now,
         })
     })
-    for (const g of old[k])
+    for (const g of previous)
       if (!items.some((x) => x.id === g.id)) c.db.run('delete from ' + table + ' where id=?', g.id)
   }
-  return upper(c, t, m, u, ym)
+  return readScope()
 }
 export function editableDates(w: Week, s: Submission, now: number) {
   return s.status === 'UNLOCKED' && s.unlockKind === 'ONBOARDING' && now < s.unlockExpiresAt!
     ? s.requiredDates.filter((d) => requiredDates(w, now).includes(d))
     : s.requiredDates
 }
-export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
+export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' | 'L4') {
   const { db, now } = c,
     u = target(c, w.moduleCode, b),
     s = writable(c, w, u)
   version(b.revision === s.revision, { revision: s.revision })
   const mode = planWindow(now, w, s),
     locks = evaluate(c, w, u, s)
+  if (only) authorize(c, b, locks[only], only)
+  const goalsOnly = only === 'L3'
+  const cleanSubmit =
+    submit &&
+    ![
+      'termGoals',
+      'monthGoals',
+      'termGoalsVersion',
+      'monthGoalsVersion',
+      'weekGoals',
+      'dailyTasks',
+    ].some((k) => Object.hasOwn(b, k))
   const behalf = submit && b.confirmSubmit === true
   if (behalf) {
     check(isModuleDirector(c.actor, w.moduleCode) && b.targetUserId != null, 'FORBIDDEN', 403)
@@ -209,10 +243,14 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
   const old = lower(c, s),
     dates = editableDates(w, s, now)
   // Exempt tasks on an already submitted plan are evidence, never draft removals.
-  const excluded = old.dailyTasks.filter((t) => s.submittedAt && !dates.includes(t.taskDate))
+  const excluded = old.dailyTasks.filter(
+    (t) => !goalsOnly && s.submittedAt && !dates.includes(t.taskDate),
+  )
   const active = old.dailyTasks.filter((t) => !excluded.includes(t))
-  const expired = active.filter((t) => !dates.includes(t.taskDate)).map((t) => t.id)
+  const expired = goalsOnly ? [] : active.filter((t) => !dates.includes(t.taskDate)).map((t) => t.id)
   const goals = lines(b.weekGoals === undefined ? old.weekGoals : b.weekGoals, 10)
+  if (goalsOnly && s.submittedAt)
+    check(goals.length, 'PLAN_INCOMPLETE', 400, { missing: ['weekGoals'], missingDates: [] })
   const requested = lines(b.dailyTasks === undefined ? active : b.dailyTasks)
   const tasks = requested.filter((t) => {
     const original = excluded.find((x) => x.id === t.id)
@@ -248,7 +286,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
     )
   }
   const exempt = submit && !dates.length
-  check(exempt || tasks.every((x) => dates.includes(x.taskDate)))
+  check(goalsOnly || exempt || tasks.every((x) => dates.includes(x.taskDate)))
   const reference = (t: Row) =>
     t.weekGoalClientId == null
       ? (t.weekGoalId ?? null)
@@ -264,7 +302,8 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
   if (!exempt) {
     if (changedGoals) authorize(c, b, locks.L3, 'L3')
     if (changedTasks) authorize(c, b, locks.L4, 'L4')
-    if (!submit && !changedGoals && !changedTasks && mode.endsWith('LOCKED')) check(false, mode, 409)
+    if (!only && !submit && !changedGoals && !changedTasks && mode.endsWith('LOCKED'))
+      check(false, mode, 409)
   }
   // Compute the confirmation against the current persisted state before any SQL mutations.
   const details = active.filter((prev) => {
@@ -298,7 +337,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
       details,
     ])
     check(
-        b.confirmationVersion === confirmationVersion &&
+      b.confirmationVersion === confirmationVersion &&
         Array.isArray(b.confirmedTaskIds) &&
         b.confirmedTaskIds.length === affected.length &&
         affected.every((x) => b.confirmedTaskIds.includes(x)),
@@ -312,10 +351,9 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
     audit(c, 'EXEMPT', 'submission', s.id!, { reason: '无可执行日', taskIds: affected })
     return
   }
-  const correction =
-    behalf || (changedGoals && !locks.L3.canEdit) || (changedTasks && !locks.L4.canEdit)
+  const correction = behalf || (changedGoals && !locks.L3.canEdit) || (changedTasks && !locks.L4.canEdit)
   const up =
-    submit || b.saveUpper === true
+    !cleanSubmit && (submit || b.saveUpper === true)
       ? saveUpper(c, w.moduleCode, {
           ...b,
           termId: w.termId,
@@ -323,7 +361,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
           weekStart: w.weekStart,
         })
       : upper(c, w.termId, w.moduleCode, u, w.yearMonth)
-  if (submit || s.submittedAt) {
+  if (submit || (s.submittedAt && !goalsOnly)) {
     const missing = [
       !up.termGoals.length && 'termGoals',
       !up.monthGoals.length && 'monthGoals',
@@ -362,8 +400,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean) {
   })
   tasks.forEach((t, i) => {
     check(t.weekGoalClientId == null || t.weekGoalId == null)
-    const weekGoalId =
-      t.weekGoalClientId != null ? refs.get(t.weekGoalClientId) : (t.weekGoalId ?? null)
+    const weekGoalId = t.weekGoalClientId != null ? refs.get(t.weekGoalClientId) : (t.weekGoalId ?? null)
     check(weekGoalId === null || goals.some((g) => g.id === weekGoalId))
     const data = {
       content: t.content,
