@@ -254,26 +254,34 @@ export function adminRoutes(r: Register) {
   r('GET', m, (c, _b, p) => moduleView(c, p.moduleCode))
   r('POST', m + '/preview', (c, b, p) => moduleChange(c, p.moduleCode, b, false))
   r('PUT', m, (c, b, p) => moduleChange(c, p.moduleCode, b, true))
-  r('POST', m + '/test-webhook', (c, b, p) => {
-    const id = c.scheduler.queue.test(p.moduleCode, b)
-    return c.db.one(
-      "select id,status,json_extract(payload_json,'$.batch') batch from notification_logs where id=?",
-      id,
-    )
-  })
+  for (const route of [m, cm])
+    r('POST', route + '/test-webhook', (c, b, p) => {
+      const id = c.scheduler.queue.test(classId(c), p.moduleCode, b)
+      return c.db.one(
+        "select id,term_id,status,json_extract(payload_json,'$.batch') batch from notification_logs where id=?",
+        id,
+      )
+    })
   r('GET', a + '/notifications', (c, b) =>
     c.db
       .all<
         Omit<NotificationLogDTO, 'attempts' | 'detail'> & { times: string; eventDetail: string | null }
       >(
         `
-    select id,term_id,module_code,invalidated_at,review_conclusion,event_detail,channel,message_kind,part_no,status,notify_type,created_at,updated_at,next_try_at,expires_at,retry_count,error_msg,
+    select id,term_id,(select name from terms where id=n.term_id) term_name,
+    case when invalidated_at is not null then coalesce(json_extract(payload_json,'$.invalidationReason'),error_msg,'业务事件已失效') end invalidation_reason,module_code,invalidated_at,review_conclusion,event_detail,channel,message_kind,part_no,status,notify_type,created_at,updated_at,next_try_at,expires_at,retry_count,error_msg,
     json_extract(payload_json,'$.batch') batch,json_extract(payload_json,'$.total') part_total,
     (select json_group_array(started_at) from notification_attempts where notification_id=n.id) times
-    from notification_logs n order by id desc`,
-      )
-      .filter(
-        (x) => (!b.moduleCode || x.moduleCode === b.moduleCode) && (!b.status || b.status === x.status),
+    from notification_logs n where (? is null or term_id=?) and (? is null or channel=?)
+    and (? is null or module_code=?) and (? is null or status=?) order by id desc`,
+        b.termId ?? null,
+        b.termId ?? null,
+        b.channel || null,
+        b.channel || null,
+        b.moduleCode || null,
+        b.moduleCode || null,
+        b.status || null,
+        b.status || null,
       )
       .map(({ times, eventDetail, ...x }): NotificationLogDTO => ({
         ...x,

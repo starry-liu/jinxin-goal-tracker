@@ -125,7 +125,18 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
     t,
     m,
   )?.isEnabled
+  const activeStudents = new Set(
+    db
+      .all(
+        `select id from class_users where term_id=? and is_student=1 and
+   ((status='ACTIVE' and member_status='ACTIVE') or (member_status='GRADUATED' and ?=1))`,
+        t,
+        Number(term.isArchived),
+      )
+      .map((x) => x.id),
+  )
   return {
+    activeStudents,
     term,
     ws,
     snapshots,

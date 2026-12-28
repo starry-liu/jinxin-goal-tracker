@@ -30,6 +30,7 @@ import {
 } from './goal-fields.js'
 import { ledger } from './ledger.service.js'
 import { loadLedger } from './ledger-data.js'
+import { readStudent } from './report-roster.js'
 import { activeTerm } from './participation.service.js'
 
 const empty: OutcomeDTO = {
@@ -132,7 +133,8 @@ function subject(c: Ctx, m: string, t: number, b: Row, write: boolean): GoalScop
       'FORBIDDEN',
       403,
     )
-  found(c.db.one('select id from users where ' + visible(c, t) + ' and id=?', userId))
+  if (write) found(c.db.one('select id from users where ' + visible(c, t) + ' and id=?', userId))
+  else readStudent(c, t, m, userId)
   return { termId: t, moduleCode: m, userId }
 }
 export function outcomeHistory(c: Ctx, m: string, t: number, b: Row) {

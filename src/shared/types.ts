@@ -383,6 +383,8 @@ export interface ReportWeekDTO extends CellDTO, Omit<Submission, 'requiredDates'
   daily?: DailyDTO[]
 }
 export interface ReportPanoramaDTO {
+  scope: 'active' | 'history'
+  asOfDate: string
   followupsQueue?: QueueCardDTO[]
   execution: ExecutionDTO
   notice: string
@@ -391,7 +393,12 @@ export interface ReportPanoramaDTO {
   weekRules: Week[]
   kpi: ReportKpiDTO
   rows: {
-    user: MemberDTO & { isDirector: boolean }
+    user: MemberDTO & {
+      isDirector: boolean
+      memberStatus: string | null
+      accountStatus: string
+      isStudent: boolean
+    }
     canViewDetail: boolean
     termStat: PeriodDTO
     termWeekCount: number
@@ -403,6 +410,8 @@ export interface ReportPanoramaDTO {
   charts: { monthly: MonthlyChartDTO[]; weekly: WeeklyChartDTO[] }
 }
 export interface NotificationLogDTO {
+  termName: string | null
+  invalidationReason: string | null
   id: number
   termId: number | null
   moduleCode: string
@@ -889,11 +898,15 @@ export interface WeeklyReviewDTO extends ReviewDTO {
 }
 export interface OutcomeProgressDTO {
   asOf: string
-  scope: string
+  asOfDate: string
+  notice: string
+  scope: 'active' | 'history'
+  memberStatus?: string | null
+  accountStatus?: string
   termId: number
   moduleCode: ModuleCode
   userId?: number
-  goals?: (GoalSummary & ResultSummary)[]
+  goals?: (GoalSummary & ResultSummary & { revisionNo: number | null })[]
   groups: (Omit<GoalLocator, 'goalId'> & {
     totalGoals: number
     recordedCount: number

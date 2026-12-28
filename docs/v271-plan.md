@@ -1,6 +1,6 @@
 # 尽心致胜 · LP 领袖行动 v2.7.1 班级独立管理总方案
 
-本版一次上线，内部按 M1 至 M5 验收。本文区分已实现接口和后续契约。当前仅交付 M1，不能据此直接升级线上库。基线为 81241aed 的 v6。以用户确认的六项决定为准，团队只保留成长瞬间和团队贡献，不做欣赏、审批或积分。
+本版一次上线，内部按 M1 至 M5 验收。本文区分已实现接口和后续契约。当前已实现 M1、M2，不能据此直接升级线上库。基线为 81241aed 的 v6。以用户确认的六项决定为准，团队只保留成长瞬间和团队贡献，不做欣赏、审批或积分。
 
 ## 1. 边界与数据模型（M1）
 
@@ -76,9 +76,9 @@ class_users 只从成员表取班内角色和排序。active_class_directors 联
 - GET /roster?termId= 和 PUT /roster/order（termId、rosterVersion、完整有序 userIds）供管理或获授权总监使用。版本绑定班级与名单，拒绝跨班、漏人、重复或失效版本。仅更新班内 sort_order。
 - GET /modules/:moduleCode、POST 同路径加 /preview、PUT 原路径沿用 v2.6 四级锁、syncUnsealedWeeks、统一延期契约，previewVersion 与当前班级配置、受影响计划及名单绑定。规则保存不覆盖其他班。Webhook 只返回配置标志与掩码。PUT 同路径加 /directors 传 userIds 全量替换。兼容 /admin/modules/:moduleCode 默认当前或传 termId。
 - GET/PUT /modules/:moduleCode/prompts 接受 promptsEnabled、goalPrompt、criteriaPrompt、example、revision。兼容原公开读取和管理员写入路径，旧请求可省略 revision。GET/PUT /features 返回或保存五开关与 themeKey，保存必须提交 revision。既有 /terms/:termId/culture、/admin/terms/:termId/culture 与 /admin/brand 保留。
-- 管理员按班改配置仅触发原 scheduler.reload()，无第二套定时器。切班待发业务消息标失效，保留在途回执。M2 继续核验完整渠道隔离。
+- 管理员按班改配置仅触发原 scheduler.reload()，无第二套定时器。切班待发业务消息标失效，保留在途回执。渠道隔离见第 5 节。
 
-## 5. M2 接口契约（后续验收）
+## 5. M2 后端接口契约（已实现，待 Gate A2 验收）
 
 沿用 v27-plan.md 的字段、版本与权限约束，新增以下班级语义。无 termId 的当前操作默认当前班，历史读取必须明确目标班。记录 ID 反查所属班，与路径、请求、板块、目标用户逐个核对。无权访问拒绝，不能静默切到别班。
 
@@ -92,6 +92,25 @@ class_users 只从成员表取班内角色和排序。active_class_directors 联
 |GET /reports/:moduleCode 的 /panorama、/snapshots、/export.csv、/outcomes、/outcomes/export、/support-queue|termId、focusWeek?、userId?。实时读取有效在班名单。正式历史按每周原封存人口和实际参与还原，含后来退班、停用或跨班转角色者。原件与修订分别标记，返回统计截至日、范围和版本，CSV 同口径，私密内容不导出。|
 
 通知生成、领取、重试与人工核对都核对 termId、moduleCode、channel、webhookVersion、事件和收件人。切走旧班待发转 SKIPPED，SENDING 按实际回执落库，UNKNOWN 保留核对，已失效不可重发。新班从自身群地址读取，物理机器人仍跨班共享滚动 60 秒 20 次限额。旧班已开展周按原日历与原参与区间补封，不发群消息。
+
+### 5.1 班级归属和本人档案
+
+- 学期 ID 以路径、查询参数和正文交叉核对，显式参数互相冲突返回 400。任务、快照、反馈、配对、支持、班级动态和通知记录按主键反查，记录与声明班级不符返回 404。未传班级仍按记录归属解析角色。写业务数据必须是当前未归档班，班级配置和准备班管理另行鉴权。
+- /today 始终查执行班，无执行班或未加入该班的学员返回 term、culture、journey、growthVision 为空，modules 和 commitments 为空数组。在班纯督导沿用 403。
+- 毕业或获准查历史的退班学员带 termId 访问 /growth-vision、/terms/:termId/culture、/modules/:moduleCode/prompts 和 /workbench/:moduleCode 下的本人计划、全景、reviews、outcomes 与 outcomes/history。不得查询他人、使用督导报表或写入。无历史授权的退班者禁止访问。默认越权返回 403，沿用已归档毕业成员在打卡、复盘写入、成果写入、发布动态、伙伴共享及支持详情上的 409 TERM_READ_ONLY 拒绝契约。
+- 授权巡检者用 /workbench/:moduleCode/reviews?termId=&userId= 调阅已封存人员的历史反馈。原单周 review 实时入口继续排除停用账号。调阅资格不会转化为代交、补交、修订、共享、反馈写入权限。
+
+### 5.2 正式人口和实时人口
+
+- /reports/:moduleCode 下 panorama、summary、export.csv、snapshots（含 format=csv）、outcomes、outcomes/export 默认 scope=history。取本班有效学员、归档毕业学员及本板块实际产生过快照的人员并集。scope=active 仅取账号启用且 ACTIVE 的本班学员。快照清单以指定封存周 effective_snapshots 为准，姓名岗位优先取封存值。退班、停用和换岗者不会新增后续参与周，已退出者的历史累计与分母沿用最后有效快照；正常提前归档仍保留原冻结日历。
+- 统计返回 scope、asOfDate（北京时间）、notice。全景和汇总的 user 及快照行带 memberStatus、accountStatus，封存周 revisionNo=0 为原件，正数为有效修订版。成果明细按层级分列，周目标可追溯封存修订版。导出附同口径说明，仍需原导出权限。复盘、愿景、证据和支持私信不进入 CSV。
+- 工作台切换栏、roster、support-queue、实时催报只按在班名单。拥有封存成绩的历史人员可由授权督导按 ID 调阅。没有封存证据且已失格的人员不因曾有参与区间自动进入正式名单。
+
+### 5.3 按班机器人
+
+- 管理员 POST /admin/terms/:termId/modules/:moduleCode/test-webhook，或 POST /admin/modules/:moduleCode/test-webhook 并在正文给 termId。channel 为 STUDENT_GROUP 或 DIRECTOR_GROUP，可传临时 webhookUrl，省略使用指定班配置。返回 id、termId、batch、status。临时地址只在内存使用，不落日志，失效后需重新测试。
+- GET /admin/notifications 支持 termId、moduleCode、status、channel 组合过滤，增加 termName 与 invalidationReason。切班使未完成的旧班业务事件失效。换群仅使变更渠道的旧投递失效，未变渠道保留原 webhookVersion 并记录核准延续的 validatedVersion。队列领取、失败重试及人工补发再次比对版本、机器人地址摘要与业务事件，无法验证版本的旧投递禁止重放。SENDING 保留真实回执，失效 UNKNOWN 可登记核对结论但不会重发。跨班共用物理机器人仍共用同一个 60 秒 20 次配额。
+- tests/v271-m2.test.ts 使用隔离 SQLite、注入时钟和模拟发送器验证双班反向角色、本人档案、历史人口、测试群和限流、在途换群、版本不符及重启静默补封。未连接真实企微或生产库。
 
 ## 6. M3 接口契约（后续验收）
 

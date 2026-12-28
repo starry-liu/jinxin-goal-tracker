@@ -33,8 +33,10 @@ export function ledger<Full extends boolean = true>(
   const frozenKeys = new Set<string>(
     term.isArchived && saved.length ? JSON.parse(saved.at(-1)!.detailJson).weekKeys : [],
   )
+  // Freeze the last recorded denominators for former students, without projecting obligations after exit.
+  const historic = !batch.activeStudents.has(u) && saved.length > 0 && !period
   const resolve = full && ws.length ? policy(c, batch.ws, u) : null
-  const director = enabled && term.isCurrent && isModuleDirector(c.actor, m)
+  const director = !historic && enabled && term.isCurrent && isModuleDirector(c.actor, m)
   const cells = ws.map((w): Row => {
     const snapshot = snapshots.get(w.weekStart),
       frozen = snapshot && JSON.parse(snapshot.detailJson)
@@ -50,7 +52,7 @@ export function ledger<Full extends boolean = true>(
     const participating = w.sealedAt
       ? !!snapshot
       : term.isArchived
-        ? frozenKeys.has(w.weekStart)
+        ? frozenKeys.has(w.weekStart) && !historic
         : !!term.activatedAt && !!period && !s.isExempt
     const submitted = participating && !!s.submittedAt
     const weekGoals = frozen?.weekGoals ?? (full ? (batch.goals.get(s.id!) ?? []) : [])
@@ -67,7 +69,7 @@ export function ledger<Full extends boolean = true>(
     const isFuture = !w.sealedAt && (projection || w.weekStart > today),
       isSealed = !!w.sealedAt,
       mode = planWindow(now, w, s)
-    const locks = resolve?.(w, s, !!term.isCurrent && participating)
+    const locks = resolve?.(w, s, !!term.isCurrent && participating && !historic)
     if (locks && frozen?.automaticLocks)
       for (const k of Object.keys(locks) as (keyof typeof locks)[])
         locks[k].automaticAt = frozen.automaticLocks[k]
@@ -275,15 +277,24 @@ export function ledger<Full extends boolean = true>(
     }
     delete x.snapshot
   }
-  const stats = (a: Row[]) => {
+  const stats = (a: Row[], monthly = false) => {
     const included = a.filter((y) => y.participating),
       active = included.filter((y) => !y.isFuture)
     const avg = (rows: Row[]) =>
       periodProgress(rows.map((y) => ({ participating: true, weekProgress: y.weekProgress })))
+    const last = historic ? active.at(-1) : undefined
     return {
-      totalWeeks: included.length,
+      totalWeeks: last
+        ? monthly
+          ? last.participation.monthWeekCount
+          : last.participation.termWeekCount
+        : included.length,
       activeWeeks: active.length,
-      progress: avg(included),
+      progress: last
+        ? monthly
+          ? last.progress.monthProgress
+          : last.progress.termProgress
+        : avg(included),
       activeAvg: avg(active),
     }
   }
@@ -296,7 +307,7 @@ export function ledger<Full extends boolean = true>(
       isSealed: sealed,
       isFuture: a.every((x) => x.isFuture),
       canEdit: a.some((x) => x.locks?.L2.canEdit),
-      ...stats(a),
+      ...stats(a, true),
       ...(full ? batch.upper.get(yearMonth) : {}),
     }
   })

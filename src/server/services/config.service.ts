@@ -375,7 +375,8 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     db.run(
       `update notification_logs set invalidated_at=?,updated_at=?,
       status=case when status='PENDING' then 'SKIPPED' else status end,
-      error_msg=case when status='PENDING' then '班级已切换' else error_msg end
+      payload_json=json_set(payload_json,'$.invalidationReason','班级已切换'),
+      next_try_at=null,error_msg=case when status='PENDING' then '班级已切换' else error_msg end
       where term_id=? and notify_type<>'TEST' and invalidated_at is null and status<>'SUCCESS'`,
       iso(now),
       iso(now),
@@ -798,6 +799,39 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
     termId,
     m,
   )
+  // One version covers both channels. Carry forward only an unchanged channel's validated version.
+  if (next.webhookVersion !== old.webhookVersion) {
+    for (const [channel, key] of [
+      ['STUDENT_GROUP', 'studentWebhookUrl'],
+      ['DIRECTOR_GROUP', 'directorWebhookUrl'],
+    ]) {
+      const where = ` where term_id=? and module_code=? and channel=? and invalidated_at is null and status not in ('SUCCESS','SKIPPED')`
+      if (next[key] !== old[key]) {
+        db.run(
+          `update notification_logs set invalidated_at=?,updated_at=?,status=case when status='PENDING' then 'SKIPPED' else status end,
+          payload_json=json_set(payload_json,'$.invalidationReason','机器人地址已变更'),
+          next_try_at=null,error_msg=case when status='PENDING' then '机器人地址已变更' else error_msg end` +
+            where,
+          iso(now),
+          iso(now),
+          termId,
+          m,
+          channel,
+        )
+      } else {
+        db.run(
+          `update notification_logs set payload_json=json_set(payload_json,'$.validatedVersion',?)` +
+            where +
+            ` and coalesce(json_extract(payload_json,'$.validatedVersion'),json_extract(payload_json,'$.webhookVersion'))=?`,
+          next.webhookVersion,
+          termId,
+          m,
+          channel,
+          old.webhookVersion,
+        )
+      }
+    }
+  }
   for (const x of periodChanges) {
     const explicit = x.termId === b.termId && Object.hasOwn(exact, x.periodKey)
     if (!explicit && !x.clearedTransition && !x.pinned) continue

@@ -19,17 +19,23 @@ import {
   type Ctx,
   type Row,
 } from '../core.js'
+import { readStudent } from './report-roster.js'
 import { activeTerm, weeks } from './participation.service.js'
 import { weekday } from './calendar.service.js'
 import { lines } from './goals.service.js'
 
-function load(c: Ctx, m: string, snapshotId: number) {
+function load(c: Ctx, m: string, snapshotId: number, write = false) {
   const original = found(
     c.db.one('select * from weekly_snapshots where id=? and module_code=?', snapshotId, m),
   )
-  found(
-    c.db.one('select id from users where ' + visible(c, original.termId) + ' and id=?', original.userId),
-  )
+  if (!write) readStudent(c, original.termId, m, original.userId)
+  else
+    found(
+      c.db.one(
+        'select id from users where ' + visible(c, original.termId) + ' and id=?',
+        original.userId,
+      ),
+    )
   return original
 }
 // Older snapshot JSON was captured before the final status column was written.
@@ -163,7 +169,7 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
   check(isModuleDirector(c.actor, m), 'FORBIDDEN', 403)
   if (b.snapshotId !== undefined) check(id(b.snapshotId) === snapshotId)
   const { db, now } = c,
-    original = load(c, m, snapshotId),
+    original = load(c, m, snapshotId, true),
     { termId, userId } = original
   activeTerm(c, termId)
   const w = found(weeks(c, termId, m).find((x) => x.weekStart === original.weekStartDate))

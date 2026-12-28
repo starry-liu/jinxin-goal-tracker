@@ -49,26 +49,31 @@ export function identity(
   }
 }
 function requested(db: Store, req: FastifyRequest, path: string) {
-  const p = req.params as Row,
-    b = (req.method === 'GET' ? req.query : (req.body ?? {})) as Row
-  let t = p.termId ?? b.termId
-  if (p.termId != null && b.termId != null) check(id(p.termId) === id(b.termId))
-  const record = p.snapshotId
-    ? db.one('select term_id from weekly_snapshots where id=?', id(p.snapshotId))
-    : path.endsWith('/followups/:id')
-      ? db.one('select term_id from weekly_followups where id=?', id(p.id))
-      : path.endsWith('/toggle')
-        ? db.one(
-            'select term_id from daily_tasks d join week_submissions s on d.submission_id=s.id where d.id=?',
-            id(p.taskId ?? p.id),
-          )
-        : undefined
-  if (record) {
-    check(t == null || id(t) === record.termId, 'NOT_FOUND', 404)
-    t = record.termId
+  const p = req.params as Row
+  const ids = [p.termId, (req.query as Row).termId, (req.body as Row | undefined)?.termId]
+    .filter((x) => x !== undefined)
+    .map(id)
+  check(ids.every((x) => x === ids[0]))
+  const tables: Record<string, string> = {
+    '/partner-pairs/:id': 'partner_pairs',
+    '/admin/partner-pairs/:id': 'partner_pairs',
+    '/support-requests/:id': 'support_requests',
+    '/terms/:termId/moments/:id': 'team_moments',
+    '/admin/notifications/:id/retry': 'notification_logs',
+    '/workbench/:moduleCode/followups/:id': 'weekly_followups',
   }
-  if (path === '/today') t = undefined
-  return t == null ? db.one('select id from terms where is_current=1')?.id : id(t)
+  const table = p.snapshotId ? 'weekly_snapshots' : tables[path]
+  const record = table
+    ? db.one('select term_id from ' + table + ' where id=?', id(p.snapshotId ?? p.id))
+    : path.endsWith('/toggle')
+      ? db.one(
+          'select term_id from daily_tasks d join week_submissions s on d.submission_id=s.id where d.id=?',
+          id(p.taskId),
+        )
+      : undefined
+  if (record) check(!ids.length || ids[0] === record.termId, 'NOT_FOUND', 404)
+  if (path !== '/today' && (record || ids.length)) return record ? record.termId : ids[0]
+  return db.one('select id from terms where is_current=1 and is_archived=0')?.id
 }
 export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: string) {
   const token = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]
@@ -103,16 +108,38 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
     enabledDirectorModules: a.enabledDirectorModules,
   }
   if (!path.startsWith('/auth/') && !path.startsWith('/admin/')) {
+    if (
+      path === '/today' &&
+      (!a.canAccess || a.memberStatus === 'GRADUATED' || a.memberStatus === 'EXITED')
+    ) {
+      c.termId = undefined
+      return { user, claims }
+    }
     if (t && !user.isAdmin) check(a.canAccess, 'FORBIDDEN', 403)
     if (a.memberStatus === 'EXITED' || a.memberStatus === 'GRADUATED') {
+      const query = req.query as Row
+      if (!user.isAdmin)
+        check(
+          [query.userId, query.targetUserId].every((v) => v == null || id(v) === user.id),
+          'FORBIDDEN',
+          403,
+        )
       const archiveRead =
         req.method === 'GET' &&
-        (path.startsWith('/workbench/') ||
+        ((path.startsWith('/workbench/') && !path.endsWith('/copy-preview')) ||
           path === '/growth-vision' ||
           path.endsWith('/culture') ||
           path.endsWith('/prompts'))
+      // Keep the published TERM_READ_ONLY contract for legacy archived operations.
       if (
         !archiveRead &&
+        a.memberStatus === 'GRADUATED' &&
+        (path.endsWith('/toggle') ||
+          path.endsWith('/reflection') ||
+          path.endsWith('/moments') ||
+          (req.method === 'PUT' && path.endsWith('/outcomes')) ||
+          path === '/partner-pairs/shared' ||
+          path === '/support-requests/:id') &&
         !user.isAdmin &&
         c.db.one('select is_archived from terms where id=?', t)?.isArchived
       )
@@ -123,6 +150,12 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
         403,
       )
     }
+    if (path.startsWith('/reports/') && !a.isStudent && !user.isAdmin)
+      check(
+        a.isCoach || a.enabledDirectorModules.includes((req.params as Row).moduleCode),
+        'FORBIDDEN',
+        403,
+      )
     if (!t && !user.isAdmin && path !== '/today') check(false, 'FORBIDDEN', 403)
   }
   // Only the requested class's coaching role applies here. Admin routes authorize separately.
@@ -139,5 +172,20 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
     !coaching
   )
     fail('FORBIDDEN', 403)
+  const business =
+    !path.startsWith('/admin/') ||
+    ['/admin/submissions/unlock', '/admin/partner-pairs'].includes(path)
+  if (
+    business &&
+    !path.startsWith('/auth/') &&
+    path !== '/roster/order' &&
+    req.method !== 'GET' &&
+    t
+  )
+    check(
+      c.db.one('select 1 from terms where id=? and is_current=1 and is_archived=0', t),
+      'TERM_READ_ONLY',
+      409,
+    )
   return { user, claims }
 }

@@ -14,6 +14,7 @@ import {
 import type { FollowupDTO, ReflectionDTO, ReviewDTO, TermDTO } from '../../shared/types.js'
 import { ledger } from './ledger.service.js'
 import { date } from './calendar.service.js'
+import { readStudent } from './report-roster.js'
 import { activeTerm } from './participation.service.js'
 
 const where = ' where term_id=? and module_code=? and user_id=? and week_start_date=?'
@@ -178,8 +179,9 @@ export function amend(c: Ctx, m: string, record: number, b: Row) {
   return timeline(c, old.termId, m, old.userId, old.weekStartDate, eligible)
 }
 export function reviews(c: Ctx, b: Row, t: TermDTO, m: string) {
-  const u = c.actor.id
-  check(c.actor.isStudent && student(c, b, u) === u, 'FORBIDDEN', 403)
+  const u = student(c, b, c.actor.id)
+  check((u === c.actor.id && c.actor.isStudent) || canInspectModule(c.actor, m), 'FORBIDDEN', 403)
+  readStudent(c, t.id, m, u)
   const args = [t.id, m, u]
   const reflections = c.db.all(
     'select * from weekly_reflections where term_id=? and module_code=? and user_id=?',
@@ -191,7 +193,13 @@ export function reviews(c: Ctx, b: Row, t: TermDTO, m: string) {
   )
   const goals = commitments(c, t.id, m, u)
   return ledger(c, t.id, m, u, false)
-    .weeks.filter((w) => w.participating && w.weekStart <= date(c.now))
+    .weeks.filter(
+      (w) =>
+        w.weekStart <= date(c.now) &&
+        (w.participating ||
+          reflections.some((r) => r.weekStartDate === w.weekStart) ||
+          comments.some((r) => r.weekStartDate === w.weekStart)),
+    )
     .map((w) => ({
       weekStart: w.weekStart,
       weekLabel: w.weekLabel,
@@ -200,7 +208,13 @@ export function reviews(c: Ctx, b: Row, t: TermDTO, m: string) {
         .filter((r) => r.weekStartDate === w.weekStart)
         .map((r) => ({
           ...r,
-          canEdit: !!(r.authorId === u && followupRole(c, m) && t.isCurrent && !t.isArchived),
+          canEdit: !!(
+            r.authorId === c.actor.id &&
+            u === c.actor.id &&
+            followupRole(c, m) &&
+            t.isCurrent &&
+            !t.isArchived
+          ),
         })),
       outcomes: goals
         .filter((g) => g.periodKey === w.weekStart || g.reflectionWeekStart === w.weekStart)

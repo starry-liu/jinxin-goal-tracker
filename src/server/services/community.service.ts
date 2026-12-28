@@ -7,8 +7,7 @@ import { ledger } from './ledger.service.js'
 import type { Register } from '../app.js'
 
 function current(c: Ctx, b: Row) {
-  const t =
-    b.termId === undefined ? found(c.db.one('select id from terms where is_current=1')).id : id(b.termId)
+  const t = id(c.termId ?? b.termId)
   activeTerm(c, t)
   return t as number
 }
@@ -328,12 +327,20 @@ function moment(c: Ctx, t: number, b: Row, record?: number) {
     : null
   const revision = old ? version(old, b) : 1
   if (old && b.withdraw === true) {
-    allowOnly(b, ['revision', 'withdraw'])
+    allowOnly(b, ['termId', 'revision', 'withdraw'])
     db.update('team_moments', { revision, withdrawnAt: now, updatedAt: now }, 'id=?', record)
     audit(c, 'MOMENT_WITHDRAW', 'moment', old.id, { termId: t })
     return { id: record, revision, withdrawnAt: now }
   }
-  allowOnly(b, ['revision', 'kind', 'outcomeSummary', 'helpToOthers', 'moduleCode', 'goal'])
+  allowOnly(b, [
+    'termId',
+    'revision',
+    'kind',
+    'outcomeSummary',
+    'helpToOthers',
+    'moduleCode',
+    'goal',
+  ])
   activeTerm(c, t)
   const m = 'moduleCode' in b ? b.moduleCode : (old?.moduleCode ?? null)
   network(c, t).requireStudent(u, m)
@@ -402,6 +409,8 @@ function team(c: Ctx, t: number) {
     .all(
       `select x.*,u.display_name,u.avatar_bg from team_moments x join class_users u on x.user_id=u.id and x.term_id=u.term_id and ${rosterStatus('u.')}
  where x.term_id=? and x.withdrawn_at is null and u.status='ACTIVE' and u.is_student=1
+ and (u.member_status='GRADUATED' or exists(select 1 from participation_periods p join term_module_configs mc using(term_id,module_code)
+ where p.term_id=x.term_id and p.user_id=x.user_id and mc.is_enabled=1 and p.ends_at is null and (x.module_code is null or p.module_code=x.module_code)))
  and (x.module_code is null or exists(select 1 from term_module_configs m where m.term_id=x.term_id and m.module_code=x.module_code and m.is_enabled=1)) order by x.id desc`,
       t,
     )

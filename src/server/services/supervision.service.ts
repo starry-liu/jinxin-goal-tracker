@@ -21,7 +21,10 @@ import { pending } from './lock.service.js'
 export function todayActions(c: Ctx): TodayDTO {
   const { db, actor, now } = c
   const today = date(now),
-    term = db.one('select * from terms where is_current=1 and is_archived=0') as TermDTO | undefined
+    term = c.termId
+      ? (db.one('select * from terms where id=? and is_current=1 and is_archived=0', c.termId) as
+          TermDTO | undefined)
+      : undefined
   const modules: TodayModuleDTO[] = []
   const context = cultureContext(c, term)
   const commitments: TodayDTO['commitments'] = []
@@ -70,7 +73,11 @@ export function todayActions(c: Ctx): TodayDTO {
             .map((day) => at(day, rule.dailyCutoffTime))
             .find((time) => time > now)
         : undefined
-    const cutoff = !submitted ? (grant ? s.unlockExpiresAt! : s.deadlineAt) : (dailyNext ?? d.weekLockAt)
+    const cutoff = !submitted
+      ? grant
+        ? s.unlockExpiresAt!
+        : s.deadlineAt
+      : (dailyNext ?? d.weekLockAt)
     modules.push({
       moduleCode,
       moduleName,

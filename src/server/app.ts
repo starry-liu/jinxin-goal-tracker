@@ -84,6 +84,8 @@ export async function createApp(
           const params = req.params as Row,
             b = (method === 'GET' ? req.query : (req.body ?? {})) as Row
           check(b && typeof b === 'object' && !Array.isArray(b))
+          if (method !== 'GET' && b.termId === undefined && (req.query as Row).termId !== undefined)
+            b.termId = (req.query as Row).termId
           const ctx: RequestContext = {
             db,
             now: clock.now(),

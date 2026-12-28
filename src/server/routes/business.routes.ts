@@ -12,6 +12,7 @@ import type {
   WorkbenchPanoramaDTO,
   TermDTO,
 } from '../../shared/types.js'
+import { population, readStudent, reportScope } from '../services/report-roster.js'
 import { loadLedger } from '../services/ledger-data.js'
 import type { Register } from '../app.js'
 import { rosterView, reorder } from '../services/roster.service.js'
@@ -24,7 +25,6 @@ import {
   id,
   member,
   visible,
-  rosterStatus,
   classId,
   type Ctx,
   type Row,
@@ -40,26 +40,14 @@ function scope(c: Ctx, b: Row, m: string, write = false): TermDTO {
   const cfg = found(
     c.db.one('select * from term_module_configs where term_id=? and module_code=?', classId(c), m),
   )
-  if (!write) check(cfg.isEnabled, 'MODULE_DISABLED')
-  if (write) {
-    check(cfg.isEnabled, 'MODULE_DISABLED')
-    target(c, m, b)
-  }
+  check(cfg.isEnabled, 'MODULE_DISABLED')
+  if (write) target(c, m, b)
   return found(
     c.db.one(
       'select * from terms where is_confirmed=1 and ' + (b.termId ? 'id=?' : 'is_current=1'),
       ...(b.termId ? [id(b.termId)] : []),
     ),
   ) as TermDTO
-}
-function students(c: Ctx, m: string) {
-  return c.db.all(
-    'select *,exists(select 1 from active_class_directors d where d.term_id=u.term_id and module_code=? and user_id=u.id) as is_director from class_users u where term_id=? and ' +
-      rosterStatus() +
-      " and status='ACTIVE' and is_student=1 order by sort_order,id",
-    m,
-    classId(c),
-  )
 }
 function focus<T extends { weekStart: string }>(list: T[], now: number, selected?: string) {
   return found(
@@ -69,7 +57,7 @@ function focus<T extends { weekStart: string }>(list: T[], now: number, selected
   )
 }
 function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
-  const user = member(found(c.db.one('select * from users where ' + visible(c) + ' and id=?', u)))
+  const user = member(readStudent(c, classId(c), m, u))
   const inspect = canInspect(c.actor, m)
   check(c.actor.id === u || inspect, 'FORBIDDEN', 403)
   const t = scope(c, b, m),
@@ -93,7 +81,7 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
   const rank = (light: string | null) =>
     light === 'RED' ? 0 : light === 'YELLOW' || light === 'ORANGE' ? 1 : light === 'GREEN' ? 2 : 3
   const switcher = inspect
-    ? students(c, m)
+    ? population(c, t.id, m, 'active')
         .map((s) => {
           const student = s.id === u ? data : ledger(c, t.id, m, s.id, false, batch)
           const x = student.weeks.length
@@ -146,7 +134,7 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
     switcher,
   } satisfies WorkbenchPanoramaDTO
 }
-const notice = '按当前可见学员汇总'
+
 const pct = (v: number | null) => (v == null ? '—' : v.toFixed(1) + '%')
 function csv(c: Parameters<Parameters<Register>[2]>[0], rows: any[][], filename = 'report.csv') {
   c.reply
@@ -178,7 +166,8 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
     batch = loadLedger(c, term.id, m),
     ws = batch.ws
   const selected = focus(ws, term.switchedAt ?? c.now, b.focusWeek || b.weekStart)
-  const all = students(c, m).map((s) => {
+  const meta = reportScope(c, b)
+  const all = population(c, term.id, m, meta.scope).map((s) => {
     const data = ledger(c, term.id, m, s.id, false, batch)
     const canViewDetail = c.actor.id === s.id || canInspect(c.actor, m)
     const weeks = data.weeks.map((x) => {
@@ -215,7 +204,13 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
       }
     })
     return {
-      user: { ...member(s), isDirector: s.isDirector },
+      user: {
+        ...member(s),
+        isDirector: s.isDirector,
+        memberStatus: s.memberStatus,
+        accountStatus: s.status,
+        isStudent: !!s.isStudent,
+      },
       canViewDetail,
       termStat: data.termStat,
       termWeekCount: data.termStat.totalWeeks,
@@ -327,9 +322,18 @@ function report(c: Ctx, b: Row, m: string): ReportPanoramaDTO {
       !selected.sealedAt &&
       selected.weekStart <= date(c.now) &&
       date(c.now) <= add(selected.weekStart, 6)
-        ? queue(all, selected, c.now)
+        ? queue(
+            all.filter(
+              (x) =>
+                x.user.memberStatus === 'ACTIVE' &&
+                x.user.accountStatus === 'ACTIVE' &&
+                x.user.isStudent,
+            ),
+            selected,
+            c.now,
+          )
         : undefined,
-    notice,
+    ...meta,
     term,
     focusWeek: selected,
     weekRules: ws,
@@ -393,9 +397,9 @@ export function businessRoutes(r: Register) {
     const u = b.userId === undefined ? undefined : id(b.userId)
     if (u !== undefined) {
       check((c.actor.id === u && c.actor.isStudent) || canInspect(c.actor, m), 'FORBIDDEN', 403)
-      found(c.db.one('select id from users where ' + visible(c) + ' and id=?', u))
+      readStudent(c, t.id, m, u)
     }
-    return progressView(c, t, m, u)
+    return progressView(c, t, m, u, false, b)
   })
   r('GET', z + '/outcomes/export', (c, b, p) => {
     const m = p.moduleCode
@@ -403,13 +407,19 @@ export function businessRoutes(r: Register) {
     const t = scope(c, b, m)
     return csv(
       c,
-      progressView(c, t, m, undefined, true) as any[][],
-      '成果进展-当前可见学员-' + t.id + '-' + m + '.csv',
+      progressView(c, t, m, undefined, true, b) as any[][],
+      '成果进展-' +
+        (b.scope === 'active' ? '当前在班' : '含历史封存') +
+        '-' +
+        t.id +
+        '-' +
+        m +
+        '.csv',
     )
   })
   r('GET', z + '/support-queue', (c, b, p) => {
     check(canInspect(c.actor, p.moduleCode), 'FORBIDDEN', 403)
-    return supportQueue(c, report(c, b, p.moduleCode))
+    return supportQueue(c, report(c, { ...b, scope: 'active' }, p.moduleCode))
   })
   r('GET', '/today', (c) => todayActions(c))
   r('GET', a + '/outcomes/history', (c, b, p) =>
@@ -464,10 +474,13 @@ export function businessRoutes(r: Register) {
   r('GET', a + '/panorama', (c, b, p) => {
     // Only an unbound initial visit may select the first student. Never replace an explicit target.
     const selected = b.userId ?? b.targetUserId
+    if (b.userId != null && b.targetUserId != null)
+      check(id(b.userId) === id(b.targetUserId), 'FORBIDDEN', 403)
     if (selected === undefined && !c.actor.isStudent) {
       check(canInspect(c.actor, p.moduleCode), 'FORBIDDEN', 403)
       const first = found(
-        c.db.one('select id from users where ' + visible(c) + ' order by sort_order,id limit 1'),
+        population(c, classId(c), p.moduleCode, 'active')[0] ??
+          population(c, classId(c), p.moduleCode, 'history')[0],
       )
       return detail(c, b, p.moduleCode, first.id, true)
     }
@@ -556,7 +569,9 @@ export function businessRoutes(r: Register) {
   r('GET', z + '/summary', (c, b, p) => {
     const x = report(c, b, p.moduleCode)
     return {
-      notice,
+      notice: x.notice,
+      scope: x.scope,
+      asOfDate: x.asOfDate,
       focusWeek: x.focusWeek,
       kpi: x.kpi,
       rows: x.rows.map((r) => ({ user: r.user, ...r.focusWeek })),
@@ -574,7 +589,11 @@ export function businessRoutes(r: Register) {
         ...x.kpi.monthly.map((v) => v.yearMonth),
         ...x.weekRules.map((w) => w.weekLabel + ' ' + w.weekStart),
         '已修订周',
-        notice,
+        '成员状态',
+        '账号状态',
+        '截至日期',
+        'scope',
+        x.notice,
       ],
       ...x.rows.map((v) => [
         v.user.displayName,
@@ -590,6 +609,10 @@ export function businessRoutes(r: Register) {
           .filter((y) => y.revisionNo)
           .map((y) => y.weekStart + ' v' + y.revisionNo)
           .join('、'),
+        v.user.memberStatus,
+        v.user.accountStatus,
+        x.asOfDate,
+        x.scope,
         '',
       ]),
     ])
@@ -601,19 +624,38 @@ export function businessRoutes(r: Register) {
           .filter((x) => x.sealedAt && (!b.weekStart || x.weekStart === b.weekStart))
           .at(-1),
       )
+    const meta = reportScope(c, b)
     const rows = c.db.all(
-      "select s.id snapshot_id,s.revision_no,s.user_id,s.user_display_name,json_extract(s.detail_json,'$.user.title') title,s.week_start_date,s.submission_final_status,s.week_total_tasks,s.week_done_tasks,s.week_progress,s.month_progress,s.term_progress,s.month_week_count,s.term_week_count,s.snapshot_at from effective_snapshots s join class_users u on u.id=s.user_id and u.term_id=s.term_id where " +
-        rosterStatus('u.') +
-        " and u.status='ACTIVE' and u.is_student=1 and s.term_id=? and module_code=? and week_start_date=? order by u.sort_order,u.id",
+      `select s.id snapshot_id,s.revision_no,s.user_id,coalesce(s.user_display_name,u.display_name) user_display_name,
+      coalesce(json_extract(s.detail_json,'$.user.title'),u.title) title,tm.member_status,u.status account_status,
+      s.week_start_date,s.submission_final_status,s.week_total_tasks,s.week_done_tasks,s.week_progress,s.month_progress,s.term_progress,s.month_week_count,s.term_week_count,s.snapshot_at
+      from effective_snapshots s left join term_members tm on tm.user_id=s.user_id and tm.term_id=s.term_id
+      left join users u on u.id=s.user_id where s.term_id=? and s.module_code=? and s.week_start_date=?
+      and (?='history' or (tm.member_status='ACTIVE' and tm.is_student=1 and u.status='ACTIVE')) order by tm.sort_order,s.user_id`,
       t.id,
       p.moduleCode,
       w.weekStart,
+      meta.scope,
     )
     if (b.format === 'csv')
       return csv(
         c,
         [
-          ['姓名', '岗位', '状态', '学期累计', '个人参与周数', '月进度', '周进度', '修订版本', notice],
+          [
+            '姓名',
+            '岗位',
+            '状态',
+            '学期累计',
+            '个人参与周数',
+            '月进度',
+            '周进度',
+            '修订版本',
+            '成员状态',
+            '账号状态',
+            '截至日期',
+            'scope',
+            meta.notice,
+          ],
           ...rows.map((x) => [
             x.userDisplayName,
             x.title,
@@ -623,13 +665,17 @@ export function businessRoutes(r: Register) {
             pct(x.monthProgress),
             pct(x.weekProgress),
             x.revisionNo,
+            x.memberStatus,
+            x.accountStatus,
+            meta.asOfDate,
+            meta.scope,
             '',
           ]),
         ],
         w.weekLabel + '-' + w.weekStart + '.csv',
       )
     return {
-      notice,
+      ...meta,
       week: w,
       rows,
       count: rows.length,

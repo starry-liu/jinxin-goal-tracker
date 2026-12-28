@@ -94,7 +94,13 @@ function otherDaily(
 export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = false, test?: Row) {
   if (!test && !c.db.one('select 1 from terms where id=? and is_current=1', w.termId)) return []
   const { db, now } = c,
-    cfg = found(db.one('select * from current_module_configs where module_code=?', w.moduleCode))
+    cfg = found(
+      db.one(
+        'select * from term_module_configs where term_id=? and module_code=?',
+        w.termId,
+        w.moduleCode,
+      ),
+    )
   if (!test && (!cfg.isEnabled || !cfg[switches[type]])) return []
   const missing = missed && type === 'DAILY_REPORT',
     skip = missed && type.startsWith('PLAN')
@@ -159,7 +165,8 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
     if (!pieces.length) pieces.push([])
     const directors = db
       .all(
-        "select u.id from users u join current_directors d on d.user_id=u.id where u.status='ACTIVE' and d.module_code=?",
+        "select u.id from users u join active_class_directors d on d.user_id=u.id where u.status='ACTIVE' and d.term_id=? and d.module_code=?",
+        w.termId,
         w.moduleCode,
       )
       .map((x) => x.id)
@@ -195,11 +202,12 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
         ruleRevision: w.revision,
         deadlineAt: w.deadlineAt,
         missing,
+        webhookVersion: cfg.webhookVersion,
         custom: !!test?.url,
       })
       ids.push(
         db.insert('notification_logs', {
-          termId: test ? null : w.termId,
+          termId: w.termId,
           moduleCode: w.moduleCode,
           robotRef,
           messageKind,
@@ -235,8 +243,22 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
 // Plan notices are meaningful only while their original rule and deadline still apply.
 function validEvent(c: Ctx, r: Row, now = c.now) {
   if (r.invalidatedAt != null) return false
-  if (r.notifyType === 'TEST') return true
   const p = JSON.parse(r.payloadJson)
+  const cfg = c.db.one(
+    'select * from term_module_configs where term_id=? and module_code=?',
+    r.termId,
+    r.moduleCode,
+  )
+  if (!cfg || (p.validatedVersion ?? p.webhookVersion) !== cfg.webhookVersion) return false
+  if (!p.custom && hash(hook(cfg, r.channel)) !== r.robotRef) return false
+  if (r.notifyType === 'TEST') return true
+  if (
+    p.custom ||
+    !cfg.isEnabled ||
+    !cfg[switches[r.notifyType]] ||
+    (r.channel === channels[1] && cfg.studentWebhookUrl === cfg.directorWebhookUrl)
+  )
+    return false
   const w = c.db.one(
     'select w.*,t.is_current,t.activated_at from week_rules w join terms t on t.id=w.term_id where w.term_id=? and w.module_code=? and w.week_start_date=?',
     r.termId,
@@ -278,16 +300,20 @@ export class Queue {
       "status='SENDING'",
     )
   }
-  test(moduleCode: string, b: Row) {
+  test(termId: number, moduleCode: string, b: Row) {
     check(channels.includes(b.channel))
     const cfg = found(
-      this.c.db.one('select * from current_module_configs where module_code=?', moduleCode),
+      this.c.db.one(
+        'select * from term_module_configs where term_id=? and module_code=?',
+        termId,
+        moduleCode,
+      ),
     )
     const url = b.webhookUrl || b.url
     webhook(url || hook(cfg, b.channel))
     const ids = enqueue(
       { ...this.c, now: this.clock.now() },
-      { moduleCode, weekStart: '' } as Week,
+      { termId, moduleCode, weekStart: '' } as Week,
       'TEST',
       this.clock.now(),
       false,
@@ -299,23 +325,24 @@ export class Queue {
   claim(r: Row, now: number) {
     const db = this.c.db,
       p = JSON.parse(r.payloadJson),
-      cfg = db.one('select * from current_module_configs where module_code=?', r.moduleCode)
-    const update = (x: Row) => db.update('notification_logs', { ...x, updatedAt: now }, 'id=?', r.id)
+      cfg = db.one(
+        'select * from term_module_configs where term_id=? and module_code=?',
+        r.termId,
+        r.moduleCode,
+      )
+    const update = (x: Row) =>
+      db.update('notification_logs', { ...x, updatedAt: now }, 'id=?', r.id)
     const skip = (errorMsg: string) => {
       update({ status: 'SKIPPED', errorMsg })
       this.custom.delete(r.id)
     }
     if (!cfg) return skip('无有效班级')
     const url = p.custom ? this.custom.get(r.id) : hook(cfg, r.channel)
-    if (!validEvent(this.c, r, now)) return skip('原业务事件已失效')
+    if (!validEvent(this.c, r, now)) {
+      update({ invalidatedAt: r.invalidatedAt ?? now })
+      return skip('原业务事件已失效')
+    }
     if (!url || hash(url) !== r.robotRef || now >= r.expiresAt) return skip('地址已变化或已过期')
-    if (
-      r.notifyType !== 'TEST' &&
-      (!cfg.isEnabled ||
-        !cfg[switches[r.notifyType]] ||
-        (r.channel === channels[1] && url === cfg.studentWebhookUrl))
-    )
-      return skip('渠道已关闭或合并')
     const student = (id: number) => {
       if (r.notifyType.startsWith('PLAN')) {
         const ctx = { ...this.c, now },
@@ -352,8 +379,9 @@ export class Queue {
           r.channel === channels[0]
             ? student(id)
             : db.one(
-                "select mobile from users join current_directors on users.id=user_id where user_id=? and module_code=? and status='ACTIVE'",
+                "select mobile from users join active_class_directors on users.id=user_id where user_id=? and term_id=? and module_code=? and status='ACTIVE'",
                 id,
+                r.termId,
                 r.moduleCode,
               )
         if (user && /^1[3-9]\d{9}$/.test(user.mobile)) phones.push(user.mobile)
@@ -409,7 +437,14 @@ export class Queue {
         if (!item) continue
         const receipt = await this.transport(item.url, item.payload).catch(() => 'UNKNOWN' as const)
         const result = typeof receipt === 'string' ? receipt : receipt.result
-        const retry = result === 'TEMP' && r.retryCount < 3 && validEvent(this.c, r, this.clock.now())
+        const retry =
+          result === 'TEMP' &&
+          r.retryCount < 3 &&
+          validEvent(
+            this.c,
+            found(db.one('select * from notification_logs where id=?', r.id)),
+            this.clock.now(),
+          )
         const status = retry ? 'PENDING' : result === 'TEMP' ? 'FAILED' : result
         const time = this.clock.now()
         db.update(
@@ -441,7 +476,7 @@ export class Queue {
 export function retry(c: Ctx, id: number, b: Row) {
   const r = found(c.db.one('select * from notification_logs where id=?', id))
   const delivered = b.conclusion === 'DELIVERED'
-  if (!validEvent(c, r)) {
+  if (!validEvent(c, r) || JSON.parse(r.payloadJson).custom) {
     check(['UNKNOWN', 'REVIEW'].includes(r.status) && !r.reviewConclusion, 'NOT_RETRYABLE', 409)
     check(delivered || b.conclusion === 'NOT_DELIVERED')
     audit(c, 'NOTIFICATION_REVIEW', 'notification', id, {

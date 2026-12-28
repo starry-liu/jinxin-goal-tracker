@@ -1,4 +1,5 @@
-import { rosterStatus, type Ctx, type Row } from '../core.js'
+import { population, reportScope } from './report-roster.js'
+import { type Ctx, type Row } from '../core.js'
 import { canonicalSnapshots, criteria } from './goal-fields.js'
 import type { GoalLocator } from '../../shared/types.js'
 import { date } from './calendar.service.js'
@@ -10,10 +11,10 @@ export function commitments(c: Ctx, termId: number, moduleCode: string, userId?:
   const load = (sql: string) =>
     c.db.all(
       sql +
-        ` join class_users u on u.id=s.user_id and u.term_id=s.term_id and (${rosterStatus('u.')} or (u.id=${c.actor.id} and (u.member_status='GRADUATED' or u.allow_exited_history=1)))
- where s.term_id=? and s.module_code=? and u.status='ACTIVE' and u.is_student=1` +
+        ` left join term_members u on u.user_id=s.user_id and u.term_id=s.term_id
+ where s.term_id=? and s.module_code=?` +
         (userId == null ? '' : ' and s.user_id=?') +
-        ' order by u.sort_order,u.id,s.id',
+        ' order by u.sort_order,s.user_id,s.id',
       ...args,
     )
   const goals = new Map<string, Row>()
@@ -38,8 +39,12 @@ export function commitments(c: Ctx, termId: number, moduleCode: string, userId?:
   for (const x of snapshots) {
     const d = JSON.parse(x.detailJson)
     for (const g of d.termGoals) put(x.userId, 'L1', '', { ...g, sharedWithPartner: false })
-    for (const g of d.monthGoals) put(x.userId, 'L2', x.yearMonth, { ...g, sharedWithPartner: false })
-    for (const g of d.weekGoals) put(x.userId, 'L3', x.weekStartDate, { ...g, sharedWithPartner: false })
+    for (const g of d.monthGoals)
+      put(x.userId, 'L2', x.yearMonth, { ...g, sharedWithPartner: false })
+    for (const g of d.weekGoals) {
+      put(x.userId, 'L3', x.weekStartDate, { ...g, sharedWithPartner: false })
+      goals.get(key(x.userId, 'L3', x.weekStartDate, g.id))!.revisionNo = x.revisionNo
+    }
   }
   for (const g of load('select s.* from term_goals s')) put(g.userId, 'L1', '', g)
   for (const g of load('select s.* from month_goals s')) put(g.userId, 'L2', g.yearMonth, g)
@@ -111,21 +116,17 @@ const statuses: Record<string, string> = {
   NOT_YET: '尚未达成',
   PENDING_CONFIRM: '待确认',
 }
-export function progressView(c: Ctx, t: Row, m: string, detailUser?: number, exporting = false) {
-  const goals = commitments(c, t.id, m, detailUser)
-  const names = new Map(
-    exporting
-      ? c.db
-          .all(
-            "select id,display_name from class_users where status='ACTIVE' and is_student=1 and " +
-              rosterStatus() +
-              ' and term_id=?',
-            t.id,
-          )
-          .map((x) => [x.id, x.displayName] as const)
-      : [],
-  )
-  const scope = '按当前启用学员与有效目标统计，含有效历史修订，名单可能与原封存时不同'
+export function progressView(
+  c: Ctx,
+  t: Row,
+  m: string,
+  detailUser?: number,
+  exporting = false,
+  b: Row = {},
+) {
+  const { scope, notice } = reportScope(c, b)
+  const names = new Map(population(c, t.id, m, scope).map((x) => [x.id, x]))
+  const goals = commitments(c, t.id, m, detailUser).filter((g) => names.has(g.userId))
   const asOf = date(c.now)
   if (exporting)
     return [
@@ -149,14 +150,18 @@ export function progressView(c: Ctx, t: Row, m: string, detailUser?: number, exp
         '单位',
         '记录时点',
         '记录日期',
+        '成员状态',
+        '账号状态',
+        'scope',
+        '封存周修订版本',
       ],
       ...goals.map((g) => [
         asOf,
-        scope,
+        notice,
         t.name,
         m,
         g.userId,
-        names.get(g.userId),
+        names.get(g.userId)?.displayName,
         g.goalLevel,
         g.periodKey,
         g.goalId,
@@ -165,11 +170,15 @@ export function progressView(c: Ctx, t: Row, m: string, detailUser?: number, exp
         g.targetValue ?? '',
         g.targetUnit,
         statuses[g.outcomeStatus],
-        g.actualOutcome ?? '',
-        g.actualValue ?? '',
-        g.actualUnit ?? '',
+        g.timing ? (g.actualOutcome ?? '') : '',
+        g.timing ? (g.actualValue ?? '') : '',
+        g.timing ? (g.actualUnit ?? '') : '',
         g.timing === 'POST_SEAL' ? '封存后补充' : g.timing ? '封存时已记录' : '未记录',
         g.recordedAt == null ? '' : date(g.recordedAt),
+        names.get(g.userId)?.memberStatus,
+        names.get(g.userId)?.status,
+        scope,
+        g.revisionNo ?? '',
       ]),
     ]
   const periods = c.db.all(
@@ -218,12 +227,23 @@ export function progressView(c: Ctx, t: Row, m: string, detailUser?: number, exp
   }
   return {
     asOf,
+    asOfDate: asOf,
+    notice,
     scope,
     termId: t.id,
     moduleCode: m,
     groups: [...groups.values()],
     ...(detailUser
-      ? { userId: detailUser, goals: goals.map((g) => ({ ...goalSummary(g), ...resultSummary(g) })) }
+      ? {
+          userId: detailUser,
+          memberStatus: names.get(detailUser)?.memberStatus,
+          accountStatus: names.get(detailUser)?.status,
+          goals: goals.map((g) => ({
+            ...goalSummary(g),
+            ...resultSummary(g),
+            revisionNo: g.revisionNo ?? null,
+          })),
+        }
       : {}),
   }
 }
