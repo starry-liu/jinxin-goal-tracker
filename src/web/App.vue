@@ -39,12 +39,14 @@ const nav = computed(() => [
 ])
 const week = computed(() => s.current?.weeks.find((w) => w.weekStart <= s.today && w.weekEnd >= s.today))
 async function logout() {
+  const expected = s.token
   try {
     await request('/auth/logout', 'POST')
   } catch {
     toast('服务端会话未能注销，已退出本机', 'warn')
   }
-  s.clear()
+  if (expected !== s.token) return
+  s.clear(expected)
   await router.replace('/login')
 }
 function change(moduleCode: string, termId = s.termId) {
@@ -192,6 +194,11 @@ function change(moduleCode: string, termId = s.termId) {
         </option>
       </select>
     </div>
+    <section v-if="main && route.path === '/session'" class="panel space-y-3">
+      <h1 class="font-bold">已同步其他标签页的登录身份 · {{ s.user?.displayName }}</h1>
+      <p>原页面已关闭，请从顶部导航选择要进入的页面。</p>
+      <RouterLink class="primary" to="/reports">进入总报表</RouterLink>
+    </section>
     <RouterView
       v-if="main || route.path === '/login' || route.path === '/change-password'"
       v-slot="{ Component }"

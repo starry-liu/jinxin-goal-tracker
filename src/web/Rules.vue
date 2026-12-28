@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useSession, toast, request, warn, local, dateTime, type Mod } from './session'
-import type { Week } from '../shared/types'
+import type { Week, LayerLocks } from '../shared/types'
 import Modal from './Modal.vue'
 type Rules = Mod &
   import('../shared/types').RuleLockFields & {
@@ -24,6 +24,7 @@ type Rules = Mod &
     enableWeeklyNotify: boolean
   }
 type Preview = {
+  before?: Preview['people']
   syncedWeeks: string[]
   periodChanges: {
     periodKey: string
@@ -46,6 +47,8 @@ type Preview = {
   deadlineAt: number | null
   counts: { missing: number; submitted: number; unlocked: number }
   people: {
+    isLate: boolean
+    locks: LayerLocks
     blockedLevels: string[]
     personalDeadlineAt: number
     userId: number
@@ -148,6 +151,46 @@ async function load(m: string) {
   }
 }
 void load(s.code || 'career')
+type Person = Preview['people'][number]
+function grade(p: Person) {
+  if (p.submitted) return p.isLate ? '补交' : '按时提交'
+  return p.status === 'LATE_LOCKED' ? '逾期锁定' : p.status === 'UNLOCKED' ? '已解锁待填' : '待提交'
+}
+const impacts = computed(() => {
+  const before = preview.value?.before
+  if (!before) return []
+  const old = new Map(before.map((p) => [p.userId, p]))
+  const after = new Map(preview.value!.people.map((p) => [p.userId, p]))
+  return Array.from(new Set([...old.keys(), ...after.keys()]), (id) => {
+    const a = old.get(id),
+      b = after.get(id)
+    const from = a ? grade(a) : '未参与',
+      to = b ? grade(b) : '未参与'
+    const warning =
+      from === to
+        ? ''
+        : to === '补交'
+          ? '⚠️ 按时率下降'
+          : to === '逾期锁定'
+            ? '⚠️ 立即锁定'
+            : from === '补交' && to === '按时提交'
+              ? '✓ 按时率恢复'
+              : from === '逾期锁定' && to === '待提交'
+                ? '✓ 恢复按时填报'
+                : ''
+    const locks = (['L1', 'L2', 'L3', 'L4'] as const).map((k) => {
+      const state = (p?: Person) => (!p ? '—' : p.locks[k].locked ? '锁定' : '开放')
+      return k + ' ' + state(a) + (state(a) === state(b) ? '' : ' → ' + state(b))
+    })
+    return {
+      id,
+      name: (a ?? b)!.displayName,
+      warning,
+      locks,
+      change: from === to ? to + '（保持不变）' : from + ' → ' + to,
+    }
+  })
+})
 async function trial(extension = false) {
   const d = cfg.value
   if (!d || busy.value || preview.value || code.value !== d.moduleCode) return
@@ -190,8 +233,14 @@ async function trial(extension = false) {
         activeWeekdays: [...rules.activeWeekdays],
       }
   try {
-    const data = await request<Preview>(url + d.moduleCode + '/preview', 'POST', payload)
-    if (id === seq) preview.value = { ...data, payload }
+    const path = url + d.moduleCode + '/preview'
+    const [data, baseline] = await Promise.all([
+      request<Preview>(path, 'POST', payload),
+      !extension && syncUnsealedWeeks.value
+        ? request<Preview>(path, 'POST', { ...payload, syncUnsealedWeeks: false })
+        : undefined,
+    ])
+    if (id === seq) preview.value = { ...data, payload, before: baseline?.people }
   } catch (e) {
     warn(e)
   } finally {
@@ -656,6 +705,24 @@ async function save() {
             · {{ w.affectedCount }} 人
           </p></template
         >
+        <section v-if="preview.before" class="space-y-2">
+          <h4 class="font-bold">本周学员状态与成绩影响明细</h4>
+          <p v-if="!impacts.length">本周暂无参与学员</p>
+          <div
+            v-for="u in impacts"
+            :key="u.id"
+            class="rounded-lg border p-2 break-words"
+            :class="u.warning.startsWith('⚠') ? 'bg-amber-50 border-amber-300' : 'bg-slate-50'"
+          >
+            <b>{{ u.name }}</b> · {{ u.change }}
+            <strong
+              v-if="u.warning"
+              :class="u.warning.startsWith('⚠') ? 'text-rose-700' : 'text-emerald-700'"
+              >{{ u.warning }}</strong
+            >
+            <p class="text-xs text-slate-600 mt-1">{{ u.locks.join(' · ') }}</p>
+          </div>
+        </section>
         <h4 class="font-bold">本周名单 · 其中已解锁 {{ preview.counts.unlocked }} 人</h4>
         <p class="font-semibold text-amber-800">
           {{ preview.deadlineAt ? '受影响未交' : '未交' }} {{ preview.counts.missing }} 人

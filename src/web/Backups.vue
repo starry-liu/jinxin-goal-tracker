@@ -39,7 +39,8 @@ async function save() {
       {},
       pass.value,
     )
-  } catch {
+  } catch (e) {
+    if (e instanceof Error && e.message === '管理员密码校验未通过') throw e
     throw Error('下载失败，请核对管理员密码与备份状态')
   }
   await load()

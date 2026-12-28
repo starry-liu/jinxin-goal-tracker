@@ -186,11 +186,13 @@ export const useSession = defineStore('session', () => {
     document.title = title.value
     select({})
   }
-  function clear() {
+  function clear(expectedToken = token.value) {
+    if (token.value !== expectedToken) return
+    generation++
     messages.value = []
     token.value = ''
     user.value = undefined
-    localStorage.removeItem('jwt')
+    if (localStorage.getItem('jwt') === expectedToken) localStorage.removeItem('jwt')
     sessionStorage.removeItem('jwt')
     modules.value = []
     terms.value = []
@@ -198,7 +200,10 @@ export const useSession = defineStore('session', () => {
     termId.value = 0
   }
   async function authenticate(path: string, data: object) {
+    const previous = token.value
     const result = await request<{ token: string }>('/auth' + path, 'POST', data)
+    if (previous !== token.value || previous !== (localStorage.getItem('jwt') || ''))
+      throw Error('登录身份已变化，请重新核对')
     token.value = result.token
     localStorage.setItem('jwt', token.value)
     await refresh()

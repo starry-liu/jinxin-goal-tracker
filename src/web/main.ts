@@ -1,4 +1,4 @@
-import { createApp } from 'vue'
+import { createApp, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
@@ -15,6 +15,8 @@ const router = createRouter({
   routes: [
     { path: '/login', component: Auth },
     { path: '/change-password', component: Auth },
+    // A passive tab must not reopen a roster or another student's workspace after a login elsewhere.
+    { path: '/session', component: { render: () => null } },
     { path: '/today', component: () => import('./Today.vue') },
     { path: '/reports', component: () => import('./Reports.vue') },
     { path: '/workbench', component: () => import('./Workbench.vue') },
@@ -25,12 +27,14 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   // A cached shell has no business data. Keep the session intact until bootstrap can reach the server.
   if (offlineStart) return false
-  if (session.token && !session.user)
+  if (session.token && !session.user) {
+    const expected = session.token
     try {
       await session.refresh()
     } catch {
-      session.clear()
+      session.clear(expected)
     }
+  }
   if (!session.token) return to.path === '/login' || { path: '/login', query: { redirect: to.fullPath } }
   if (session.user?.mustChangePassword)
     return (
@@ -57,22 +61,73 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void session.calibrate()
 })
 window.addEventListener('offline', () => toast('网络离线，无法保存或打卡', 'warn'))
+async function syncIdentity() {
+  const latest = localStorage.getItem('jwt') || ''
+  if (latest === session.token) return
+  session.clear(session.token)
+  // Unmount drafts before another identity can send requests.
+  await nextTick()
+  if (latest !== (localStorage.getItem('jwt') || '') || session.token) return
+  if (!latest) {
+    await router.replace('/login')
+    return
+  }
+  session.token = latest
+  try {
+    await session.refresh()
+    if (session.token === latest)
+      await router.replace(session.user?.mustChangePassword ? '/change-password' : '/session')
+  } catch (e) {
+    if (session.token === latest) {
+      session.clear(latest)
+      await router.replace('/login')
+    }
+  }
+}
+window.addEventListener('storage', (e) => {
+  if (e.storageArea === localStorage && (e.key === 'jwt' || e.key === null)) void syncIdentity()
+})
+function expire(expected: string) {
+  if (session.token !== expected) return
+  if (localStorage.getItem('jwt') !== expected) {
+    void syncIdentity()
+    return
+  }
+  const redirect = router.currentRoute.value.fullPath
+  session.clear(expected)
+  toast('登录状态已失效，请使用最新密码重新登录', 'warn')
+  void router.replace(
+    redirect.startsWith('/change-password') ? '/login' : { path: '/login', query: { redirect } },
+  )
+}
 api.interceptors.response.use(
   (r) => r,
-  (e) => {
-    const code = e.response?.data?.code
-    if (e.response?.status === 409 && e.config?.method !== 'get') void session.calibrate()
-    if (
-      session.token &&
-      (code === 'ACCOUNT_DISABLED' ||
-        (e.response?.status === 401 && !/change-password|download/.test(e.config.url))) &&
-      e.config?.headers?.Authorization === 'Bearer ' + session.token
-    ) {
-      const redirect = router.currentRoute.value.fullPath
-      session.clear()
-      void router.replace({ path: '/login', query: { redirect } })
+  async (e) => {
+    const status = e.response?.status
+    const expected = session.token
+    if (!expected || e.config?.headers?.Authorization !== 'Bearer ' + expected) throw e
+    if (status === 409 && e.config.method !== 'get') void session.calibrate()
+    const body = e.response?.data
+    const code = status === 403 && body instanceof Blob ? JSON.parse(await body.text()).code : body?.code
+    if (code === 'ACCOUNT_DISABLED') expire(expected)
+    else if (status === 401) {
+      const download = e.config.url.endsWith('/download')
+      if (download || e.config.url === '/auth/change-password') {
+        // Probe the exact failed credential without invoking the axios interceptors again.
+        const probe = await fetch('/api/v1/auth/bootstrap', {
+          headers: { Authorization: 'Bearer ' + expected },
+          cache: 'no-store',
+        })
+        if (probe.ok) throw Error(download ? '管理员密码校验未通过' : '原密码输入错误')
+        if (
+          probe.status !== 401 &&
+          !(probe.status === 403 && (await probe.json()).code === 'ACCOUNT_DISABLED')
+        )
+          throw e
+      }
+      expire(expected)
     }
-    return Promise.reject(e)
+    throw e
   },
 )
 app.use(router)

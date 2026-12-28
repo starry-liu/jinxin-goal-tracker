@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import axios from 'axios'
 import Modal from './Modal.vue'
 import { request, toast, dateTime, useSession } from './session'
@@ -33,6 +33,27 @@ const confirm = ref<{
   revision: number
 }>()
 let frozen: Record<string, unknown>
+watch(
+  () => p.invalid,
+  (v) => {
+    if (v) invalidated.value = true
+  },
+  { immediate: true, flush: 'sync' },
+)
+function draftText() {
+  const rows = (frozen.dailyTasks ?? frozen.weekGoals ?? []) as {
+    taskDate?: string
+    content: string
+    weekGoalId?: number
+  }[]
+  return rows
+    .map((t) =>
+      [t.taskDate, t.content, t.weekGoalId ? '关联目标 #' + t.weekGoalId : '']
+        .filter(Boolean)
+        .join(' · '),
+    )
+    .join('\n')
+}
 async function save() {
   if (!confirm.value)
     frozen = JSON.parse(
@@ -91,7 +112,17 @@ async function save() {
     "
     @close="emit('close')"
   >
-    <div v-if="confirm" class="rounded-lg bg-rose-50 p-3 text-rose-800 break-all">
+    <div v-if="confirm && invalidated" class="space-y-2">
+      <label
+        >未保存草稿（只读，可复制）<textarea
+          readonly
+          class="field"
+          rows="7"
+          :value="draftText()"
+        /></label
+      ><label v-if="correct">操作原因<input class="field" readonly :value="reason" /></label>
+    </div>
+    <div v-else-if="confirm" class="rounded-lg bg-rose-50 p-3 text-rose-800 break-all">
       <strong>以下行动将清除完成记录或因宽限跨日移除，请逐项核对。</strong>
       <p v-for="t in confirm.details" :key="t.id">
         {{ t.taskDate }} · {{ t.content }} · {{ t.completedAt ? dateTime(t.completedAt) : '未完成' }}

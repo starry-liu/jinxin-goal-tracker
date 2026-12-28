@@ -21,19 +21,19 @@ const username = ref(''),
   again = ref(''),
   busy = ref(false),
   error = ref('')
-const left = ref(0)
-let timer: number
+const cooldowns = ref<Record<string, number>>(Object.create(null))
+const key = computed(() => username.value.trim().toLowerCase().slice(0, 100) || '*')
+const now = ref(Date.now())
+const left = computed(() =>
+  Math.max(
+    0,
+    Math.ceil((Math.max(cooldowns.value[key.value] || 0, cooldowns.value['*'] || 0) - now.value) / 1000),
+  ),
+)
+const timer = window.setInterval(() => (now.value = Date.now()), 250)
 onUnmounted(() => clearInterval(timer))
-function countdown(seconds: number) {
-  const end = Date.now() + seconds * 1000
-  function tick() {
-    left.value = Math.max(0, Math.ceil((end - Date.now()) / 1000))
-    if (!left.value) clearInterval(timer)
-  }
-  timer = window.setInterval(tick, 250)
-  tick()
-}
 async function submit() {
+  const account = key.value
   if (busy.value || left.value) return
   error.value = ''
   if (!login.value && newPassword.value !== again.value) {
@@ -55,8 +55,10 @@ async function submit() {
     )
   } catch (e) {
     const r = axios.isAxiosError(e) ? e.response?.data : null
-    if (r?.code === 'RATE_LIMIT' && r.data?.retryAfterSeconds) countdown(r.data.retryAfterSeconds)
-    else error.value = problem(e)
+    if (r?.code === 'RATE_LIMIT' && r.data?.retryAfterSeconds) {
+      now.value = Date.now()
+      cooldowns.value[account] = now.value + r.data.retryAfterSeconds * 1000
+    } else error.value = problem(e)
   } finally {
     busy.value = false
   }
