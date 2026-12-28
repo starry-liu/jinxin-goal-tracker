@@ -74,8 +74,8 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
   for (const month of data.months) decorate(month.monthGoals, 'L2', month.yearMonth)
   for (const w of data.weeks) {
     if (w.isSealed) {
-      decorate(w.termGoals, 'L1', '')
-      decorate(w.monthGoals, 'L2', w.yearMonth)
+      decorate(w.termGoals, 'L1', '', w.snapshotId)
+      decorate(w.monthGoals, 'L2', w.yearMonth, w.snapshotId)
     }
     decorate(w.weekGoals, 'L3', w.weekStart)
   }

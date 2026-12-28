@@ -1,4 +1,4 @@
-import { criteria, revisionIds, protectOutcomes, removed } from './goal-fields.js'
+import { criteria, revisionIds, upperLinks, protectOutcomes, removed } from './goal-fields.js'
 import {
   audit,
   check,
@@ -166,12 +166,13 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
   const scope = { termId, moduleCode: m, userId }
   const ids = revisionIds(c, scope)
   const { after, resets } = reviseDetail(b, before, ids)
+  const retained = upperLinks(c, scope).retained(rows, snapshotId)
   const deleted = [
     ...removed('L1', '', before.termGoals, after.termGoals),
     ...removed('L2', w.yearMonth, before.monthGoals, after.monthGoals),
     ...removed('L3', w.weekStart, before.weekGoals, after.weekGoals),
-  ]
-  const outcomeConfirmation = protectOutcomes(c, scope, b, deleted, true)
+  ].filter((g) => !retained(g))
+  const outcomeConfirmation = protectOutcomes(c, scope, b, deleted, 'preview')
   const supplement = current.submissionFinalStatus === 'MISSING'
   const finalStatus = supplement ? 'LATE_MAKEUP' : current.submissionFinalStatus
   const assessed = after.dailyTasks.filter((t: Row) =>
@@ -190,7 +191,7 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
   ])
   if (!preview) {
     check(b.previewVersion === previewVersion, 'VERSION_CONFLICT', 409)
-    protectOutcomes(c, scope, b, deleted)
+    protectOutcomes(c, scope, b, deleted, 'revision')
     ids.reserve()
     check(
       Array.isArray(b.confirmedTaskIds) &&

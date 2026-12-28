@@ -40,7 +40,60 @@ export function removed(level: GoalLocator['goalLevel'], periodKey: string, old:
     .map((x) => ({ goalLevel: level, periodKey, goalId: x.id as number, content: x.content as string }))
 }
 export type Removed = ReturnType<typeof removed>
-export function protectOutcomes(c: Ctx, s: GoalScope, b: Row, deleted: Removed, preview = false) {
+// v5 revisions allocated IDs locally. An upper goal added to a revision is not
+// the live goal of the same number, even if their text happens to match.
+export function upperLinks(c: Ctx, s: GoalScope) {
+  const args = scopeKeys(s)
+  const where = 'where term_id=? and module_code=? and user_id=?'
+  const live = new Set<string>(),
+    originals = new Map<number, Set<string>>(),
+    known = new Set<string>()
+  const key = (period: string, id: number) => period + '|' + id
+  function keys(month: string, terms: Row[], months: Row[]) {
+    return [...terms.map((g) => key('', g.id)), ...months.map((g) => key(month, g.id))]
+  }
+  for (const row of c.db.all(
+    `select id,'' period_key from term_goals ${where}
+ union all select id,year_month from month_goals ${where}`,
+    ...args,
+    ...args,
+  )) {
+    live.add(key(row.periodKey, row.id))
+  }
+  for (const row of c.db.all(
+    `select id,year_month,json_extract(detail_json,'$.termGoals') terms,json_extract(detail_json,'$.monthGoals') months
+ from weekly_snapshots ${where}`,
+    ...args,
+  )) {
+    const ids = keys(row.yearMonth, JSON.parse(row.terms), JSON.parse(row.months))
+    originals.set(row.id, new Set(ids))
+    for (const k of ids) known.add(k)
+  }
+  const conflict = (snapshotId: number, k: string) =>
+    (live.has(k) || known.has(k)) && !originals.get(snapshotId)?.has(k)
+  return {
+    isolated: (snapshotId: number, period: string, id: number) => conflict(snapshotId, key(period, id)),
+    retained(rows: Row[], except?: number, removedLive: Removed = []) {
+      // Live deletes have already run in this transaction. Keep their provenance for collision checks.
+      for (const g of removedLive) known.add(key(g.periodKey, g.goalId))
+      const used = new Set(live)
+      for (const row of rows) {
+        if (row.id === except) continue
+        const d = JSON.parse(row.detailJson)
+        for (const k of keys(row.yearMonth, d.termGoals, d.monthGoals))
+          if (!conflict(row.id, k)) used.add(k)
+      }
+      return (g: GoalLocator) => g.goalLevel !== 'L3' && used.has(key(g.periodKey, g.goalId))
+    },
+  }
+}
+export function protectOutcomes(
+  c: Ctx,
+  s: GoalScope,
+  b: Row,
+  deleted: Removed,
+  mode: 'preview' | 'revision' | 'live' = 'live',
+) {
   if (!deleted.length) return
   const rows = c.db.all(
     'select * from goal_outcomes where term_id=? and module_code=? and user_id=? and goal_deleted_at is null',
@@ -78,7 +131,7 @@ export function protectOutcomes(c: Ctx, s: GoalScope, b: Row, deleted: Removed, 
     details,
   ])
   const confirmation = { details, goalIds, outcomeConfirmationVersion }
-  if (preview) return confirmation
+  if (mode === 'preview') return confirmation
   check(
     b.outcomeConfirmationVersion === outcomeConfirmationVersion &&
       Array.isArray(b.confirmedGoalIds) &&
@@ -88,9 +141,28 @@ export function protectOutcomes(c: Ctx, s: GoalScope, b: Row, deleted: Removed, 
     409,
     confirmation,
   )
-  for (const g of details)
+  // A live upper deletion still needs confirmation, but a surviving snapshot owns the result.
+  let archived = details.map(({ goalLevel, periodKey, goalId, content }) => ({
+    goalLevel,
+    periodKey,
+    goalId,
+    content,
+  }))
+  if (mode === 'live' && details.some((g) => g.goalLevel !== 'L3')) {
+    const retained = upperLinks(c, s).retained(
+      c.db.all(
+        'select id,year_month,detail_json from effective_snapshots where term_id=? and module_code=? and user_id=?',
+        ...scopeKeys(s),
+      ),
+      undefined,
+      deleted,
+    )
+    archived = archived.filter((g) => !retained(g))
+  }
+  if (!archived.length) return
+  for (const g of archived)
     c.db.update('goal_outcomes', { goalDeletedAt: c.now }, goalWhere, ...locatorKeys(s, g))
-  audit(c, 'OUTCOMES_ARCHIVED', 'user', s.userId, { ...s, goals: deleted, reason: b.reason })
+  audit(c, 'OUTCOMES_ARCHIVED', 'user', s.userId, { ...s, goals: archived, reason: b.reason })
 }
 
 // A sealed week cannot receive another live plan. L1/L2 can still gain live rows

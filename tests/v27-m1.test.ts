@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest'
-import { fixture, ready, start, base, plus, reports, edit } from './fixture'
+import { fixture, ready, start, base, plus, reports, edit, pass } from './fixture'
 import { rewindV5 } from './legacy'
 import type { Row } from '../src/server/core'
 import { migrate } from '../src/server/db/migrate'
@@ -400,6 +400,8 @@ test('M1-F 周、月、学期按各自截止冻结；追加、修订与跨周同
     d.token,
   )
   expect(originals()).toEqual(frozen)
+  await f.get(outcome + query(locate(added.id)), token, 404)
+  expect((await f.get(outcome + '/history' + query(locate(added.id)), token)).goalDeletedAt).toBe(f.now)
   await f.put(admin, { id: 1, isArchived: true })
   expect(await f.put(outcome, { ...keys[2], revision: 2, outcomeStatus: 'PARTIAL' }, token, 409)).toBe(
     'TERM_READ_ONLY',
@@ -602,4 +604,137 @@ test('M1-K 严格字段、失格与无参与区间拒绝，非本板块总监不
   await f.patch('/admin/users/' + id, { status: 'DISABLED' })
   await f.get(outcome + query({ ...g, userId: id }), f.token, 404)
   expect(f.db.all('select * from goal_outcomes')).toEqual([])
+})
+
+async function sealedPlan() {
+  const { f, token, id } = await ready()
+  const d = await f.student('owner', director)
+  const submitted = await f.submit(token)
+  f.set(plus(5))
+  const first = await f.read(token)
+  const api = reports + '/snapshots/' + first.snapshotId + '/revisions'
+  async function replace(changes: Row) {
+    const body = { prevRevisionNo: 0, reason: '单周历史修订', ...changes }
+    const preview = await f.post(api + '/preview', body, d.token)
+    expect(preview.outcomeConfirmation).toBeUndefined()
+    await f.post(api, { ...body, previewVersion: preview.previewVersion, confirmedTaskIds: [] }, d.token)
+  }
+  return { f, token, id, submitted, replace }
+}
+
+test('U2 v5 快照局部上级目标与实时目标重号，隔离成果与授权，原件同源仍可见', async () => {
+  const { f, token, id, submitted, replace } = await sealedPlan()
+  const revised = [{ id: 1, content: '原件目标修订文字' }, { content: '仅快照内新增' }]
+  await replace({ termGoals: revised, monthGoals: revised })
+  const fields = [
+    ['termGoals', 'term_goals', 'L1', ''],
+    ['monthGoals', 'month_goals', 'L2', '2027-01'],
+  ] as const
+  const old = await f.read(token)
+  rewindV5(f.db)
+  for (const [field, table, level] of fields) {
+    expect(old[field][1].id).toBe(2)
+    f.db.run('update sqlite_sequence set seq=1 where name=?', table)
+    expect(
+      f.db.insert(table, {
+        termId: 1,
+        userId: id,
+        moduleCode: 'career',
+        ...(level === 'L2' ? { yearMonth: '2027-01' } : {}),
+        content: '实时新增',
+        sortOrder: 2,
+        createdAt: f.now,
+        updatedAt: f.now,
+      }),
+    ).toBe(2)
+  }
+  const original = f.db.all('select * from weekly_snapshot_revisions')
+  await f.restart()
+  for (const [field, , level, period] of fields) {
+    for (const goalId of [submitted[field][0].id, 2]) {
+      const g = locate(goalId, level, period)
+      await f.put(outcome, { ...g, ...observation, actualOutcome: '实时记录' + goalId }, token)
+      await f.patch(sharing, { ...g, kind: 'GOAL', sharedWithPartner: true }, token)
+    }
+    const live = (await f.read(token, plus(7)))[field]
+    expect(live[1]).toMatchObject({
+      id: 2,
+      content: '实时新增',
+      sharedWithPartner: true,
+      currentOutcome: { actualOutcome: '实时记录2' },
+    })
+    const frozen = (await f.read(token))[field]
+    expect(frozen[0]).toMatchObject({
+      sharedWithPartner: true,
+      currentOutcome: { actualOutcome: '实时记录1' },
+    })
+    expect(frozen[1]).toMatchObject({
+      content: '仅快照内新增',
+      sharedWithPartner: false,
+      currentOutcome: { outcomeStatus: 'UNRECORDED', revision: 0 },
+    })
+  }
+  expect(f.db.all('select * from weekly_snapshot_revisions')).toEqual(original)
+})
+
+test('H1 替换一个快照的上级目标不归档仍在实时表的学期和月成果', async () => {
+  const { f, token, submitted, replace } = await sealedPlan()
+  const goals = [
+    locate(submitted.termGoals[0].id, 'L1', ''),
+    locate(submitted.monthGoals[0].id, 'L2', '2027-01'),
+    locate(submitted.weekGoals[0].id),
+  ]
+  for (const g of goals) await f.put(outcome, { ...g, ...observation }, token)
+  await replace({ termGoals: ['历史学期'], monthGoals: ['历史月'] })
+  expect(f.db.all('select * from goal_outcomes where goal_deleted_at is not null')).toEqual([])
+  for (const g of goals) {
+    expect((await f.get(outcome + query(g), token)).currentOutcome.revision).toBe(1)
+    await f.put(outcome, { ...g, revision: 1, outcomeStatus: 'ACHIEVED' }, token)
+  }
+  const next = await f.read(token, plus(7))
+  for (const k of ['termGoals', 'monthGoals'])
+    expect(next[k][0].currentOutcome.outcomeStatus).toBe('ACHIEVED')
+})
+
+test('H2 已从有效快照移除的无成果周目标不能列出、录入或授权', async () => {
+  const { f, token, submitted, replace } = await sealedPlan()
+  const g = locate(submitted.weekGoals[0].id)
+  await replace({ weekGoals: ['修订后目标'] })
+  expect(f.db.one('select id from week_goals where id=?', g.goalId)).toBeTruthy()
+  const list = (await f.get(outcome, token)).filter((x: Row) => x.goalLevel === 'L3')
+  expect(list.map((x: Row) => x.content)).toEqual(['修订后目标'])
+  await f.get(outcome + query(g), token, 404)
+  await f.put(outcome, { ...g, ...observation }, token, 404)
+  await f.patch(sharing, { ...g, kind: 'GOAL', sharedWithPartner: true }, token, 404)
+  expect(f.db.all('select * from goal_outcomes')).toEqual([])
+  await f.put(outcome, { ...locate(list[0].goalId), ...observation }, token)
+})
+
+test('H1 实时目标被确认替换后，另一周有效快照仍持有原成果', async () => {
+  const { f, token, id, submitted, replace } = await sealedPlan()
+  const g = locate(submitted.termGoals[0].id, 'L1', '')
+  await f.put(outcome, { ...g, ...observation }, token)
+  await f.submit(token, plus(7), {
+    termGoals: submitted.termGoals.map(({ id, content }: Row) => ({ id, content })),
+    monthGoals: submitted.monthGoals.map(({ id, content }: Row) => ({ id, content })),
+  })
+  f.set(plus(12))
+  const next = await f.read(token, plus(7))
+  expect(next.termGoals[0].id).toBe(g.goalId)
+  await f.openUpper(id)
+  const live = await f.read(token, plus(14))
+  const url = base + '/term-goals'
+  const payload = { termGoalsVersion: live.termGoalsVersion, termGoals: [{ content: '新承诺' }] }
+  const r = await f.app.inject({
+    method: 'PUT',
+    url: '/api/v1' + url,
+    headers: { authorization: 'Bearer ' + (await f.login('Alice', pass + '!')) },
+    payload,
+  })
+  expect(r.json().code).toBe('OUTCOME_CHANGE_CONFIRMATION_REQUIRED')
+  const { goalIds, outcomeConfirmationVersion } = r.json().data
+  await f.put(url, { ...payload, confirmedGoalIds: goalIds, outcomeConfirmationVersion }, token)
+  await replace({ termGoals: ['仅替换第一周'] })
+  expect((await f.get(outcome + query(g), token)).currentOutcome.revision).toBe(1)
+  expect((await f.read(token, plus(7))).termGoals[0].currentOutcome.revision).toBe(1)
 })

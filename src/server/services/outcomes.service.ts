@@ -25,6 +25,7 @@ import {
   locatorKeys,
   numberOrNull,
   scopeKeys,
+  upperLinks,
   type GoalScope,
 } from './goal-fields.js'
 import { ledger } from './ledger.service.js'
@@ -84,30 +85,35 @@ export function outcomeIndex(c: Ctx, t: number, u: number, m?: string) {
         for (const g of batch.goals.get(sub.id) ?? [])
           liveShares.set(key(moduleCode, 'L3', sub.weekStartDate, g.id), !!g.sharedWithPartner)
     }
+    const links = batch ? upperLinks(c, { termId: t, moduleCode, userId: u }) : undefined
     const cutoffs = new Map<string, number | null>()
     for (const w of ws)
       for (const p of ['', w.yearMonth, w.weekStart]) {
         const last = cutoffs.get(p)
         cutoffs.set(p, last === null || w.sealedAt == null ? null : Math.max(last ?? 0, w.sealedAt))
       }
-    function pair(goalLevel: Level, periodKey: string, goalId: number): OutcomePair {
+    function pair(goalLevel: Level, periodKey: string, goalId: number, isolated = false): OutcomePair {
       const k = key(moduleCode, goalLevel, periodKey, goalId)
       const sealCutoffAt = cutoffs.get(periodKey) ?? null
       return {
         sealCutoffAt,
-        sealedOutcome: sealCutoffAt === null ? null : observation(seals.get(k)),
-        currentOutcome: observation(heads.get(k)),
+        sealedOutcome: sealCutoffAt === null ? null : observation(isolated ? undefined : seals.get(k)),
+        currentOutcome: observation(isolated ? undefined : heads.get(k)),
       }
     }
-    function decorate(goals: GoalDTO[], level: Level, period: string) {
+    function decorate(goals: GoalDTO[], level: Level, period: string, snapshotId?: number) {
       for (const g of goals) {
         const k = key(moduleCode, level, period, g.id)
-        Object.assign(g, criteria(g), pair(level, period, g.id))
-        g.sharedWithPartner =
-          liveShares.get(k) ?? shares.get(k)?.sharedWithPartner ?? g.sharedWithPartner
+        const isolated =
+          snapshotId != null &&
+          (links?.isolated(snapshotId, period, g.id) || heads.get(k)?.goalDeletedAt != null)
+        Object.assign(g, criteria(g), pair(level, period, g.id, isolated))
+        g.sharedWithPartner = isolated
+          ? false
+          : (liveShares.get(k) ?? shares.get(k)?.sharedWithPartner ?? g.sharedWithPartner)
       }
     }
-    return { pair, decorate, archived: (k: string) => heads.get(k)?.goalDeletedAt != null }
+    return { pair, decorate, links, archived: (k: string) => heads.get(k)?.goalDeletedAt != null }
   }
 }
 
@@ -167,13 +173,21 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
   }
   const batch = loadLedger(c, t, m, u, false)
   const board = ledger(c, t, m, u, true, batch)
+  const { pair, decorate, links, archived } = outcomeIndex(c, t, u, m)(m, batch.ws, batch)
   const goals = new Map<
     string,
     GoalLocator & { content: string; sharedWithPartner: boolean; live: boolean }
   >()
-  function collect(list: Row[], goalLevel: Level, periodKey: string, live: boolean) {
+  function collect(
+    list: Row[],
+    goalLevel: Level,
+    periodKey: string,
+    live: boolean,
+    snapshotId?: number,
+  ) {
     for (const g of list) {
       const k = key(m, goalLevel, periodKey, g.id)
+      if (snapshotId != null && links?.isolated(snapshotId, periodKey, g.id)) continue
       if (!live && goals.get(k)?.live) continue
       goals.set(k, {
         goalLevel,
@@ -189,20 +203,20 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
   for (const month of board.months) collect(month.monthGoals, 'L2', month.yearMonth, true)
   for (const w of board.weeks) {
     if (w.isSealed) {
-      collect(w.termGoals, 'L1', '', false)
-      collect(w.monthGoals, 'L2', w.yearMonth, false)
+      if (w.snapshotId == null) continue
+      collect(w.termGoals, 'L1', '', false, w.snapshotId)
+      collect(w.monthGoals, 'L2', w.yearMonth, false, w.snapshotId)
     }
     collect(w.weekGoals, 'L3', w.weekStart, !w.isSealed)
   }
-  // A missing snapshot can hide an existing draft. Never match by ID alone.
+  // Backing rows can store sharing flags, never restore a superseded sealed goal.
   for (const sub of batch.submissions.get(u) ?? []) {
     for (const g of batch.goals.get(sub.id) ?? []) {
       const k = key(m, 'L3', sub.weekStartDate, g.id)
-      if (!goals.has(k)) collect([g], 'L3', sub.weekStartDate, true)
-      else goals.get(k)!.live = true
+      const active = goals.get(k)
+      if (active) active.live = true
     }
   }
-  const { pair, decorate, archived } = outcomeIndex(c, t, u, m)(m, batch.ws, batch)
   for (const k of goals.keys()) if (archived(k)) goals.delete(k)
   function result(g: GoalLocator) {
     const item = found(goals.get(key(m, g.goalLevel, g.periodKey, g.goalId)))
