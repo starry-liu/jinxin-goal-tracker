@@ -204,18 +204,30 @@ export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel, pending:
     deleted.push(...removed(levelKey, month ? ym : '', previous, items))
     items.forEach((x, i) => {
       const data = { ...criteria(x), content: x.content, sortOrder: i + 1, updatedAt: c.now }
+      const sharingChanged =
+        (previous.find((g) => g.id === x.id)?.sharedWithPartner ?? false) !== data.sharedWithPartner
+      let goalId = x.id
       if (x.id != null) {
         const prev = previous.find((g) => g.id === x.id)
         check(prev)
         if (!sameGoal(prev, x) || prev.sortOrder !== i + 1) c.db.update(table, data, 'id=?', x.id)
       } else
-        c.db.insert(table, {
+        goalId = c.db.insert(table, {
           ...data,
           termId: t,
           moduleCode: m,
           userId: u,
           ...(month ? { yearMonth: ym } : {}),
           createdAt: c.now,
+        })
+      if (sharingChanged)
+        audit(c, 'PARTNER_SHARING', 'user', u, {
+          termId: t,
+          moduleCode: m,
+          goalLevel: levelKey,
+          periodKey: month ? ym : '',
+          goalId,
+          sharedWithPartner: data.sharedWithPartner,
         })
     })
     for (const g of previous)
@@ -436,10 +448,21 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
   const refs = new Map<string, number>()
   goals.forEach((g, i) => {
     const data = { ...criteria(g), content: g.content, sortOrder: i + 1, updatedAt: now }
+    const sharingChanged =
+      (old.weekGoals.find((x) => x.id === g.id)?.sharedWithPartner ?? false) !== data.sharedWithPartner
     if (g.id != null) {
       check(old.weekGoals.some((x) => x.id === g.id))
       if (changedGoals) db.update('week_goals', data, 'id=?', g.id)
     } else g.id = db.insert('week_goals', { submissionId, ...data, createdAt: now })
+    if (sharingChanged)
+      audit(c, 'PARTNER_SHARING', 'user', u, {
+        termId: w.termId,
+        moduleCode: w.moduleCode,
+        goalLevel: 'L3',
+        periodKey: w.weekStart,
+        goalId: g.id,
+        sharedWithPartner: data.sharedWithPartner,
+      })
     if (g.clientId) refs.set(g.clientId, g.id)
   })
   tasks.forEach((t, i) => {

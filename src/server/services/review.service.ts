@@ -1,3 +1,5 @@
+import { validDate } from './culture.service.js'
+import { commitments, goalSummary, resultSummary } from './commitments.service.js'
 import {
   audit,
   canInspectModule,
@@ -24,6 +26,26 @@ function text(value: unknown, max: number, optional = false) {
       (optional || value.trim()),
   )
   return value.trim()
+}
+const structured = ['observation', 'appreciation', 'question', 'suggestedNextStep']
+function feedback(b: Row, old?: Row) {
+  const fields = Object.fromEntries(
+    structured.map((k) => [k, text(b[k] === undefined ? old?.[k] : b[k], 1000, true)]),
+  )
+  const lines = Object.values(fields).filter(Boolean)
+  const date = b.nextCheckinDate === undefined ? old?.nextCheckinDate : b.nextCheckinDate
+  const nextCheckinDate = date == null ? null : validDate(date)
+  const fallback = (parts: string[]) =>
+    Array.from(parts.filter(Boolean).join('\n')).slice(0, 2000).join('')
+  const authored = b.content === undefined ? old?.content : b.content
+  let content = text(authored, 2000, true)
+  if (
+    !content ||
+    (b.content === undefined && old && old.content === fallback(structured.map((k) => old[k])))
+  )
+    content = fallback(lines)
+  check(content)
+  return { ...fields, nextCheckinDate, content }
 }
 function status(value: unknown) {
   check(value === 'COMMENT' || value === 'FOLLOWING' || value === 'RESOLVED')
@@ -60,12 +82,12 @@ export function followupRole(c: Ctx, m: string) {
 function timeline(c: Ctx, t: number, m: string, u: number, w: string, writable: boolean): ReviewDTO {
   const args = [t, m, u, w]
   const reflection = c.db.one(
-    'select id,summary,blockers,next_adjustments,revision,created_at,updated_at from weekly_reflections' +
+    'select id,summary,blockers,discoveries,next_adjustments,revision,created_at,updated_at from weekly_reflections' +
       where,
     ...args,
   ) as ReflectionDTO | undefined
   const followups = c.db.all<Omit<FollowupDTO, 'canEdit'>>(
-    `select f.id,author_id,u.display_name author_name,author_role,followup_status,content,revision,f.created_at,f.updated_at from weekly_followups f join users u on u.id=f.author_id` +
+    `select f.id,author_id,u.display_name author_name,author_role,followup_status,content,observation,appreciation,question,suggested_next_step,next_checkin_date,revision,f.created_at,f.updated_at from weekly_followups f join users u on u.id=f.author_id` +
       where +
       ' order by f.id',
     ...args,
@@ -95,13 +117,14 @@ export function review(
   const key = { termId: t.id, moduleCode: m, userId: u, weekStartDate: w }
   const { db, now } = c
   if (action === 'reflect') {
-    const old = db.one('select id,revision from weekly_reflections' + where, t.id, m, u, w)
+    const old = db.one('select id,revision,discoveries from weekly_reflections' + where, t.id, m, u, w)
     const current = old?.revision ?? 0
     check((b.revision === undefined && !old) || b.revision === current, 'VERSION_CONFLICT', 409, {
       revision: current,
     })
     const data = {
       summary: text(b.summary, 2000),
+      discoveries: text(b.discoveries === undefined ? old?.discoveries : b.discoveries, 1000, true),
       blockers: text(b.blockers, 1000, true),
       nextAdjustments: text(b.nextAdjustments, 1000, true),
       revision: current + 1,
@@ -116,7 +139,7 @@ export function review(
       ...key,
       authorId: c.actor.id,
       authorRole,
-      content: text(b.content, 2000),
+      ...feedback(b),
       followupStatus,
       createdAt: now,
       updatedAt: now,
@@ -135,9 +158,9 @@ export function amend(c: Ctx, m: string, record: number, b: Row) {
   )
   const eligible = checkWeek(c, old.termId, m, old.userId, old.weekStartDate, true)
   check(b.revision === old.revision, 'VERSION_CONFLICT', 409, { revision: old.revision })
-  check(b.content !== undefined || b.followupStatus !== undefined)
+  check(['content', 'followupStatus', 'nextCheckinDate', ...structured].some((k) => k in b))
   const data = {
-    content: b.content === undefined ? old.content : text(b.content, 2000),
+    ...feedback(b, old),
     followupStatus: b.followupStatus === undefined ? old.followupStatus : status(b.followupStatus),
     updatedAt: c.now,
     revision: old.revision + 1,
@@ -153,4 +176,34 @@ export function amend(c: Ctx, m: string, record: number, b: Row) {
     followupStatus: data.followupStatus,
   })
   return timeline(c, old.termId, m, old.userId, old.weekStartDate, eligible)
+}
+export function reviews(c: Ctx, b: Row, t: TermDTO, m: string) {
+  const u = c.actor.id
+  check(c.actor.isStudent && student(c, b, u) === u, 'FORBIDDEN', 403)
+  const args = [t.id, m, u]
+  const reflections = c.db.all(
+    'select * from weekly_reflections where term_id=? and module_code=? and user_id=?',
+    ...args,
+  )
+  const comments = c.db.all(
+    'select f.*,u.display_name author_name from weekly_followups f join users u on u.id=f.author_id where term_id=? and module_code=? and user_id=? order by f.id',
+    ...args,
+  )
+  const goals = commitments(c, t.id, m, u)
+  return ledger(c, t.id, m, u, false)
+    .weeks.filter((w) => w.participating && w.weekStart <= date(c.now))
+    .map((w) => ({
+      weekStart: w.weekStart,
+      weekLabel: w.weekLabel,
+      reflection: reflections.find((r) => r.weekStartDate === w.weekStart) ?? null,
+      followups: comments
+        .filter((r) => r.weekStartDate === w.weekStart)
+        .map((r) => ({
+          ...r,
+          canEdit: !!(r.authorId === u && followupRole(c, m) && t.isCurrent && !t.isArchived),
+        })),
+      outcomes: goals
+        .filter((g) => g.periodKey === w.weekStart || g.reflectionWeekStart === w.weekStart)
+        .map((g) => ({ ...goalSummary(g), ...resultSummary(g) })),
+    }))
 }

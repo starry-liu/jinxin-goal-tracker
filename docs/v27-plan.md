@@ -1,10 +1,10 @@
-# v2.7 技术对照与 M1 对接
+# v2.7 技术对照与 M1、M2 对接
 
 基线 8d52e5f，SQLite v5。M1 仅提交服务端、共享类型、测试与本文。Gate A1 后进入 M2，Gate A2 后进入 M3，Gate B 后另行授权部署。
 
 |范围|沿用|修改|新增|
 |---|---|---|---|
-|数据|users、terms、module_configs、participation_periods、week_rules、week_submissions、daily_tasks、weekly_snapshots 及修订视图、触发器|M1 system_settings 增键，三个目标表增可选字段|M1 文化、阶段、模板、愿景、成果头与流水、快照共享授权。M2 再定伙伴、支持、成长瞬间与反馈字段|
+|数据|users、terms、module_configs、participation_periods、week_rules、week_submissions、daily_tasks、weekly_snapshots 及修订视图、触发器|M1 system_settings 增键，三个目标表增可选字段|M1 文化、阶段、模板、愿景、成果头与流水、快照共享授权。M2 配对、支持、成长瞬间与反馈字段|
 |服务及路由|Fastify 鉴权、事务、补封、北京时间、layers、ledger、copy、review|M1 bootstrap、today、工作台、goals、历史修订读取新字段；复制仍仅复制目标文字|文化设置与读取、愿景、独立成果、撤权和删除确认|
 |前端（M3）|App、Today、Workbench、WeekRow、GoalListModal、DailyPlanModal、ReviewModal、Reports、Terms、Admin、PWA|手机四栏、旅程六段首页、承诺与标准编辑、复盘第四问、教练反馈、三视图|文化表单、成果观察、成长伙伴、支持请求、团队成长瞬间、四份操作说明|
 |权限|本人、启用模块总监、教练、管理员与组合身份；按请求重新鉴权|总监可协助成果纠错，不能代授权；复盘继续本人及原督导可见|M1 仅记录本人授权，M2 仅有效配对并明确授权才可见，失格即时撤权|
@@ -19,7 +19,7 @@ goal_outcomes 头、goal_outcome_revisions 追加流水和快照目标授权按 
 
 封存周 L3 只认有效快照。修订移除的目标如已有成果，确认归档后仅从历史接口读取。L1/L2 单周替换时，实时目标或其他有效快照仍引用的成果继续保留。v5 升级时，`legacy_snapshot_goal_map` 为历史修订新增的 L1/L2 目标分配独立编号，按快照、层级、原局部编号和连续修订区间定位。封存原件中的目标沿用原编号。两张上级目标表的自增序列同步预留映射编号。工作台、成果与修订详情按学员批量加载映射，后续修订使用接口返回的编号。原封存与修订 JSON 保持不变。
 
-对外只升级一次。M2 若继续扩展 006，开发验证需从 v5 隔离副本重建，不能假定中间 v6 自动执行第二次。上线前另行在线热备，验证恢复副本完整性、外键和历史成绩。回退须匹配旧镜像与旧库，保留升级后新数据另行核对。
+对外只升级一次。M2 已扩展 006，开发验证需从 v5 隔离副本重建，不能假定中间 v6 自动执行第二次。上线前另行在线热备，验证恢复副本完整性、外键和历史成绩。回退须匹配旧镜像与旧库，保留升级后新数据另行核对。
 
 ## M1 契约
 
@@ -69,3 +69,51 @@ CultureDTO 用 termId 关联学期。termCode、teamNickname、partnerLabel 至�
 ### 验证入口
 
 `tests/v27-m1.test.ts` 覆盖隔离旧库、文化与自然日、隐私、授权、独立成果、迟到与封存、删除、复制及查询次数。运行 `npm test` 和 `npm run build`。M1 不变更前端、群推送、导出或原复盘隐私，不代表通过后续独立门禁。
+
+## M2 数据与接口（Gate A2）
+
+从已签收 M1 的 6a372b7 继续开发。仍用 SQLite v6，001～005 不变。上线前以 v5 热备隔离副本验证，禁止把 M1 试验库当成生产升级起点。006 在同一事务中追加以下数据结构。
+
+|存储|约束和用途|
+|---|---|
+|weekly_reflections|新增 discoveries，旧行默认空串。无额外分享开关。|
+|weekly_followups|新增 observation、appreciation、question、suggested_next_step，默认空串。next_checkin_date 可空。作者和原不可删除规则不变。|
+|partner_pairs|按学期与两人 ID 关联。无序用户对的部分唯一索引防止未决或有效邀请重复，插入和更新触发器检查两端已有配对。保存协调人、双方确认时间、生效及结束时间、状态、版本。|
+|support_requests|按学期、申请人和受邀人建收发索引。保存可选模块、邀请渠道、配对 ID、需求、沟通时间、回应及首读、回应、结束时间。|
+|team_moments|按学期和发布者存储正文、帮助说明、可选板块与自愿公开的目标摘要。withdrawn_at 非空即从公开列表移除。|
+
+路径均以 `/api/v1` 为前缀。新建记录 revision 从 1 开始。PATCH 带上读取时的 revision，冲突返回 409 VERSION_CONFLICT，保留输入并重读。配对及支持接口可传 termId，缺省取当前，建议 M3 显式传入。历史或已归档学期无当前伙伴访问，错误为 409 TERM_READ_ONLY。失格或越权为 403 FORBIDDEN 或 404 NOT_FOUND。时间戳为毫秒。授权、变更与审计均在同一请求事务内执行。共享类型见 src/shared/types.ts。
+
+### 复盘与教练反馈
+
+- PUT /workbench/:moduleCode/week/:weekStart/reflection 沿用原请求。四问依次为 summary、blockers、discoveries、nextAdjustments。新增 discoveries 可选，最多 1000 字，省略保留旧值，传空串清除。
+- POST /workbench/:moduleCode/week/:weekStart/followups 仍传 userId。可传 content（最多 2000 字），可分别传 observation、appreciation、question、suggestedNextStep（各最多 1000 字），至少有一项非空。没有正文时按顺序拼接为兼容摘要，完整结构字段单独保留。nextCheckinDate 为 YYYY-MM-DD 或 null，followupStatus 为 COMMENT、FOLLOWING 或 RESOLVED。PATCH /workbench/:moduleCode/followups/:id 仅作者可修订，带 revision。标为已完成本次跟进不变更欠项。
+- GET /workbench/:moduleCode/week/:weekStart/review 仍仅本人和有巡检权限的督导可读。GET /workbench/:moduleCode/reviews?termId= 返回本人 WeeklyReviewDTO[]，仅已开始且参与的周，带 reflection、followups、当周 L3 与主动引用该周复盘的成果摘要。不存在未来复盘待办。
+
+### 成长伙伴
+
+1. GET /partner-pairs/candidates 返回可邀请学员的 id、displayName、avatarBg。POST /partner-pairs 传 inviteeId，学员发起时本人已确认。POST /admin/partner-pairs 传 inviterId、inviteeId，双方初始均未确认。反向或同向重复请求返回同一 PENDING 记录。已有有效伙伴返回 409 PARTNER_CONFLICT。
+2. GET /partner-pairs 返回本人的配对记录，GET /admin/partner-pairs 供管理员协调。列表仅含 PartnerPairDTO 及 inviterName、inviteeName，不包含任何共享内容。PATCH /partner-pairs/:id 传 revision、action。受邀人可 ACCEPT 或 DECLINE，学员发起人可 WITHDRAW。协调邀请由双方各自 ACCEPT，第一人确认后仍为 PENDING。第二人确认后 ACTIVE，同事务拒绝冲突未决邀请。任一方 END 解除。状态变更记审计。
+3. GET /partner-pairs/shared 返回 PartnerSharedDTO。后端从当前登录人定位另一方，每次校验配对、双方启用学员身份和有效参与区间。可传 userId 作为预期对象，不匹配则拒绝。按对方当前参与的启用板块加载。growthVision 为空或共享文字，goals 与 outcomes 分开授权。成果不附目标原文、证据、下一步和复盘。requests 只含本次配对下双方可见的请求。共享仅取实时目标授权或当前快照授权，冻结 JSON 不能恢复已撤销的授权。
+4. 沿用 M1 的 PUT /growth-vision 和 PATCH /workbench/:moduleCode/sharing。共享面向当前有效伙伴。切换授权、邀请、确认、拒绝、撤回及解除均留审计。停用、退出学员身份、无有效参与板块、解除或学期归档立即拒绝伙伴数据访问。
+
+### 支持请求
+
+- GET /support-requests/candidates 可传 moduleCode，返回基础成员与 roleLabel。POST /support-requests 传 supporterId、needText（1～1000 字），可传 moduleCode、preferredTime（最多 200 字）。角色重合时优先按当前伙伴发起，其次为教练、板块总监。未选板块时总监至少管辖申请人参与的一个启用板块。每次读写复核原渠道，伙伴请求绑定原 pairId，重配不恢复旧交流。
+- GET /support-requests 仅返回本人收发状态和 ID，省略 needText、preferredTime、responseText。GET /support-requests/:id 返回 SupportRequestDTO。受邀人首次打开正文或伙伴共享页展示正文时记录 viewedAt，不增加业务版本。界面应提示已查看内容无法保证外部撤回。
+- PATCH /support-requests/:id 传 revision 与 action。受邀人在 PENDING、RESPONDED 状态可 RESPOND，传 responseKind 为 ASSIST、REPLY、DECLINE，responseText 最多 1000 字，REPLY 必填。申请人可 WITHDRAW 待回应请求，撤回后受邀人不可再读取。申请人也可 CLOSE 待回应或已回应请求。终态不再修改。教练写权限仅扩展到回应本人收到的请求。
+- GET /today 存在当前学期时新增 supportSummary，含 pendingIncoming、pendingOutgoing、latestPartnerResponse。支持请求不触发企微，不计入考核。
+
+### 团队
+
+GET /terms/:termId/team 仅限本班有参与记录的启用学员、教练、启用模块总监、管理员。返回 TeamDTO，含班级文化、里程碑、旅程、当前伙伴基础信息、公开 moments 和 actions。集体 total、done 合计启用板块内有效参与周的正式行动，progress 为加权百分比，无行动为 null，封存周沿用有效成绩。无个人排行。
+
+POST /terms/:termId/moments 传 kind（MOMENT、CONTRIBUTION）和 outcomeSummary（1～1000 字）。可传 helpToOthers（最多 1000 字）、moduleCode 和 goal（GoalLocator）。关联时仅从本人该板块有效目标中读取发布时的标题，须在界面预告其将公开。PATCH /terms/:termId/moments/:id 仅作者可用，传 revision 与变更字段，goal 传 null 解除关联。单独传 revision 和 withdraw=true 撤下，历史学期也可撤下。
+
+### 督导三视图与通知
+
+- 行动执行沿用 /reports/:moduleCode/panorama、/export.csv，数字、字段、编码不变。
+- GET /reports/:moduleCode/outcomes?termId= 返回 OutcomeProgressDTO。groups 中 L1 空周期、L2 周一归属月、L3 周一起日分别统计，空周期保留零值。当前启用学员按学期、板块、学员、层级、周期与规范目标编号去重，封存周读有效修订，已解绑成果排除。可选 userId 仅限本人或板块巡检者，返回该学员分组与 goals 明细。无此参数只返回统计。未录入归 UNRECORDED，不视作失败。recordedCount 为其余四种状态合计，sealTimeCount 与 postSealCount 按当前头最后录入时点互斥统计，封存时原值仍查 M1 sealedOutcome。
+- GET /reports/:moduleCode/outcomes/export?termId= 仅管理员、教练、当前板块总监可导出全部当前可见学员，UTF-8 BOM。列明统计日期、名单范围、周期、标准、实际成果、未记录或封存时点。无证据备注、复盘、愿景、支持交流或伙伴信息。
+- GET /reports/:moduleCode/support-queue?termId=&focusWeek= 仅上述督导可见。返回 SupportQueueDTO[]，含当前周预警、未交与欠项、本人受邀且仍可见的未结束请求摘要。已正式提交且全周非零行动全部完成为 COMPLETED。有 FOLLOWING 评语或本人已同意协助为 SUPPORT_ARRANGED，其他需处理项为 NEEDS_ACTION。查看请求正文仍需单独核验权限。
+- 企微仅更新四类标题与引导语，沿用原计划时点、开关、双渠道、真实数字、名单、提醒、限频、分片与重试。没有新增通知任务。测试使用模拟传输，见 tests/v27-m2.test.ts。

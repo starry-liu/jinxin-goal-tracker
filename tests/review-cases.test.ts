@@ -109,7 +109,7 @@ test('R4 original business event summary in notification detail', async () => {
     'R4',
     JSON.stringify({
       counts: sent
-        .filter((x) => x.markdown?.content.includes('截止通报'))
+        .filter((x) => x.markdown?.content.includes('本周承诺截止检核'))
         .map((x) => x.markdown.content.split('逾期未交').length - 1),
       detail: logs.map((x: any) => x.detail),
       fields: Object.keys(logs[0]),
@@ -117,8 +117,8 @@ test('R4 original business event summary in notification detail', async () => {
   )
   expect(logs).toHaveLength(2)
   expect(logs[0].detail).not.toEqual(logs[1].detail)
-  expect(logs[0].detail).toContain('2027年1月第3周计划截止锁定通报（2人逾期锁定）')
-  expect(logs[1].detail).toContain('2027年1月第2周计划截止锁定通报（1人逾期锁定）')
+  expect(logs[0].detail).toContain('2027年1月第3周本周承诺截止检核（2人逾期锁定）')
+  expect(logs[1].detail).toContain('2027年1月第2周本周承诺截止检核（1人逾期锁定）')
 })
 test.each([false, true])(
   'R5 switching terms should preserve existing overdue window, manual unlock %j',
@@ -133,11 +133,7 @@ test.each([false, true])(
         userId: id,
         durationHours: 12,
       })
-    const meta = (x: any) => [
-      x.submission.status,
-      x.submission.unlockKind,
-      x.submission.unlockExpiresAt,
-    ]
+    const meta = (x: any) => [x.submission.status, x.submission.unlockKind, x.submission.unlockExpiresAt]
     const pre = meta(await f.read(token))
     await f.post(admin + '/terms', {
       name: 'B',

@@ -104,7 +104,7 @@ export function outcomeIndex(c: Ctx, t: number, u: number, m?: string) {
         const k = key(moduleCode, level, period, g.id)
         Object.assign(g, criteria(g), pair(level, period, g.id))
         g.sharedWithPartner =
-          liveShares.get(k) ?? shares.get(k)?.sharedWithPartner ?? g.sharedWithPartner
+          liveShares.get(k) ?? shares.get(k)?.sharedWithPartner ?? (batch ? false : g.sharedWithPartner)
       }
     }
     return { pair, decorate, archived: (k: string) => heads.get(k)?.goalDeletedAt != null }
@@ -336,6 +336,13 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
     revision: data.revision,
     isPostSeal: data.isPostSeal,
   })
+  if (data.sharedWithPartner !== previous.sharedWithPartner)
+    audit(c, 'PARTNER_SHARING', 'user', u, {
+      ...s,
+      ...g,
+      kind: 'OUTCOME',
+      sharedWithPartner: data.sharedWithPartner,
+    })
   const currentOutcome = observation(data)
   return {
     ...s,

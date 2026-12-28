@@ -132,6 +132,7 @@ export interface DueDTO {
   dueProgress: number | null
 }
 export interface ReflectionDTO {
+  discoveries: string
   id: number
   summary: string
   blockers: string
@@ -141,6 +142,11 @@ export interface ReflectionDTO {
   updatedAt: number
 }
 export interface FollowupDTO {
+  observation: string
+  appreciation: string
+  question: string
+  suggestedNextStep: string
+  nextCheckinDate: string | null
   id: number
   authorId: number
   authorName: string
@@ -185,6 +191,11 @@ export interface TodayModuleDTO extends DueDTO {
   reflectionSummary: ReviewSummaryDTO
 }
 export interface TodayDTO extends CultureContext {
+  supportSummary?: {
+    pendingIncoming: number
+    pendingOutgoing: number
+    latestPartnerResponse: ResponseKind | null
+  }
   growthVision: GrowthVisionDTO | null
   commitments: (GoalDTO & { moduleCode: string })[]
   today: string
@@ -774,3 +785,114 @@ export type CultureWriteRequest = Partial<Omit<CultureDTO, 'termId' | 'milestone
   milestones?: (Pick<MilestoneDTO, 'title' | 'startDate'> & Partial<Omit<MilestoneDTO, 'termId'>>)[]
 }
 export type PromptWriteRequest = Partial<Omit<ModulePromptDTO, 'moduleCode'>>
+
+export type ResponseKind = 'ASSIST' | 'REPLY' | 'DECLINE'
+export type CommunityMember = Pick<MemberDTO, 'id' | 'displayName' | 'avatarBg'>
+export interface PartnerPairDTO {
+  id: number
+  termId: number
+  inviterId: number
+  inviteeId: number
+  coordinatorId: number | null
+  inviterAcceptedAt: number | null
+  inviteeAcceptedAt: number | null
+  activatedAt: number | null
+  endedAt: number | null
+  status: 'PENDING' | 'ACTIVE' | 'DECLINED' | 'WITHDRAWN' | 'ENDED'
+  createdAt: number
+  updatedAt: number
+  revision: number
+}
+export interface SupportRequestDTO {
+  id: number
+  termId: number
+  requesterId: number
+  supporterId: number
+  pairId: number | null
+  moduleCode: ModuleCode | null
+  channel: 'PARTNER' | 'DIRECTOR' | 'COACH'
+  needText: string
+  preferredTime: string
+  status: 'PENDING' | 'RESPONDED' | 'CLOSED' | 'WITHDRAWN'
+  responseKind: ResponseKind | null
+  responseText: string
+  viewedAt: number | null
+  respondedAt: number | null
+  endedAt: number | null
+  createdAt: number
+  updatedAt: number
+  revision: number
+}
+export interface MomentDTO {
+  id: number
+  termId: number
+  userId: number
+  displayName: string
+  avatarBg: string
+  moduleCode: ModuleCode | null
+  kind: 'MOMENT' | 'CONTRIBUTION'
+  outcomeSummary: string
+  helpToOthers: string
+  goal: (GoalLocator & { content: string }) | null
+  createdAt: number
+  updatedAt: number
+  revision: number
+  withdrawnAt: number | null
+}
+export interface TeamDTO extends CultureContext {
+  termId: number
+  termName: string
+  actions: { total: number; done: number; progress: number | null }
+  moments: MomentDTO[]
+  partner: CommunityMember | null
+}
+export type GoalSummary = GoalLocator & { moduleCode: ModuleCode; content: string } & Omit<
+    GoalCriteria,
+    'sharedWithPartner'
+  >
+export type ResultSummary = GoalLocator & { moduleCode: ModuleCode } & Pick<
+    OutcomeDTO,
+    'outcomeStatus' | 'actualOutcome' | 'actualValue' | 'actualUnit' | 'recordedAt' | 'timing'
+  >
+export interface PartnerSharedDTO {
+  partner: CommunityMember
+  growthVision: string | null
+  goals: GoalSummary[]
+  outcomes: ResultSummary[]
+  requests: SupportRequestDTO[]
+}
+export interface WeeklyReviewDTO extends ReviewDTO {
+  weekStart: string
+  weekLabel: string
+  outcomes: (GoalSummary & ResultSummary)[]
+}
+export interface OutcomeProgressDTO {
+  asOf: string
+  scope: string
+  termId: number
+  moduleCode: ModuleCode
+  userId?: number
+  goals?: (GoalSummary & ResultSummary)[]
+  groups: (Omit<GoalLocator, 'goalId'> & {
+    totalGoals: number
+    recordedCount: number
+    achievedCount: number
+    partialCount: number
+    notYetCount: number
+    pendingConfirmCount: number
+    unrecordedCount: number
+    sealTimeCount: number
+    postSealCount: number
+  })[]
+}
+export interface SupportQueueDTO {
+  user: CommunityMember
+  weekStart: string
+  submitted: boolean
+  overdue: number
+  done: number
+  total: number
+  warning: QueueCardDTO | null
+  status: 'NEEDS_ACTION' | 'SUPPORT_ARRANGED' | 'COMPLETED'
+  requests: Pick<SupportRequestDTO, 'id' | 'status' | 'responseKind' | 'viewedAt'>[]
+}

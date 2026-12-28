@@ -1,3 +1,4 @@
+import { supportSummary } from './community.service.js'
 import { cultureContext, vision } from './culture.service.js'
 import { outcomeIndex } from './outcomes.service.js'
 import { loadLedger } from './ledger-data.js'
@@ -118,7 +119,15 @@ export function todayActions(c: Ctx): TodayDTO {
       },
     })
   }
-  return { today, term, modules, ...context, commitments, growthVision: vision(c, term.id) }
+  return {
+    today,
+    term,
+    modules,
+    supportSummary: supportSummary(c, term.id),
+    ...context,
+    commitments,
+    growthVision: vision(c, term.id),
+  }
 }
 const actions: Record<FollowupReason, string> = {
   OVERDUE_UNSUBMITTED: '联系学员核对情况，必要时由板块总监授权补交',

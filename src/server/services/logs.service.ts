@@ -1,10 +1,10 @@
 import { date, zone } from './calendar.service.js'
 import type { Row } from '../core.js'
 const types: Record<string, string> = {
-  PLAN_REMIND: '周计划催填',
-  PLAN_DEADLINE: '截止通报',
-  DAILY_REPORT: '每日行动日报',
-  WEEKLY_LOCK: '周末封存报告',
+  PLAN_REMIND: '本周承诺提醒',
+  PLAN_DEADLINE: '本周承诺截止检核',
+  DAILY_REPORT: '今日行动检核',
+  WEEKLY_LOCK: '本周承诺与行动封存总结',
   TEST: '机器人连接测试',
 }
 const localTime = new Intl.DateTimeFormat('en-GB', {
@@ -32,14 +32,21 @@ export function eventDetail(
     )
   switch (type) {
     case 'PLAN_REMIND':
-      return prefix + '计划催填提醒（' + day + ' · ' + total + '人待填）'
+      return prefix + '本周承诺提醒（' + day + ' · ' + total + '人待填）'
     case 'PLAN_DEADLINE':
-      return prefix + '计划截止锁定通报（' + total + '人逾期锁定） · ' + day
+      return prefix + '本周承诺截止检核（' + total + '人逾期锁定） · ' + day
     case 'DAILY_REPORT':
-      return prefix + '每日检核日报（' + day + ' · ' + unfinished + '人未完成）'
+      return prefix + '今日行动检核（' + day + ' · ' + unfinished + '人未完成）'
     default:
       return (
-        prefix + '周末终态封周快照战报（' + day + ' · ' + total + '人参与，' + unfinished + '人未完成）'
+        prefix +
+        '本周承诺与行动封存总结（' +
+        day +
+        ' · ' +
+        total +
+        '人参与，' +
+        unfinished +
+        '人未完成）'
       )
   }
 }

@@ -1,6 +1,8 @@
+import { communityRoutes, supportQueue } from '../services/community.service.js'
+import { progressView } from '../services/commitments.service.js'
 import { outcomeIndex, outcomeHistory, outcomes } from '../services/outcomes.service.js'
 import { goalFields } from '../services/goal-fields.js'
-import { review, amend, followupRole } from '../services/review.service.js'
+import { reviews, review, amend, followupRole } from '../services/review.service.js'
 import { todayActions, queue } from '../services/supervision.service.js'
 import { copyWeek } from '../services/copy.service.js'
 import { history, revise } from '../services/revisions.service.js'
@@ -378,6 +380,32 @@ export function businessRoutes(r: Register) {
   }
   const a = '/workbench/:moduleCode',
     z = '/reports/:moduleCode'
+  communityRoutes(r)
+  r('GET', a + '/reviews', (c, b, p) => reviews(c, b, scope(c, b, p.moduleCode), p.moduleCode))
+  r('GET', z + '/outcomes', (c, b, p) => {
+    const m = p.moduleCode,
+      t = scope(c, b, m)
+    const u = b.userId === undefined ? undefined : id(b.userId)
+    if (u !== undefined) {
+      check((c.actor.id === u && c.actor.isStudent) || canInspect(c.actor, m), 'FORBIDDEN', 403)
+      found(c.db.one('select id from users where ' + visible + ' and id=?', u))
+    }
+    return progressView(c, t, m, u)
+  })
+  r('GET', z + '/outcomes/export', (c, b, p) => {
+    const m = p.moduleCode
+    check(canInspect(c.actor, m), 'FORBIDDEN', 403)
+    const t = scope(c, b, m)
+    return csv(
+      c,
+      progressView(c, t, m, undefined, true) as any[][],
+      '成果进展-当前可见学员-' + t.id + '-' + m + '.csv',
+    )
+  })
+  r('GET', z + '/support-queue', (c, b, p) => {
+    check(canInspect(c.actor, p.moduleCode), 'FORBIDDEN', 403)
+    return supportQueue(c, report(c, b, p.moduleCode))
+  })
   r('GET', '/today', (c) => todayActions(c))
   r('GET', a + '/outcomes/history', (c, b, p) =>
     outcomeHistory(c, p.moduleCode, scope(c, b, p.moduleCode).id, b),
@@ -420,7 +448,14 @@ export function businessRoutes(r: Register) {
     r('POST', revisions + (preview ? '/preview' : ''), (c, b, p) =>
       revise(c, p.moduleCode, id(p.snapshotId), b, preview),
     )
-  r('GET', a, (c, b, p) => detail(c, b, p.moduleCode, c.actor.id))
+  r('GET', a, (c, b, p) => {
+    check(
+      [b.userId, b.targetUserId].every((x) => x === undefined || id(x) === c.actor.id),
+      'FORBIDDEN',
+      403,
+    )
+    return detail(c, b, p.moduleCode, c.actor.id)
+  })
   r('GET', a + '/panorama', (c, b, p) => {
     // Only an unbound initial visit may select the first student. Never replace an explicit target.
     const selected = b.userId ?? b.targetUserId

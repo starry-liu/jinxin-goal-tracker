@@ -2,6 +2,9 @@ import type { Store } from '../src/server/db/connection.js'
 // Test-only rewind to populate the pre-v4 schema using the fixture's actual business records.
 export function rewindV5(db: Store) {
   for (const table of [
+    'support_requests',
+    'partner_pairs',
+    'team_moments',
     'legacy_snapshot_goal_map',
     'goal_outcome_revisions',
     'goal_outcomes',
@@ -12,6 +15,15 @@ export function rewindV5(db: Store) {
     'term_cultures',
   ])
     db.raw.exec('DROP TABLE ' + table)
+  db.raw.exec('ALTER TABLE weekly_reflections DROP COLUMN discoveries')
+  for (const field of [
+    'observation',
+    'appreciation',
+    'question',
+    'suggested_next_step',
+    'next_checkin_date',
+  ])
+    db.raw.exec('ALTER TABLE weekly_followups DROP COLUMN ' + field)
   for (const base of ['term', 'month', 'week'])
     for (const field of ['success_criteria', 'target_value', 'target_unit', 'shared_with_partner'])
       db.raw.exec('ALTER TABLE ' + base + '_goals DROP COLUMN ' + field)

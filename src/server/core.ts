@@ -18,6 +18,7 @@ export function fail(code = 'INVALID_INPUT', status = 400, data?: unknown): neve
     FUTURE_TASK_FORBIDDEN: '不可提前打卡',
     PLAN_INCOMPLETE: '请补全目标与每日行动',
     NOT_PARTICIPATING: '该周未参与',
+    PARTNER_CONFLICT: '已有有效伙伴，请先解除原配对',
     VERSION_CONFLICT: '数据已变化，请保留输入并刷新',
     OUTCOME_CHANGE_CONFIRMATION_REQUIRED: '请确认归档关联的成果记录',
     TASK_CHANGE_CONFIRMATION_REQUIRED: '请确认清除受影响的完成记录',

@@ -37,6 +37,7 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
   )
   c.actor = identity(c.db, user)
   const coaching =
+    (req.method === 'PATCH' && path === '/support-requests/:id') ||
     (req.method === 'POST' && path === '/workbench/:moduleCode/week/:weekStart/followups') ||
     (req.method === 'PATCH' && path === '/workbench/:moduleCode/followups/:id')
   if (c.actor.isCoach && req.method !== 'GET' && !path.startsWith('/auth/') && !coaching)

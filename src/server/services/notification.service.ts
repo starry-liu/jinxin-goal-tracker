@@ -140,16 +140,21 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
       (channel === channels[1] ? '督导 ' : '') +
       (
         {
-          PLAN_REMIND: '计划催填',
-          PLAN_DEADLINE: '截止通报',
-          DAILY_REPORT: '日报',
-          WEEKLY_LOCK: '周报',
+          PLAN_REMIND: '本周承诺提醒',
+          PLAN_DEADLINE: '本周承诺截止检核',
+          DAILY_REPORT: '今日行动检核',
+          WEEKLY_LOCK: '本周承诺与行动封存总结',
           TEST: '测试',
         } as Row
       )[type] +
       ' ' +
       date(time)
-    const pieces = splitLines(lines, Math.min(3800, 4096 - Buffer.byteLength(title + link) - 40))
+    const guide = test
+      ? ''
+      : channel === channels[1]
+        ? '\n请对应支持者在平台查看待支持事项。'
+        : '\n请回到今日行动确认下一步。'
+    const pieces = splitLines(lines, Math.min(3800, 4096 - Buffer.byteLength(title + guide + link) - 40))
     if (!pieces.length) pieces.push([])
     const directors = db
       .all(
@@ -180,7 +185,7 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
       const payloadJson = JSON.stringify({
         batch,
         title,
-        link,
+        link: guide + link,
         rows,
         targets,
         total: pieces.length,

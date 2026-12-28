@@ -89,7 +89,7 @@ test('R4 日报按时点冻结，事后补勾和更名不改变摘要，延期�
       (n) => n.notifyType === 'DAILY_REPORT' && n.messageKind === 'MARKDOWN',
     )!
   const before = await daily()
-  expect(before.detail).toContain('2027年1月第2周每日检核日报（01-11 · 1人未完成）')
+  expect(before.detail).toContain('2027年1月第2周今日行动检核（01-11 · 1人未完成）')
   expect(before.detail).not.toMatch(/Alice|Second|key=|138000/)
   f.advance(2000)
   await f.toggle(token, x)

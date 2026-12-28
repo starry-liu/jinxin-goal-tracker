@@ -79,7 +79,7 @@ test('P1 重启时有效催填可发，跨日日报等待核对且不可补造�
   f.set(start, '09:30')
   await f.restart()
   await f.scheduler.queue.drain()
-  expect(sent[0].markdown.content).toContain('催填')
+  expect(sent[0].markdown.content).toContain('本周承诺提醒')
   f.set(plus(1), '08:00')
   await f.restart()
   const daily = f.db.one("select * from notification_logs where notify_type='DAILY_REPORT'")!

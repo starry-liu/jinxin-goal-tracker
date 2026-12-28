@@ -60,24 +60,34 @@ test('M1-A v5 TP117 原库升级、复启、失败回滚、无默认文化和虚
   const db = f.db
   rewindV5(db)
   db.run("update system_settings set value='自定标题' where key='system_title'")
-  const read = () =>
-    [
-      'users',
-      'terms',
-      'module_configs',
-      'module_directors',
-      'week_rules',
-      'participation_periods',
-      'week_submissions',
-      'daily_tasks',
-      'weekly_snapshots',
-      'weekly_reflections',
-      'weekly_followups',
-      'lock_overrides',
-      'notification_logs',
-    ].map((t) => db.all('select * from ' + t))
+  const tables = [
+    'users',
+    'terms',
+    'module_configs',
+    'module_directors',
+    'week_rules',
+    'participation_periods',
+    'week_submissions',
+    'daily_tasks',
+    'weekly_snapshots',
+    'weekly_reflections',
+    'weekly_followups',
+    'lock_overrides',
+    'notification_logs',
+  ]
+  const read = () => Object.fromEntries(tables.map((t) => [t, db.all('select * from ' + t)]))
   const old = read()
-  expect(old[8]).toHaveLength(1)
+  expect(old.weekly_snapshots).toHaveLength(1)
+  // v6 adds only these empty fields to the complete v5 review rows.
+  for (const r of old.weekly_reflections) r.discoveries = ''
+  for (const r of old.weekly_followups)
+    Object.assign(r, {
+      observation: '',
+      appreciation: '',
+      question: '',
+      suggestedNextStep: '',
+      nextCheckinDate: null,
+    })
   db.raw.exec('create table goal_outcomes (x integer)')
   expect(() => migrate(db, f.now)).toThrow()
   expect(db.raw.pragma('user_version', { simple: true })).toBe(5)

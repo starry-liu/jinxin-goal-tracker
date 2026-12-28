@@ -177,3 +177,61 @@ INSERT INTO legacy_snapshot_goal_map
 SELECT snapshot_id,level,local_id,first_rev,last_rev,
        n+row_number() OVER (ORDER BY snapshot_id,level,first_rev,local_id)
 FROM additions CROSS JOIN ceiling;
+
+ALTER TABLE weekly_reflections ADD COLUMN discoveries TEXT NOT NULL DEFAULT '' CHECK(length(discoveries)<=1000);
+ALTER TABLE weekly_followups ADD COLUMN observation TEXT NOT NULL DEFAULT '' CHECK(length(observation)<=1000);
+ALTER TABLE weekly_followups ADD COLUMN appreciation TEXT NOT NULL DEFAULT '' CHECK(length(appreciation)<=1000);
+ALTER TABLE weekly_followups ADD COLUMN question TEXT NOT NULL DEFAULT '' CHECK(length(question)<=1000);
+ALTER TABLE weekly_followups ADD COLUMN suggested_next_step TEXT NOT NULL DEFAULT '' CHECK(length(suggested_next_step)<=1000);
+ALTER TABLE weekly_followups ADD COLUMN next_checkin_date TEXT CHECK(next_checkin_date IS date(next_checkin_date));
+
+CREATE TABLE partner_pairs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, term_id INTEGER NOT NULL REFERENCES terms(id),
+ inviter_id INTEGER NOT NULL REFERENCES users(id), invitee_id INTEGER NOT NULL REFERENCES users(id),
+ coordinator_id INTEGER REFERENCES users(id), inviter_accepted_at TEXT, invitee_accepted_at TEXT,
+ status TEXT NOT NULL CHECK(status IN ('PENDING','ACTIVE','DECLINED','WITHDRAWN','ENDED')),
+ activated_at TEXT, ended_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),
+ CHECK(inviter_id<>invitee_id),
+ CHECK(status<>'ACTIVE' OR (inviter_accepted_at IS NOT NULL AND invitee_accepted_at IS NOT NULL AND activated_at IS NOT NULL AND ended_at IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX pair_open ON partner_pairs(term_id,min(inviter_id,invitee_id),max(inviter_id,invitee_id)) WHERE status IN ('ACTIVE','PENDING');
+CREATE INDEX pair_status ON partner_pairs(term_id,status);
+CREATE TRIGGER pair_unique_insert BEFORE INSERT ON partner_pairs
+ WHEN NEW.status='ACTIVE' AND EXISTS(SELECT 1 FROM partner_pairs WHERE term_id=NEW.term_id
+ AND status='ACTIVE' AND id<>NEW.id AND (inviter_id IN (NEW.inviter_id,NEW.invitee_id) OR invitee_id IN (NEW.inviter_id,NEW.invitee_id)))
+ BEGIN SELECT RAISE(ABORT,'partner already active'); END;
+CREATE TRIGGER pair_unique_update BEFORE UPDATE ON partner_pairs
+ WHEN NEW.status='ACTIVE' AND EXISTS(SELECT 1 FROM partner_pairs WHERE term_id=NEW.term_id
+ AND status='ACTIVE' AND id<>NEW.id AND (inviter_id IN (NEW.inviter_id,NEW.invitee_id) OR invitee_id IN (NEW.inviter_id,NEW.invitee_id)))
+ BEGIN SELECT RAISE(ABORT,'partner already active'); END;
+
+CREATE TABLE support_requests (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, term_id INTEGER NOT NULL REFERENCES terms(id),
+ requester_id INTEGER NOT NULL REFERENCES users(id), supporter_id INTEGER NOT NULL REFERENCES users(id),
+ module_code TEXT REFERENCES module_configs(module_code),
+ channel TEXT NOT NULL CHECK(channel IN ('PARTNER','DIRECTOR','COACH')),
+ pair_id INTEGER REFERENCES partner_pairs(id),
+ need_text TEXT NOT NULL CHECK(length(trim(need_text)) BETWEEN 1 AND 1000),
+ preferred_time TEXT NOT NULL DEFAULT '' CHECK(length(preferred_time)<=200),
+ status TEXT NOT NULL CHECK(status IN ('PENDING','RESPONDED','CLOSED','WITHDRAWN')),
+ response_kind TEXT CHECK(response_kind IN ('ASSIST','REPLY','DECLINE')),
+ response_text TEXT NOT NULL DEFAULT '' CHECK(length(response_text)<=1000),
+ viewed_at TEXT, responded_at TEXT, ended_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),
+ CHECK(requester_id<>supporter_id), CHECK((channel='PARTNER')=(pair_id IS NOT NULL)),
+ CHECK(status<>'RESPONDED' OR (response_kind IS NOT NULL AND responded_at IS NOT NULL))
+) STRICT;
+CREATE INDEX support_in ON support_requests(term_id,supporter_id,status);
+CREATE INDEX support_out ON support_requests(term_id,requester_id,status);
+
+CREATE TABLE team_moments (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,term_id INTEGER NOT NULL REFERENCES terms(id),
+ user_id INTEGER NOT NULL REFERENCES users(id),module_code TEXT REFERENCES module_configs(module_code),
+ kind TEXT NOT NULL CHECK(kind IN ('MOMENT','CONTRIBUTION')),
+ outcome_summary TEXT NOT NULL CHECK(length(trim(outcome_summary)) BETWEEN 1 AND 1000),
+ help_to_others TEXT NOT NULL DEFAULT '' CHECK(length(help_to_others)<=1000),
+ goal_json TEXT CHECK(goal_json IS NULL OR (module_code IS NOT NULL AND json_valid(goal_json))),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0), created_at TEXT NOT NULL,updated_at TEXT NOT NULL, withdrawn_at TEXT
+) STRICT;
+CREATE INDEX public_moments ON team_moments(term_id,id) WHERE withdrawn_at IS NULL;

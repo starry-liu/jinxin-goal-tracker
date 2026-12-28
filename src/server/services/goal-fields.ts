@@ -42,12 +42,18 @@ export function removed(level: GoalLocator['goalLevel'], periodKey: string, old:
 export type Removed = ReturnType<typeof removed>
 // Normalize copies only. New revisions already contain canonical IDs. Their
 // revision numbers lie outside the migration ranges, so they pass through.
-export function canonicalSnapshots(c: Ctx, s: GoalScope, rows: Row[]) {
+export function canonicalSnapshots(
+  c: Ctx,
+  s: Omit<GoalScope, 'userId'> & { userId?: number },
+  rows: Row[],
+) {
   const bySnapshot = new Map<number, Row[]>()
   for (const link of c.db.all(
     `select m.* from legacy_snapshot_goal_map m join weekly_snapshots w on w.id=m.snapshot_id
- where w.term_id=? and w.module_code=? and w.user_id=?`,
-    ...scopeKeys(s),
+ where w.term_id=? and w.module_code=?` + (s.userId === undefined ? '' : ' and w.user_id=?'),
+    s.termId,
+    s.moduleCode,
+    ...(s.userId === undefined ? [] : [s.userId]),
   )) {
     const list = bySnapshot.get(link.snapshotId) ?? []
     list.push(link)
