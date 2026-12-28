@@ -774,8 +774,12 @@ export interface ShareRequest extends GoalLocator {
   sharedWithPartner: boolean
   revision?: number
 }
-export type VisionWriteRequest = Pick<GrowthVisionDTO, 'termId' | 'revision'> &
-  Partial<Pick<GrowthVisionDTO, 'content' | 'sharedWithPartner' | 'shareRevision'>>
+export type VisionWriteRequest = { termId?: number } & (
+  | { revision: number; content: string; sharedWithPartner?: boolean; shareRevision?: number }
+  | ({ sharedWithPartner: boolean; content?: string } & (
+      { shareRevision: number; revision?: number } | { revision: number; shareRevision?: number }
+    ))
+)
 export interface OutcomeImpactDTO {
   goalIds: number[]
   outcomeConfirmationVersion: string

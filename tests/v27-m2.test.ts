@@ -655,7 +655,7 @@ test.each([
   expect(last.currentOutcome.shareRevision).toBe(current.currentOutcome.shareRevision + 1)
   await hidden()
 })
-test('P1-01 成长愿景撤权使旧窗口正文保存失效', async () => {
+test('P1-01 成长愿景撤权仅阻止过期授权，另一窗口仍可保存正文', async () => {
   const { f, token, b } = await paired()
   const path = '/growth-vision'
   const old = await f.put(path, { revision: 0, content: '原愿景', sharedWithPartner: true }, token)
@@ -670,6 +670,75 @@ test('P1-01 成长愿景撤权使旧窗口正文保存失效', async () => {
   ).toBe('VERSION_CONFLICT')
   expect((await f.get(shared, b.token)).growthVision).toBeNull()
   expect(revoked.shareRevision).toBe(old.shareRevision + 1)
+  expect(revoked.revision).toBe(old.revision)
+  const stale = { revision: old.revision, content: '新愿景文字', sharedWithPartner: true }
+  expect(await f.put(path, { ...stale, shareRevision: old.shareRevision }, token, 409)).toBe(
+    'VERSION_CONFLICT',
+  )
+  expect(await f.get(path, token)).toEqual(revoked)
+  const edited = await f.put(path, { revision: old.revision, content: stale.content }, token)
+  expect(edited).toMatchObject({
+    content: stale.content,
+    revision: old.revision + 1,
+    sharedWithPartner: false,
+    shareRevision: revoked.shareRevision,
+  })
+  expect((await f.get(shared, b.token)).growthVision).toBeNull()
+  expect(await f.put(path, { ...stale, revision: edited.revision }, token, 409)).toBe('VERSION_CONFLICT')
+  const latest = await f.get(path, token)
+  const granted = await f.put(
+    path,
+    { shareRevision: latest.shareRevision, sharedWithPartner: true },
+    token,
+  )
+  expect(granted).toMatchObject({
+    revision: edited.revision,
+    sharedWithPartner: true,
+    shareRevision: latest.shareRevision + 1,
+  })
+  expect((await f.get(shared, b.token)).growthVision).toBe(edited.content)
+  const closed = await f.put(
+    path,
+    {
+      content: edited.content,
+      revision: old.revision,
+      shareRevision: granted.shareRevision,
+      sharedWithPartner: false,
+    },
+    token,
+  )
+  expect(closed).toMatchObject({
+    revision: edited.revision,
+    shareRevision: granted.shareRevision + 1,
+    sharedWithPartner: false,
+  })
+  expect(
+    await f.put(
+      path,
+      {
+        revision: old.revision,
+        content: '过期正文',
+        shareRevision: closed.shareRevision,
+        sharedWithPartner: true,
+      },
+      token,
+      409,
+    ),
+  ).toBe('VERSION_CONFLICT')
+  expect(await f.get(path, token)).toEqual(closed)
+})
+
+test('成长愿景可先授权，首份正文仍从版本 0 开始', async () => {
+  const { f, token } = await ready()
+  const path = '/growth-vision'
+  const granted = await f.put(path, { shareRevision: 0, sharedWithPartner: true }, token)
+  expect(granted).toMatchObject({ revision: 0, shareRevision: 1, content: '' })
+  expect(await f.put(path, { shareRevision: 0, sharedWithPartner: false }, token, 409)).toBe(
+    'VERSION_CONFLICT',
+  )
+  const saved = await f.put(path, { revision: 0, content: '我的愿景' }, token)
+  expect(saved).toMatchObject({ revision: 1, shareRevision: 1, sharedWithPartner: true })
+  expect(await f.put(path, { revision: 1, content: saved.content }, token)).toEqual(saved)
 })
 
 test('P1-01 快照独有的历史目标撤权后，重启仍拒绝旧授权版本', async () => {

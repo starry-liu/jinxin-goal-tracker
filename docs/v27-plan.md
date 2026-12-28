@@ -30,7 +30,7 @@ goal_outcomes 头、goal_outcome_revisions 追加流水和快照目标授权按 
 |GET、PUT /admin/brand|PUT 为 Partial<BrandDTO>，title 1–150 字，subtitle、slogan 各至多 500 字|BrandDTO，含 title、subtitle、slogan|
 |GET /terms/:termId/culture、PUT /admin/terms/:termId/culture|CultureWriteRequest，详见下文|CultureContext，含 brand、culture、journey|
 |GET /modules/:moduleCode/prompts、PUT /admin/modules/:moduleCode/prompts|PromptWriteRequest，可传 promptsEnabled、goalPrompt、criteriaPrompt、example|ModulePromptDTO，另含 moduleCode。无记录时按板块提供中性示例，关闭后前端隐藏提示|
-|GET、PUT /growth-vision|GET 可传 termId。PUT 传 revision、content 或 sharedWithPartner，修改共享时可附 shareRevision|GrowthVisionDTO 含 termId、userId、content、sharedWithPartner、revision、shareRevision、updatedAt。两个版本初始均为 0。每次保存递增 revision，授权变化还会递增 shareRevision。|
+|GET、PUT /growth-vision|GET 可传 termId。PUT 修改正文传 content 和 revision，切换共享传 sharedWithPartner 和 shareRevision，可合并提交|GrowthVisionDTO 含 termId、userId、content、sharedWithPartner、revision、shareRevision、updatedAt。两个版本初始均为 0。正文实际变化才校验并递增 revision，授权实际变化才校验并递增 shareRevision。|
 |GET /auth/bootstrap|可传 termId 选择已确认学期的文化，currentTerm 仍指当前|保留原字段，加 CultureContext，品牌独立于 systemTitle|
 |GET /today|本人当前学期|保留 TodayDTO 原字段，加 CultureContext、growthVision 与 commitments。每条承诺是含 moduleCode 和 OutcomePair 的本人 L1 GoalDTO。无当前学期时 term、culture、journey、growthVision 为 null，modules、commitments 为空数组，仍有 brand|
 
@@ -49,6 +49,8 @@ CultureDTO 用 termId 关联学期。termCode、teamNickname、partnerLabel 至�
 - 删除有关联记录的目标会返回 409 OUTCOME_CHANGE_CONFIRMATION_REQUIRED。data 含 goalIds、details（含层级、周期、原文、版本与结果摘要）、outcomeConfirmationVersion。核对全部影响后原请求加 confirmedGoalIds 和 outcomeConfirmationVersion 重交。合并请求中同号按明细区分层级，ID 列表去重。成果再变化需重新确认。若同时出现 TASK_CHANGE_CONFIRMATION_REQUIRED，保留任务确认参数，两类确认互不替代。总监历史修订预览另返回 outcomeConfirmation，执行时仍需 previewVersion 与 confirmedTaskIds。原周成绩仅由原有历史修订流程产生追加版本。
 
 ### 伙伴授权并发约定
+
+- 成长愿景支持先授权后填写，空正文初始版本为 0。只切换共享时可以省略正文版本，附带未变化的正文也不会推进正文版本。只更新正文时省略共享字段，保留最新授权。两项都变更时必须同时通过校验，否则返回 409 VERSION_CONFLICT 和最新愿景，两项都不写入。旧客户端仅带 revision 可首次授权或撤权，撤权后重新开启必须带最新 shareRevision。
 
 - 目标与成果各有独立的 `shareRevision`，初始为 0。工作台及 GET /outcomes 的目标用外层版本，成果用 `currentOutcome.shareRevision`。请勿混用两个版本，也不要从封存结果或历史流水读取当前授权。仅存于历史修订的目标同样有独立版本。
 - 只改正文时省略 `sharedWithPartner`，服务端保留当下授权和授权版本。L1/L2 正文版本不含授权字段。拆分及合并保存时，若要同时改变共享，在对应目标行内传 `sharedWithPartner` 与读取时的 `shareRevision`。PUT /outcomes 在请求顶层传这两项。实际改变授权时版本加一。只切换开关请用 PATCH /sharing。

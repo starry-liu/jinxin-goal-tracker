@@ -180,25 +180,36 @@ export function vision(c: Ctx, termId: number, b?: Row): GrowthVisionDTO {
   if (!b) return old
   activeTerm(c, termId)
   allowOnly(b, ['termId', 'revision', 'content', 'sharedWithPartner', 'shareRevision'])
-  check(b.revision === old.revision, 'VERSION_CONFLICT', 409, old)
+  check('content' in b || 'sharedWithPartner' in b)
+  const content = 'content' in b ? text(b.content) : old.content
+  const contentChanged = content !== old.content
   const sharedWithPartner = 'sharedWithPartner' in b ? bool(b.sharedWithPartner) : old.sharedWithPartner
-  const changed = sharedWithPartner !== old.sharedWithPartner
-  if (changed && b.shareRevision !== undefined)
-    check(b.shareRevision === old.shareRevision, 'VERSION_CONFLICT', 409, old)
+  const shareChanged = sharedWithPartner !== old.sharedWithPartner
+  if (contentChanged) check(b.revision === old.revision, 'VERSION_CONFLICT', 409, old)
+  if (shareChanged) {
+    // Legacy clients can grant once or revoke. Reopening always requires fresh consent.
+    const legacy =
+      b.shareRevision === undefined &&
+      b.revision !== undefined &&
+      (!sharedWithPartner || old.shareRevision === 0)
+    check(legacy || b.shareRevision === old.shareRevision, 'VERSION_CONFLICT', 409, old)
+  }
+  if (!contentChanged && !shareChanged) return old
   const next = {
     termId,
     userId,
-    revision: old.revision + 1,
+    revision: old.revision + Number(contentChanged),
     updatedAt: c.now,
-    content: 'content' in b ? text(b.content) : old.content,
+    content,
     sharedWithPartner,
-    shareRevision: old.shareRevision + Number(changed),
+    shareRevision: old.shareRevision + Number(shareChanged),
   }
   if (current) c.db.update('growth_visions', next, 'term_id=? and user_id=?', termId, userId)
   else c.db.insert('growth_visions', next)
   audit(c, 'VISION_UPDATED', 'user', userId, {
     termId,
     revision: next.revision,
+    shareRevision: next.shareRevision,
     sharedWithPartner: next.sharedWithPartner,
   })
   return next

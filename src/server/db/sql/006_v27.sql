@@ -32,7 +32,7 @@ CREATE TABLE growth_visions (
   content TEXT NOT NULL DEFAULT '',
   shared_with_partner INTEGER NOT NULL DEFAULT 0 CHECK(shared_with_partner IN (0,1)),
   share_revision INTEGER NOT NULL DEFAULT 0 CHECK(share_revision>=0),
-  revision INTEGER NOT NULL CHECK(revision>0),
+  revision INTEGER NOT NULL CHECK(revision>=0),
   updated_at TEXT NOT NULL,
   PRIMARY KEY(term_id,user_id)
 ) STRICT;
