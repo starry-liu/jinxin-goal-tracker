@@ -119,7 +119,10 @@ export const dots: Record<string, string> = {
   RED: 'bg-rose-500',
 }
 export const useSession = defineStore('session', () => {
-  const token = ref(sessionStorage.getItem('jwt') || ''),
+  const stored = localStorage.getItem('jwt') || sessionStorage.getItem('jwt')
+  if (stored) localStorage.setItem('jwt', stored)
+  sessionStorage.removeItem('jwt')
+  const token = ref(stored || ''),
     user = ref<User>(),
     modules = ref<Mod[]>([]),
     terms = ref<Term[]>([]),
@@ -187,6 +190,7 @@ export const useSession = defineStore('session', () => {
     messages.value = []
     token.value = ''
     user.value = undefined
+    localStorage.removeItem('jwt')
     sessionStorage.removeItem('jwt')
     modules.value = []
     terms.value = []
@@ -196,7 +200,7 @@ export const useSession = defineStore('session', () => {
   async function authenticate(path: string, data: object) {
     const result = await request<{ token: string }>('/auth' + path, 'POST', data)
     token.value = result.token
-    sessionStorage.setItem('jwt', token.value)
+    localStorage.setItem('jwt', token.value)
     await refresh()
   }
   return {

@@ -21,7 +21,7 @@ import LayerState from './LayerState.vue'
 import LockPanel from './LockPanel.vue'
 import WeekRow from './WeekRow.vue'
 import Empty from './Empty.vue'
-import Modal from './Modal.vue'
+import GoalListModal from './GoalListModal.vue'
 import Light from './Light.vue'
 import Unlock from './Unlock.vue'
 const route = useRoute(),
@@ -82,8 +82,7 @@ const editable = computed(
 )
 const warning = ref(false),
   records = ref(false),
-  correction = ref(false),
-  reason = ref('')
+  correction = ref(false)
 const future = computed(() =>
   editable.value.find((m) => m.canEdit && m.isFuture && m.yearMonth !== current.value),
 )
@@ -223,70 +222,32 @@ async function show(m: string, n: string) {
 }
 const owner = ref<Board['targetUser']>()
 const moduleCode = s.code
-const upper = ref(''),
-  termText = ref(''),
-  monthText = ref<Record<string, string>>({})
-const lines = (goals: GoalDTO[]) => goals.map((g) => g.content).join('\n')
-const originals = ref<Board['months']>([])
-const allowedTerm = computed(() =>
-  correction.value ? termLock.value?.canCorrect : termLock.value?.canEdit,
-)
-const allowedMonth = computed(() =>
-  correction.value ? monthLock(upper.value)?.canCorrect : monthLock(upper.value)?.canEdit,
-)
-function edit(m?: string, correct = false) {
-  if (!target.value) return
+const upper = ref<{ ym?: string; goals: GoalDTO[]; reference: GoalDTO[]; version: string }>()
+function edit(ym?: string, correct = false) {
+  const m = board.value?.months.find((x) =>
+    ym ? x.yearMonth === ym : active.value.some((w) => w.yearMonth === x.yearMonth),
+  )
+  if (!target.value || !m) return
   owner.value = { ...target.value }
   correction.value = correct
-  reason.value = ''
-  originals.value = editable.value.filter((x) =>
-    correct
-      ? termLock.value?.canCorrect || monthLock(x.yearMonth)?.canCorrect
-      : termLock.value?.canEdit || monthLock(x.yearMonth)?.canEdit,
-  )
-  if (!board.value) return
-  termText.value = lines(board.value.termGoals)
-  monthText.value = Object.fromEntries(editable.value.map((x) => [x.yearMonth, lines(x.monthGoals)]))
-  upper.value =
-    m ||
-    originals.value.find((x) => x.yearMonth === current.value)?.yearMonth ||
-    originals.value[0]?.yearMonth ||
-    ''
+  upper.value = {
+    ym,
+    goals: ym ? m.monthGoals : m.termGoals,
+    reference: m.termGoals,
+    version: ym ? m.monthGoalsVersion : m.termGoalsVersion,
+  }
 }
-function parse(text: string, old: GoalDTO[]) {
-  const items = text
-    .split('\n')
-    .map((x) => x.trim())
-    .filter(Boolean)
-  if (items.length > 5) throw Error('学期总目标与月目标各需 1~5 条')
-  return items.map((content, i) => ({ id: old[i]?.id, content }))
-}
-async function save() {
-  const m = originals.value.find((x) => x.yearMonth === upper.value)!
-  if (
-    (!allowedTerm.value && termText.value !== lines(m.termGoals)) ||
-    (!allowedMonth.value && monthText.value[m.yearMonth] !== lines(m.monthGoals))
-  )
-    throw Error('编辑期间权限已变化，本地内容仍保留，请先复制核对')
-  if (!allowedTerm.value && !allowedMonth.value) throw Error('权限已变更，输入已保留，请重新核对')
-  await request(base + '/upper-goals', 'PUT', {
-    termId,
-    yearMonth: m.yearMonth,
-    termGoalsVersion: m.termGoalsVersion,
-    monthGoalsVersion: m.monthGoalsVersion,
-    ...(correction.value ? { targetUserId: owner.value!.id, reason: reason.value.trim() } : {}),
-    termGoals: allowedTerm.value ? parse(termText.value, m.termGoals) : undefined,
-    monthGoals: allowedMonth.value ? parse(monthText.value[m.yearMonth], m.monthGoals) : undefined,
-  })
-  toast('已保存目标设定 · ' + m.yearMonth)
-  await load(owner.value!.id)
-}
+const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : termLock.value))
 </script>
 <template>
   <div v-if="unavailable" class="panel">
     原学员已不可操作，请重新选择 <RouterLink class="btn" to="/reports">返回总报表</RouterLink>
   </div>
-  <div v-show="!unavailable" class="space-y-3 fade-in" v-if="board && target && focus">
+  <div
+    v-show="!unavailable"
+    class="space-y-3 fade-in [overflow-wrap:anywhere]"
+    v-if="board && target && focus"
+  >
     <div
       class="bg-white rounded-xl border border-indigo-200/90 shadow-sm px-3.5 py-2.5 space-y-2"
       v-if="s.inspect"
@@ -511,9 +472,10 @@ async function save() {
         >
           <button
             class="px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold"
+            v-if="termLock?.canEdit"
             @click="edit()"
           >
-            ✎ 维护总目标 / 各月目标</button
+            ✎ 编辑学期总目标</button
           ><button
             v-if="future"
             class="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
@@ -635,7 +597,7 @@ async function save() {
               class="btn"
               @click="edit(m.yearMonth, true)"
             >
-              总监修改 / 补录月目标
+              总监修改 / 补录 {{ month(m.yearMonth) }}目标
             </button>
             <div class="flex flex-wrap items-center gap-1.5 flex-1">
               <span class="text-[11px] font-bold text-slate-600 shrink-0"
@@ -649,11 +611,11 @@ async function save() {
               <span class="text-xs text-slate-400 italic" v-if="!m.monthGoals.length"
                 >暂未设定 {{ month(m.yearMonth) }}目标</span
               ><button
-                v-if="m.canEdit"
+                v-if="monthLock(m.yearMonth)?.canEdit"
                 class="px-2 py-0.5 rounded border border-indigo-200 bg-white hover:bg-indigo-50 text-[11px] font-semibold text-indigo-700"
                 @click="edit(m.yearMonth)"
               >
-                ✎ {{ m.isFuture ? '提前设' + month(m.yearMonth) + '目标' : '修改月目标' }}
+                ✎ {{ (m.isFuture ? '提前设 ' : '编辑 ') + month(m.yearMonth) + '目标' }}
               </button>
             </div>
           </div>
@@ -683,7 +645,7 @@ async function save() {
         </div>
         <div v-if="expanded.includes(m.yearMonth)" class="overflow-x-auto">
           <table
-            class="w-full text-left border-collapse text-xs table-fixed min-w-[1060px]"
+            class="week-grid w-full text-left border-collapse text-xs table-fixed min-w-[1060px]"
             :style="{ minWidth: Math.max(1060, 260 + m.days.length * 150) + 'px' }"
           >
             <thead>
@@ -710,6 +672,7 @@ async function save() {
                 :days="m.days"
                 :self="self"
                 :month="m"
+                @upper="edit"
                 :pending="pending"
                 v-model:highlight="highlight"
                 @refresh="load(target.id)"
@@ -720,59 +683,26 @@ async function save() {
       </section>
     </div>
     <LockPanel v-if="records" :week="focus.rule" :users="[target]" read-only @close="records = false" />
-    <Modal
-      v-if="upper"
+    <GoalListModal
+      v-if="upper && owner"
+      :target="owner"
+      :level="upper.ym ? 'L2' : 'L1'"
+      :ym="upper.ym"
+      :lock="upperLock!"
+      :items="upper.goals"
+      :reference="upper.reference"
+      :version="upper.version"
+      :correct="correction"
       :invalid="
         unavailable ||
-        (correction && !s.director) ||
-        owner?.id !== target.id ||
+        owner.id !== target.id ||
         moduleCode !== s.code ||
-        termId !== s.termId
+        termId !== s.termId ||
+        !upperLock
       "
-      title="维护学期总目标 & 各月目标 (支持未到月份提前规划)"
-      :disabled="(!allowedTerm && !allowedMonth) || (correction && !reason)"
-      ok="保存目标设定"
-      :save="save"
-      @close="upper = ''"
-    >
-      <div v-if="correction" class="hint">
-        {{ owner?.displayName }} · {{ s.mod?.moduleName }} · 总监修改
-        <p>原学期目标 {{ lines(board.termGoals) }}</p>
-        <p>原月目标 {{ lines(board.monthGoals[upper] || []) }}</p>
-        <label>修改原因<input required class="field" v-model.trim="reason" /></label>
-      </div>
-      <div v-else class="hint">💡 可提前设定本学期未到月份目标。本次保存学期总目标和所选月份。</div>
-      <p v-if="!allowedTerm || !allowedMonth" class="text-xs text-amber-800">
-        仅可保存具备权限的层级。灰色目标为只读。
-      </p>
-      <label class="block"
-        >第一级：本学期总目标 (每行 1 条，需 1~5 条)<textarea
-          class="w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          rows="3"
-          v-model="termText"
-          :disabled="!allowedTerm"
-        />
-      </label>
-      <label class="block"
-        >第二级：选择目标月份
-        <select
-          class="text-xs font-semibold border border-indigo-300 rounded-md px-2 py-1 bg-white text-indigo-900"
-          v-model="upper"
-        >
-          <option v-for="m in originals" :key="m.yearMonth" :value="m.yearMonth">
-            {{ yearMonth(m.yearMonth) }} {{ m.isFuture ? '(未到月)' : '' }}
-          </option>
-        </select></label
-      >
-      <textarea
-        class="w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-        rows="3"
-        aria-label="月目标"
-        v-model="monthText[upper]"
-        :disabled="!allowedMonth"
-        placeholder="每行输入 1 条月度核心目标（需 1~5 条）..."
-      />
-    </Modal>
+      @close="upper = undefined"
+      @saved="load(target.id)"
+    />
     <Unlock
       v-if="unlock"
       :invalid="unavailable || !focus.permissions.canUnlock"
@@ -786,3 +716,45 @@ async function save() {
   <div v-else-if="loading" class="panel">正在读取工作台…</div>
   <Empty v-else-if="!unavailable" :text="error" />
 </template>
+<style>
+@media (max-width: 767px) {
+  .week-grid,
+  .week-grid tbody,
+  .week-grid tr,
+  .week-grid td {
+    display: block;
+    width: 100%;
+    min-width: 0 !important;
+    overflow-wrap: anywhere;
+  }
+  .week-grid thead {
+    display: none;
+  }
+  .week-grid tbody {
+    padding: 0.5rem;
+    background: #f1f5f9;
+  }
+  .week-grid tr {
+    border: 1px solid #cbd5e1;
+    border-radius: 0.75rem;
+    margin-bottom: 0.75rem;
+    overflow: hidden;
+  }
+  .week-grid td {
+    border-right: 0;
+    border-top: 1px solid #e2e8f0;
+    padding: 0.8rem;
+  }
+  .week-grid button {
+    white-space: normal;
+    max-width: 100%;
+  }
+  .week-grid input[type='checkbox'] {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  .week-grid [class*='text-[1'] {
+    font-size: 0.8rem;
+  }
+}
+</style>

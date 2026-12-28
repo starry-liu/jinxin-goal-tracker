@@ -1,0 +1,365 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { createApp } from '../dist/server/app.js'
+import { issueAdmin } from '../dist/server/db/migrate.js'
+
+const browser = await chromium.launch({
+  headless: true,
+  channel:
+    process.env.PLAYWRIGHT_CHANNEL || (existsSync(chromium.executablePath()) ? 'chromium' : 'chrome'),
+})
+
+try {
+  for (const width of [1440, 375]) await run(width)
+} finally {
+  await browser.close()
+}
+async function run(width) {
+  const dir = mkdtempSync(join(tmpdir(), 'lp-v26-'))
+  const now = Date.parse('2027-01-18T08:30:00+08:00')
+  const { app, db } = await createApp({
+    dir,
+    live: false,
+    clock: { now: () => now },
+    transport: async () => {
+      throw Error('unexpected send')
+    },
+  })
+  const viewport = { width, height: width === 375 ? 812 : 1000 }
+  const context = await browser.newContext({ viewport }),
+    errors = []
+  function watch(t) {
+    t.setDefaultTimeout(9000)
+    t.on('pageerror', (e) => errors.push(e.message))
+    t.on('console', (m) => {
+      if (m.type() === 'error' && !/Failed to load resource:.*(409|401|429|404)/.test(m.text()))
+        errors.push(m.text())
+    })
+    t.on('response', (r) => {
+      if (
+        r.status() >= 400 &&
+        !(
+          (r.status() === 409 && r.url().endsWith('/tasks')) ||
+          (r.status() === 429 && r.url().endsWith('/login')) ||
+          (r.status() === 401 && r.url().endsWith('/bootstrap')) ||
+          (r.status() === 404 && r.url().includes('career/panorama'))
+        )
+      )
+        errors.push(r.url() + ' ' + r.status())
+    })
+  }
+  context.on('page', watch)
+  const page = await context.newPage()
+  const panel = page.getByRole('dialog'),
+    row = page.locator('#week-2027-01-18')
+  const button = (name, root = page) =>
+    root.getByRole('button', { name, exact: typeof name === 'string' })
+  const click = (name, root) => button(name, root).click()
+  const save = async (name) => {
+    await click(name, panel)
+    await panel.waitFor({ state: 'hidden' })
+  }
+  const layout = async () =>
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  const pass = 'Browser-26!'
+  try {
+    const url = await app.listen({ host: '127.0.0.1', port: 0 })
+    const api = async (token, path, payload, method = 'POST') => {
+      const r = await app.inject({
+        url: '/api/v1' + path,
+        headers: { authorization: 'Bearer ' + token },
+        payload,
+        method,
+      })
+      assert.equal(r.statusCode, 200, path + r.body.slice(0, 90))
+      return r.json().data
+    }
+    const login = async (username, password) =>
+      (await api('', '/auth/login', { username, password })).token
+    const admin = (
+      await api(await login('admin', issueAdmin(db, now)), '/auth/change-password', {
+        newPassword: pass,
+      })
+    ).token
+    await api(
+      admin,
+      '/admin/terms',
+      { id: 1, startDate: '2027-01-18', endDate: '2027-02-14', isConfirmed: true, isCurrent: true },
+      'PUT',
+    )
+    async function member(username, extra = {}) {
+      const initial = 'Initial-260!'
+      const { id } = await api(admin, '/admin/users', {
+        username,
+        displayName: username,
+        password: initial,
+        ...extra,
+      })
+      const { token } = await api(await login(username, initial), '/auth/change-password', {
+        oldPassword: initial,
+        newPassword: pass,
+      })
+      return { id, token }
+    }
+    const alice = await member('Alice'),
+      director = await member('Director', { directorModules: ['career'] })
+    const go = (path) => page.goto(url + path)
+    console.log(width, '登录、限流与持久化')
+    await go('/login?redirect=/workbench')
+    const user = page.getByLabel('登录账号'),
+      pwd = page.getByLabel('密码', { exact: true })
+    for (const field of [user, pwd])
+      for (const [key, val] of Object.entries({
+        autocapitalize: 'none',
+        autocorrect: 'off',
+        spellcheck: 'false',
+      }))
+        assert.equal(await field.getAttribute(key), val)
+    await pwd.fill(' abc ')
+    await page.getByText(/检测到密码首尾/).waitFor()
+    await click('显示密码')
+    assert.equal(await pwd.getAttribute('type'), 'text')
+    await click('隐藏密码')
+    await user.fill('Alice')
+    await pwd.fill(pass)
+    await click('登录')
+    await row.waitFor()
+    assert(await page.evaluate(() => localStorage.jwt && !sessionStorage.jwt))
+    const other = await context.newPage()
+    await other.goto(url + '/workbench')
+    await other.locator('#week-2027-01-18').waitFor()
+    await other.close()
+    const writes = []
+    page.on('request', (r) => {
+      if (r.url().includes('/workbench/') && ['PUT', 'POST'].includes(r.method()))
+        writes.push([r.url(), r.postDataJSON()])
+    })
+    const paste = (el, text) =>
+      el.evaluate((input, text) => {
+        const clipboardData = new DataTransfer()
+        clipboardData.setData('text/plain', text)
+        input.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        )
+      }, text)
+    const long = '目标' + 'X'.repeat(90)
+    for (const [i, [btn, path, key]] of [
+      ['✎ 编辑学期总目标', '/term-goals', 'termGoals'],
+      ['✎ 编辑 1月目标', '/months/2027-01/goals', 'monthGoals'],
+      ['+ 添加本周目标', '/goals', 'weekGoals'],
+    ].entries()) {
+      console.log(width, key)
+      await click(btn, i === 2 ? row : page)
+      const inputs = panel.locator('input')
+      assert.equal(await panel.locator('select,textarea').count(), 0)
+      assert.equal(await inputs.count(), 1)
+      await inputs.first().fill(long + i)
+      await inputs.first().press('Enter')
+      await inputs.nth(1).waitFor()
+      assert(await inputs.nth(1).evaluate((e) => document.activeElement === e))
+      await paste(inputs.nth(1), key + '甲\n' + key + '乙')
+      assert.equal(await inputs.count(), 3)
+      assert.equal(writes.length, i)
+      await save('保存（共 3 条）')
+      await page
+        .getByText(key + '乙')
+        .first()
+        .waitFor()
+      assert(writes[i][0].endsWith(path))
+      assert.deepEqual(
+        Object.keys(writes[i][1]).sort(),
+        ['termId', key, i === 2 ? 'revision' : key + 'Version'].sort(),
+      )
+    }
+    await click('+ 编排周三行动', row)
+    await panel.locator('[data-day="2027-01-20"] input:focus').waitFor()
+    await save('取消')
+    await click('✎ 批量编排每日行动', row)
+    assert.equal(await panel.locator('section').count(), 5)
+    const input = panel.getByLabel('具体行动内容')
+    await input.first().fill('日课')
+    await input.first().press('Enter')
+    await paste(input.nth(1), '阅读\n' + long)
+    for (let i = 0; i < 2; i++) await button('⇄ 铺满其余天', panel).first().click()
+    assert.equal(await input.count(), 7)
+    await save('保存本周每日行动')
+    await row.getByText(/每日行动 5\/5天/).waitFor()
+    const list = writes[3][1].dailyTasks
+    assert(writes[3][0].endsWith('/tasks') && list.length === 7)
+    assert.equal(
+      new Set(
+        list
+          .filter((t) => t.content === '日课' && t.weekGoalId === list[0].weekGoalId)
+          .map((t) => t.taskDate),
+      ).size,
+      5,
+    )
+    await layout()
+    if (width === 375)
+      assert(
+        await row.evaluate(
+          (r) =>
+            getComputedStyle(r).display === 'block' &&
+            r.scrollWidth <= r.clientWidth &&
+            r.cells[2].offsetTop > r.cells[1].offsetTop,
+        ),
+      )
+    console.log(width, '过渡锁与同步')
+    db.insert('period_lock_rules', {
+      moduleCode: 'career',
+      termId: 1,
+      periodKey: '',
+      lockAt: now + 86400000,
+      isTransition: true,
+    })
+    const management = await browser.newPage({ viewport })
+    watch(management)
+    await management.goto(url + '/login')
+    await management.evaluate((t) => sessionStorage.setItem('jwt', t), admin)
+    await management.goto(url + '/admin?tab=modules')
+    await management.getByLabel(/一键清除全部过渡锁/).check()
+    assert(await management.evaluate(() => !!localStorage.jwt && !sessionStorage.jwt))
+    await management.getByLabel(/同步应用至当前/).check()
+    await management.getByLabel('计划截止时刻').fill('11:00')
+    await management.getByLabel('L3 时间').fill('11:00')
+    await click(/试算影响并保存/, management)
+    await management.getByText(/将清除旧版/).waitFor()
+    await management.getByText(/同步已有周.*2027-01-18/).waitFor()
+    await click(/确认保存并热更新/, management)
+    await management.getByRole('dialog').waitFor({ state: 'hidden' })
+    await management.close()
+    assert(!db.one('select 1 from period_lock_rules where is_transition=1'))
+    await page.reload()
+    await row.getByText(/个人截止.*11:00/).waitFor()
+    const read = () =>
+      api(alice.token, '/workbench/career?termId=1&weekStart=2027-01-18', undefined, 'GET')
+    const draft = await read()
+    assert.deepEqual(
+      draft.dailyTasks.map((t) => t.content),
+      list.map((t) => t.content),
+    )
+    assert.equal(draft.locks.L4.automaticAt, now + 9000000)
+    await click('✓ 正式提交', row)
+    await save('确认正式提交')
+    assert.deepEqual(writes[4][1], { termId: 1, revision: draft.revision })
+    const check = row.getByLabel('打卡任务 阅读')
+    await check.check()
+    await page.getByText('打卡成功').first().waitFor()
+    console.log(width, '确认与并发')
+    await click('编辑行动 阅读', row)
+    await input.nth(1).fill('本地阅读')
+    await click('保存本周每日行动', panel)
+    await button('确认清除并保存', panel).waitFor()
+    const concurrent = await context.newPage()
+    await concurrent.goto(url + '/workbench')
+    await click('编辑行动 阅读', concurrent)
+    await concurrent.getByLabel('具体行动内容').nth(1).fill('远端阅读')
+    await click('保存本周每日行动', concurrent)
+    await click('确认清除并保存', concurrent)
+    await concurrent.getByLabel('打卡任务 远端阅读').waitFor()
+    await concurrent.close()
+    await saveConflict()
+    async function saveConflict() {
+      await click('确认清除并保存', panel)
+      await panel.getByText(/VERSION_CONFLICT/).waitFor()
+      assert.equal(await input.nth(1).inputValue(), '本地阅读')
+      assert((await read()).dailyTasks.some((t) => t.content === '远端阅读' && !t.isCompleted))
+      await save('取消')
+    }
+    const override = {
+      termId: 1,
+      weekStart: '2027-01-18',
+      targetScope: 'USER',
+      targetUserId: alice.id,
+      levels: ['L4'],
+      reason: '关联保护',
+    }
+    await api(director.token, '/locks/career', { ...override, action: 'LOCKED' })
+    await page.reload()
+    await click('✎ 编辑本周目标', row)
+    assert(await button('删除第1条', panel).isDisabled())
+    await panel.getByText(/已关联每日行动且 L4 已锁/).waitFor()
+    await save('取消')
+    await api(director.token, '/locks/career', { ...override, action: 'DEFAULT' })
+    await go('/today')
+    await page
+      .getByText(/远端阅读/)
+      .first()
+      .waitFor()
+    await layout()
+    assert(
+      await page.evaluate(async () => {
+        await navigator.serviceWorker.ready
+        for (const name of await caches.keys())
+          if (
+            (await (await caches.open(name)).keys()).some((r) =>
+              new URL(r.url).pathname.startsWith('/api/'),
+            )
+          )
+            return false
+        return true
+      }),
+    )
+    await api(admin, '/admin/users/' + alice.id + '/reset-password', { newPassword: 'Reset-261!' })
+    await page.reload()
+    await user.waitFor()
+    assert(await page.evaluate(() => !localStorage.jwt && !sessionStorage.jwt))
+    for (let i = 0; i < 15; i++)
+      assert.equal(
+        (
+          await app.inject({
+            url: '/api/v1/auth/login',
+            method: 'POST',
+            payload: { username: 'locked', password: 'invalid' },
+          })
+        ).statusCode,
+        401,
+      )
+    await user.fill('locked')
+    await pwd.fill('invalid')
+    await click('登录')
+    const alert = page.getByRole('alert')
+    await alert.waitFor()
+    assert(await button('登录').isDisabled())
+    const before = await alert.innerText()
+    await page.waitForFunction((t) => document.querySelector('[role=alert]')?.innerText !== t, before)
+    const colleague = await context.newPage()
+    await colleague.goto(url + '/login')
+    await colleague.getByLabel('登录账号').fill('Director')
+    await colleague.getByLabel('密码', { exact: true }).fill(pass)
+    await click('登录', colleague)
+    await button('退出登录', colleague).waitFor()
+    await colleague.close()
+    await api(director.token, '/locks/career', {
+      termId: 1,
+      targetUserId: alice.id,
+      targetScope: 'USER',
+      levels: ['L1'],
+      action: 'LOCKED',
+      reason: '检查对象',
+    })
+    await go('/workbench?userId=' + alice.id)
+    await click(/总监修改 .*补录学期目标/)
+    const first = panel.locator('input').first()
+    await first.fill('原学员内容')
+    await panel.getByLabel(/修改原因/).fill('核对')
+    await api(admin, '/admin/users/' + alice.id, { status: 'DISABLED' }, 'PATCH')
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await panel.getByText(/原学员已不可操作/).waitFor()
+    assert.equal(await first.inputValue(), '原学员内容')
+    assert(await button(/保存（共/, panel).isDisabled())
+    await save('取消')
+    await click('退出登录')
+    await user.waitFor()
+    assert(await page.evaluate(() => !localStorage.jwt && !sessionStorage.jwt))
+    assert.deepEqual(errors, [])
+    console.log('PASS v26', width)
+  } finally {
+    await context.close()
+    await app.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  }
+}

@@ -50,7 +50,11 @@ try {
       ? { headless: true, channel: 'chromium' }
       : { channel: 'chrome' },
   )
-  console.log('Browser', process.env.PLAYWRIGHT_CHANNEL || browser.browserType().name(), browser.version())
+  console.log(
+    'Browser',
+    process.env.PLAYWRIGHT_CHANNEL || browser.browserType().name(),
+    browser.version(),
+  )
   for (const width of [1440, 375]) await verifyPhase2(browser, width)
   page = await browser.newPage({
     viewport: { width: 1440, height: 1000 },
@@ -83,7 +87,7 @@ try {
   }
   const fill = (label, value) =>
     page
-      .getByLabel(label, { exact: label === '月目标' })
+      .getByLabel(label, { exact: ['第一级：本学期总目标', '周目标内容', '月目标'].includes(label) })
       .first()
       .fill(value)
   const pass = 'Test-Initial-92',
@@ -382,26 +386,30 @@ try {
   await page.waitForURL(/workbench.*weekStart=2027-01-11/)
   await page.locator('#week-2027-01-11').waitFor()
   await page.evaluate(() => window.scrollTo(0, 0))
-  await click(/维护总目标/)
+  await click(/编辑学期总目标/)
   await fill('第一级：本学期总目标', '提升重点客户续约率')
+  await confirm('保存（共 1 条）')
+  await click(/编辑 1月目标/)
   await fill('月目标', '完成一月回访')
-  await confirm('保存目标设定')
+  await confirm('保存（共 1 条）')
   await click(/提前设未到月目标/)
   await fill('月目标', '完成二月报价')
-  await confirm('保存目标设定')
+  await confirm('保存（共 1 条）')
   await text(/完成二月报价/)
   const row = page.locator('#week-2027-01-11')
-  await btn('+ 周目标', row).click()
+  await btn('+ 添加本周目标', row).click()
   await fill('周目标内容', '确认本周回访计划')
-  await confirm('确认添加')
+  await confirm('保存（共 1 条）')
   for (const d of '一二三四五') {
-    await btn('+ 添周' + d + '任务', row).click()
-    await fill('具体行动内容', '回访客户' + d)
-    await confirm('添加行动项')
+    await btn('+ 编排周' + d + '行动', row).click()
+    await dialog
+      .getByLabel('具体行动内容')
+      .last()
+      .fill('回访客户' + d)
+    await confirm('保存本周每日行动')
     await text('回访客户' + d)
   }
-  await btn('保存草稿', row).click()
-  await confirm('保存草稿')
+  await text(/每日行动 5\/5天/)
   await btn('✓ 正式提交', row).click()
   await confirm('确认正式提交')
   const today = page.getByLabel('打卡任务 回访客户一')
@@ -421,7 +429,7 @@ try {
   }
   await click('编辑行动 回访客户一')
   await fill('具体行动内容', '回访客户一并登记')
-  await conflict('保存修改', 'TASK_CHANGE_CONFIRMATION_REQUIRED')
+  await conflict('保存本周每日行动', 'TASK_CHANGE_CONFIRMATION_REQUIRED')
   await confirm('确认清除并保存')
   const edited = page.getByLabel('打卡任务 回访客户一并登记')
   await edited.waitFor()
@@ -429,21 +437,21 @@ try {
   await edited.check()
   await text('打卡成功')
   await click('编辑行动 回访客户二')
-  await fill('具体行动内容', '需要保留的本地输入')
+  await dialog.getByLabel('具体行动内容').nth(1).fill('需要保留的本地输入')
   const second = await browser.newPage()
   second.on('pageerror', (e) => errors.push(e.message))
   await second.goto(base + '/workbench')
   await second.getByLabel('登录账号').fill('lin')
-  await second.getByLabel('密码').fill(fresh)
+  await second.getByLabel('密码', { exact: true }).fill(fresh)
   await btn('登录', second).click()
   await btn('编辑行动 回访客户二', second).click()
-  await second.getByLabel('具体行动内容').fill('第二个窗口更新')
-  await btn('保存修改', second).click()
+  await second.getByLabel('具体行动内容').nth(1).fill('第二个窗口更新')
+  await btn('保存本周每日行动', second).click()
   await second.getByText('第二个窗口更新', { exact: true }).waitFor()
   await second.close()
-  await conflict('保存修改', 'VERSION_CONFLICT')
+  await conflict('保存本周每日行动', 'VERSION_CONFLICT')
   await text(/VERSION_CONFLICT/)
-  assert.equal(await page.getByLabel('具体行动内容').inputValue(), '需要保留的本地输入')
+  assert.equal(await page.getByLabel('具体行动内容').nth(1).inputValue(), '需要保留的本地输入')
   await confirm('取消')
   await page.reload()
   await text('第二个窗口更新')
@@ -514,7 +522,7 @@ try {
   await text(/陈默 · 个人目标/)
   await page.keyboard.press('ArrowRight')
   await page.locator('.bg-indigo-950.text-white').waitFor()
-  assert.equal(await page.getByRole('button', { name: /维护总目标/ }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: /编辑学期总目标/ }).count(), 0)
   await shot('inspect')
   await page.keyboard.press('ArrowLeft')
   await text(/陈默 · 个人目标/)

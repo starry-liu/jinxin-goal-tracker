@@ -247,7 +247,7 @@ async function verify(width, gate) {
           body.taskIds.every((x) => x.startsWith('task:')),
       )
       await seen('整理方案', row(future))
-      const draft = await read(await page.evaluate(() => sessionStorage.getItem('jwt')), future)
+      const draft = await read(await page.evaluate(() => localStorage.getItem('jwt')), future)
       assert(
         !draft.submitted &&
           draft.dailyTasks.length === 5 &&
@@ -266,7 +266,7 @@ async function verify(width, gate) {
       for (const name of ['owner', 'coach', 'admin']) {
         console.log(width, name, '巡检、权限与评语')
         await login(name)
-        const auth = await page.evaluate(() => sessionStorage.getItem('jwt'))
+        const auth = await page.evaluate(() => localStorage.getItem('jwt'))
         await api(auth, '/today', undefined, 'GET', 403)
         assert.equal(await page.locator('a[href^="/today"]').count(), 0)
         const queue = page.getByLabel('待跟进异常名单')
@@ -367,7 +367,7 @@ async function verify(width, gate) {
     } else {
       await page.goto(base + '/login')
       async function enter(tab, auth, path) {
-        await tab.evaluate((jwt) => sessionStorage.setItem('jwt', jwt), auth)
+        await tab.evaluate((jwt) => localStorage.setItem('jwt', jwt), auth)
         await tab.goto(base + path)
       }
       const reviewUrl = week + current + '/review'

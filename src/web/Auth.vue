@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import InstallButton from './InstallButton.vue'
-import { ref, computed } from 'vue'
+import PasswordField from './PasswordField.vue'
+import axios from 'axios'
+import { ref, computed, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSession, problem } from './session'
 const s = useSession(),
@@ -19,8 +21,20 @@ const username = ref(''),
   again = ref(''),
   busy = ref(false),
   error = ref('')
+const left = ref(0)
+let timer: number
+onUnmounted(() => clearInterval(timer))
+function countdown(seconds: number) {
+  const end = Date.now() + seconds * 1000
+  function tick() {
+    left.value = Math.max(0, Math.ceil((end - Date.now()) / 1000))
+    if (!left.value) clearInterval(timer)
+  }
+  timer = window.setInterval(tick, 250)
+  tick()
+}
 async function submit() {
-  if (busy.value) return
+  if (busy.value || left.value) return
   error.value = ''
   if (!login.value && newPassword.value !== again.value) {
     error.value = '两次输入的新密码不一致'
@@ -40,7 +54,9 @@ async function submit() {
       s.user?.mustChangePassword ? { path: '/change-password', query: { redirect: target } } : target,
     )
   } catch (e) {
-    error.value = problem(e)
+    const r = axios.isAxiosError(e) ? e.response?.data : null
+    if (r?.code === 'RATE_LIMIT' && r.data?.retryAfterSeconds) countdown(r.data.retryAfterSeconds)
+    else error.value = problem(e)
   } finally {
     busy.value = false
   }
@@ -60,38 +76,24 @@ async function submit() {
         {{ login ? '登录' : s.user?.mustChangePassword ? '首次登录，请修改密码' : '修改密码' }}
       </h2>
       <label v-if="login" class="block"
-        >登录账号<input class="field" v-model="username" autocomplete="username" required
-      /></label>
-      <label v-if="!setup" class="block"
-        >{{ login ? '密码' : '原密码'
-        }}<input
+        >登录账号<input
           class="field"
-          type="password"
-          v-model="password"
-          autocomplete="current-password"
+          v-model="username"
+          autocomplete="username"
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck="false"
           required
       /></label>
-      <template v-if="!login"
-        ><label class="block"
-          >新密码<input
-            v-model="newPassword"
-            class="field"
-            type="password"
-            autocomplete="new-password"
-            minlength="8"
-            required
-            placeholder="至少 8 位，不能与原密码相同"
-        /></label>
-        <label class="block"
-          >确认新密码<input
-            class="field"
-            type="password"
-            v-model="again"
-            autocomplete="new-password"
-            required /></label
-      ></template>
+      <PasswordField v-if="!setup" v-model="password" :label="login ? '密码' : '原密码'" />
+      <PasswordField v-if="!login" v-model="newPassword" label="新密码" fresh />
+      <PasswordField v-if="!login" v-model="again" label="确认新密码" fresh />
+      <p v-if="left" role="alert" class="text-amber-800 text-xs">
+        登录尝试过于频繁，请在 {{ left >= 60 ? Math.floor(left / 60) + ' 分 ' : ''
+        }}{{ left % 60 }} 秒后重试
+      </p>
       <p role="alert" class="text-rose-600 text-xs" v-if="error">{{ error }}</p>
-      <button class="primary w-full py-2.5 text-sm" :disabled="busy">
+      <button class="primary w-full py-2.5 text-sm" :disabled="busy || left > 0">
         {{ login ? '登录' : '确认修改密码' }}
       </button>
       <button

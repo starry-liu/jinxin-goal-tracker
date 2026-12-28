@@ -24,13 +24,21 @@ type Rules = Mod &
     enableWeeklyNotify: boolean
   }
 type Preview = {
-  periodChanges: { periodKey: string; termId: number; before: number; after: number; pinned: boolean }[]
+  syncedWeeks: string[]
+  periodChanges: {
+    periodKey: string
+    termId: number
+    before: number
+    after: number
+    pinned: boolean
+    clearedTransition?: boolean
+  }[]
   retained: {
     termId: number
     weekStart: string
     weekLabel: string
     affectedCount: number
-    reason: 'SEALED' | 'WINDOW_OPEN' | 'HAS_PLAN'
+    reason: 'SEALED' | 'WINDOW_OPEN' | 'HAS_PLAN' | 'LOCK_PAST'
   }[]
   old: Rules
   currentWeek?: Week
@@ -63,7 +71,14 @@ const upper = [
   { label: 'L1 学期总目标', key: 'term' },
   { label: 'L2 月目标', key: 'month' },
 ] as const
-const retainedReasons = { SEALED: '已封存', WINDOW_OPEN: '已进入预填窗口', HAS_PLAN: '已有提前计划' }
+const clearTransitionLocks = ref(false),
+  syncUnsealedWeeks = ref(false)
+const retainedReasons = {
+  LOCK_PAST: '新封周时间已到',
+  SEALED: '已封存',
+  WINDOW_OPEN: '已进入预填窗口',
+  HAS_PLAN: '已有提前计划',
+}
 const alerts = {
   enableRemindNotify: '计划催填通知',
   enableDeadlineNotify: '截止锁定通报',
@@ -115,6 +130,7 @@ async function load(m: string) {
   try {
     const d = await request<NonNullable<typeof cfg.value>>(url + m)
     if (id !== seq) return
+    clearTransitionLocks.value = syncUnsealedWeeks.value = false
     cfg.value = d
     initial.value = Object.fromEntries(
       periods.value.map((k) => {
@@ -166,6 +182,8 @@ async function trial(extension = false) {
       }
     : {
         ...rules,
+        clearTransitionLocks: clearTransitionLocks.value,
+        syncUnsealedWeeks: syncUnsealedWeeks.value,
         termId: s.current?.id,
         termLockAt,
         monthLockOverrides,
@@ -309,6 +327,16 @@ async function save() {
             请在成员页先指派有效总监，锁控与补交由板块总监负责。
           </p>
           <strong class="text-sm">四级自动锁定 · 北京时间</strong>
+          <div
+            v-if="cfg.periodLocks.some((p) => p.isTransition && p.termId === s.current?.id)"
+            class="p-3 rounded-lg text-xs bg-amber-50 text-amber-900"
+          >
+            <p>发现旧版过渡锁，修改上方 L1/L2 默认时间也会自动清除对应过渡锁。</p>
+            <label
+              ><input type="checkbox" v-model="clearTransitionLocks" />
+              一键清除全部过渡锁（按上方设定自动锁定）</label
+            >
+          </div>
           <div class="grid gap-3 sm:grid-cols-2">
             <div v-for="item in upper" :key="item.key" class="bg-slate-50 rounded-lg p-3 text-xs">
               <b>{{ item.label }}</b>
@@ -483,7 +511,9 @@ async function save() {
         </div>
       </div>
       <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-[11px] text-slate-500">常规时间规则仅同步至尚未开放填报的周次。</span
+        <label class="text-xs text-indigo-800"
+          ><input type="checkbox" v-model="syncUnsealedWeeks" />
+          同步应用至当前未封存周及已有草稿周的时间节点（保留学员已填目标与任务）</label
         ><button
           class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm"
           :disabled="busy || code !== cfg.moduleCode"
@@ -560,6 +590,9 @@ async function save() {
           仅延期{{ preview.currentWeek?.weekLabel }}（周一
           {{ preview.currentWeek?.weekStart }}），保留入学豁免与更长的宽限。
         </p>
+        <p v-else-if="preview.syncedWeeks.length" class="text-amber-800">
+          同步将重算下列周的个人截止、锁定状态及按时成绩，保留已填目标与行动。
+        </p>
         <p v-else>常规规则不改写已开放周的截止时间。</p>
       </div>
       <table class="w-full text-xs text-left tabular-nums">
@@ -601,14 +634,26 @@ async function save() {
       <section class="text-xs space-y-2">
         <template v-if="!preview.deadlineAt">
           <h4 class="font-bold">学期与月锁 · 原值 → 新值</h4>
+          <p v-if="preview.syncedWeeks.length" class="hint">
+            同步已有周（周一） {{ preview.syncedWeeks.join('、') }}
+          </p>
           <p v-for="p in preview.periodChanges" :key="p.termId + p.periodKey">
             #{{ p.termId }} · {{ p.periodKey || '学期' }} {{ dateTime(p.before) }} →
-            {{ dateTime(p.after) }} {{ p.pinned ? '已锁，保留' : '' }}
+            {{ dateTime(p.after) }}
+            <b v-if="p.clearedTransition" class="text-amber-700"
+              >将清除旧版过渡锁{{ p.pinned ? '' : '并启用新自动锁时间' }}</b
+            >
+            {{ p.pinned ? '已锁，保留' : '' }}
           </p>
           <h4 class="font-bold">保留原规则 {{ preview.retained.length }} 周</h4>
           <p v-for="w in preview.retained" :key="w.termId + w.weekStart">
-            #{{ w.termId }} · {{ w.weekLabel }} {{ w.weekStart }} · {{ retainedReasons[w.reason] }} ·
-            {{ w.affectedCount }} 人
+            #{{ w.termId }} · {{ w.weekLabel }} {{ w.weekStart }} ·
+            {{
+              w.reason === 'HAS_PLAN' && preview.syncedWeeks.length
+                ? '已有计划与新规则不兼容'
+                : retainedReasons[w.reason]
+            }}
+            · {{ w.affectedCount }} 人
           </p></template
         >
         <h4 class="font-bold">本周名单 · 其中已解锁 {{ preview.counts.unlocked }} 人</h4>
