@@ -11,7 +11,7 @@ import {
   requiredDates,
 } from './participation.service.js'
 import { weekday, date } from './calendar.service.js'
-import { planWindow } from './window.js'
+import { planWindow, onTime, resetGrant, taskCoverage } from './window.js'
 type UpperLevel = 'term' | 'month'
 function readGoals(c: Ctx, t: number, m: string, u: number, ym: string, level: UpperLevel) {
   const month = level === 'month'
@@ -362,18 +362,20 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
         })
       : upper(c, w.termId, w.moduleCode, u, w.yearMonth)
   if (submit || (s.submittedAt && !goalsOnly)) {
+    const { hasTasks, missingDates } = taskCoverage(
+      dates,
+      new Set(tasks.map((t) => t.taskDate)),
+      w.requireDailyEachDay,
+    )
     const missing = [
       !up.termGoals.length && 'termGoals',
       !up.monthGoals.length && 'monthGoals',
       !goals.length && 'weekGoals',
-      !tasks.length && 'dailyTasks',
+      !hasTasks && 'dailyTasks',
     ].filter(Boolean)
-    const missingDates = w.requireDailyEachDay
-      ? dates.filter((d) => !tasks.some((x) => x.taskDate === d))
-      : []
     check(!missing.length && !missingDates.length, 'PLAN_INCOMPLETE', 400, { missing, missingDates })
   }
-  const late = behalf || mode === 'LATE_MAKEUP'
+  const late = !onTime(now, s.deadlineAt)
   if (submit) s.requiredDates = dates
   const submissionId = persist(
     c,
@@ -385,7 +387,8 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
           status: late ? 'LATE_SUBMITTED' : 'SUBMITTED',
           isLate: late,
           submittedAt: now,
-          structureLockAt: behalf || s.status === 'UNLOCKED' ? now : s.deadlineAt,
+          structureLockAt: late || s.unlockKind === 'ONBOARDING' ? now : s.deadlineAt,
+          ...(!late && s.unlockKind !== 'ONBOARDING' ? resetGrant : {}),
         }
       : {},
   )

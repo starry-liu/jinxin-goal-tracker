@@ -465,3 +465,277 @@ test('AUTH-01 成功登录不消耗 IP 额度，停用登录计入失败', async
   for (let i = 0; i < 105; i++) expect((await attempt(f, 'unknown' + i, ip)).statusCode).toBe(401)
   expect((await attempt(f, 'admin', ip, '', pass)).statusCode).toBe(429)
 })
+
+const warningSync = { syncUnsealedWeeks: true, dailyWarnLeadMinutes: 45 }
+const snapshotFor = (f: Awaited<ReturnType<typeof fixture>>, id: number) =>
+  f.db.one('select * from weekly_snapshots where week_start_date=? and user_id=?', start, id)
+test.each(['A', 'B-single', 'B-full'])(
+  'P0-01 %s 已交打卡在改截止或恢复账号后仍可封周和启动补偿',
+  async (path) => {
+    const { f, token: other } = await ready()
+    const full = path === 'B-full'
+    await f.config({ syncUnsealedWeeks: true, requireDailyEachDay: full })
+    f.set(start, '08:00')
+    await f.submit(other)
+    if (path === 'A') f.set(start, '21:30')
+    const { id, token } = await f.student('returning')
+    if (path === 'A') f.set(start, '21:35')
+    const x = await f.submit(
+      token,
+      start,
+      full ? {} : { dailyTasks: [{ taskDate: start, content: '完成的唯一任务' }] },
+    )
+    await f.toggle(token, x)
+    if (path !== 'A') {
+      f.set(plus(1), '08:00')
+      await f.patch('/admin/users/' + id, { status: 'DISABLED' })
+      f.advance(1000)
+      await f.patch('/admin/users/' + id, { status: 'ACTIVE' })
+    }
+    const cfg = path === 'A' ? { syncUnsealedWeeks: true, dailyCutoffTime: '21:00' } : warningSync
+    await f.config(cfg)
+    const saved = f.db.one(
+      'select * from week_submissions where user_id=? and week_start_date=?',
+      id,
+      start,
+    )!
+    expect(JSON.parse(saved.requiredDatesJson)).toEqual(x.submission.requiredDates)
+    f.set(plus(5), '00:01')
+    if (path !== 'B-full') await f.restart()
+    await f.get('/reports/career/panorama', other)
+    await f.get('/today', other)
+    await f.get(base + '/panorama', other)
+    await f.get('/admin/users')
+    expect(snapshotFor(f, id)).toMatchObject({
+      weekDoneTasks: 1,
+      weekTotalTasks: full ? 5 : 1,
+      weekProgress: full ? 20 : 100,
+      submissionFinalStatus: 'ON_TIME',
+    })
+    expect(f.db.all('select * from weekly_snapshots where week_start_date=?', start)).toHaveLength(2)
+  },
+)
+test('D1 提前截止即定稿，L3 与 L4 写入均拒绝', async () => {
+  const { f, token } = await ready()
+  f.set(start, '09:45')
+  const x = await f.submit(token)
+  f.set(start, '09:50')
+  await f.config({ syncUnsealedWeeks: true, planDeadlineTime: '09:30' })
+  const y = await f.read(token)
+  expect(y.submission).toMatchObject({
+    status: 'LATE_SUBMITTED',
+    structureLockAt: x.submission.submittedAt,
+  })
+  for (const l of ['L3', 'L4']) expect(y.locks[l].canEdit).toBe(false)
+  expect(await f.put(goals, { revision: y.revision, weekGoals: lines('覆盖') }, token, 409)).toBe(
+    'PLAN_LOCKED',
+  )
+  expect(await f.put(tasks, { revision: y.revision, dailyTasks: [] }, token, 409)).toBe('PLAN_LOCKED')
+})
+test.each(['12:00', '15:00'])('D2 补交许可重叠常规截止，%s 实时成绩与再同步一致', async (time) => {
+  const { f, token, id } = await ready()
+  f.set(start, '11:00')
+  await f.authorize({ termId: 1, moduleCode: 'career', weekStart: start, userId: id })
+  await f.config({ syncUnsealedWeeks: true, planDeadlineTime: '14:00' })
+  f.set(start, time)
+  const late = time === '15:00'
+  const expected = {
+    status: late ? 'LATE_SUBMITTED' : 'SUBMITTED',
+    isLate: late,
+    structureLockAt: late ? f.now : at(start, '14:00'),
+    ...(late ? {} : { unlockKind: 'NONE', unlockExpiresAt: null }),
+  }
+  expect((await f.submit(token)).submission).toMatchObject(expected)
+  f.set(start, '15:05')
+  for (let i = 0; i < 2; i++) {
+    if (i) await f.config(warningSync)
+    expect((await f.read(token)).submission).toMatchObject(expected)
+    expect((await f.get('/reports/career/panorama')).kpi.onTimeRate).toBe(late ? 0 : 100)
+  }
+})
+test.each([0, 1])('D3/D10 入学宽限第 %i 天提交保留个人按时截止及免做事实', async (n) => {
+  const { f } = await ready()
+  f.set(start, n ? '21:00' : '12:00')
+  const { id, token } = await f.student('newcomer')
+  const until = f.now + 86400000
+  f.set(plus(n), n ? '09:00' : '13:00')
+  const x = await f.submit(token)
+  await f.config(warningSync)
+  const y = await f.read(token)
+  expect(y.submission).toMatchObject({
+    status: 'SUBMITTED',
+    deadlineAt: until,
+    isLate: false,
+    requiredDates: x.submission.requiredDates,
+    structureLockAt: x.submission.structureLockAt,
+  })
+  expect(y.participation.requiredDates.includes(start)).toBe(!n)
+  f.set(plus(5), '00:01')
+  await f.restart()
+  expect(snapshotFor(f, id)?.submissionFinalStatus).toBe('ON_TIME')
+})
+test.each([true, false])('D5 严格模式新增缺项保护整周，原严格=%s', async (strict) => {
+  const { f, token } = await ready()
+  await f.config({
+    syncUnsealedWeeks: true,
+    requireDailyEachDay: strict,
+    activeWeekdays: strict ? [1, 2, 3, 4] : [1, 2, 3, 4, 5],
+  })
+  await f.submit(token, start, strict ? {} : { dailyTasks: [{ taskDate: start, content: '仅一天' }] })
+  const b = { syncUnsealedWeeks: true, activeWeekdays: [1, 2, 3, 4, 5], requireDailyEachDay: true }
+  const old = weeks(f.ctx, 1, 'career')[0]
+  const p = await f.post(mod + '/preview', b)
+  expect(p.retained).toContainEqual(expect.objectContaining({ weekStart: start, reason: 'HAS_PLAN' }))
+  await f.put(mod, { ...b, previewVersion: p.previewVersion })
+  expect(weeks(f.ctx, 1, 'career')[0]).toEqual(old)
+})
+test.each([-1, 0, 1])('D6 截止偏移 %i ms 按半开区间重判', async (offset) => {
+  const { f, token } = await ready()
+  f.set(start, '09:30')
+  f.advance(offset)
+  await f.submit(token)
+  f.set(start, '09:50')
+  await f.config({ syncUnsealedWeeks: true, planDeadlineTime: '09:30' })
+  expect((await f.read(token)).submission.isLate).toBe(offset >= 0)
+})
+test('D7 提前封周同步截断补交、手动开放与今日行动', async () => {
+  const { f, token, id, lock } = await setup()
+  f.set(plus(4), '20:00')
+  await lock('L4')
+  await f.authorize({
+    termId: 1,
+    userId: id,
+    moduleCode: 'career',
+    weekStart: start,
+    openLockedLevels: true,
+  })
+  await f.config({ syncUnsealedWeeks: true, weekLockTime: '22:30' })
+  const end = at(plus(4), '22:30')
+  expect((await f.read(token)).submission.unlockExpiresAt).toBe(end)
+  expect((await f.get('/today', token)).modules[0].nextDeadline.at).toBe(end)
+  expect(f.db.one("select expires_at from lock_overrides where level='L4'")?.expiresAt).toBe(end)
+})
+test.each(['PENDING', 'SUCCESS', 'UNKNOWN', 'SENDING', 'REVIEW'])(
+  'D8 旧日报 %s 跨截止不会提前或重复发送',
+  async (state) => {
+    const send = vi.fn(async () => 'SUCCESS' as const)
+    const f = await fixture(send)
+    await f.init()
+    const { token } = await f.student()
+    await f.config({ studentWebhookUrl: hook, enableDeadlineNotify: false, enableRemindNotify: false })
+    await f.term()
+    f.set(start, '22:01')
+    await f.get('/today', token)
+    const sql = "notify_type='DAILY_REPORT' and message_kind='MARKDOWN'"
+    expect(f.db.one('select status from notification_logs where ' + sql)?.status).toBe('PENDING')
+    if (state === 'SUCCESS') await f.scheduler.queue.drain()
+    else if (state !== 'PENDING') f.db.update('notification_logs', { status: state }, sql)
+    send.mockClear()
+    await f.config({ syncUnsealedWeeks: true, dailyCutoffTime: '23:00' })
+    await f.scheduler.queue.drain()
+    expect(send).not.toHaveBeenCalled()
+    expect(f.db.one('select status from notification_logs where ' + sql)?.status).toBe(
+      state === 'PENDING' ? 'SKIPPED' : state,
+    )
+    f.set(start, '23:01')
+    await f.get('/admin/users')
+    await f.scheduler.queue.drain()
+    expect(
+      f.db.all('select * from notification_logs where ' + sql + " and status='SUCCESS'"),
+    ).toHaveLength(['PENDING', 'SUCCESS'].includes(state) ? 1 : 0)
+  },
+)
+test('D9 新截止前试算跨截止保存冲突，重算投射真实锁与状态', async () => {
+  const { f, token } = await ready()
+  f.set(start, '09:20')
+  const b = { syncUnsealedWeeks: true, planDeadlineTime: '09:30' }
+  const p = await f.post(mod + '/preview', b)
+  expect(p.people[0]).toMatchObject({
+    status: 'DRAFT',
+    personalDeadlineAt: at(start, '09:30'),
+    locks: { L4: { locked: false, automaticAt: at(start, '09:30') } },
+  })
+  f.set(start, '09:40')
+  expect(await f.put(mod, { ...b, previewVersion: p.previewVersion }, f.token, 409)).toBe(
+    'VERSION_CONFLICT',
+  )
+  const next = await f.post(mod + '/preview', b)
+  expect(next.people[0]).toMatchObject({
+    status: 'LATE_LOCKED',
+    isLate: true,
+    submitted: false,
+    locks: { L4: { locked: true } },
+    blockedLevels: expect.arrayContaining(['L3', 'L4']),
+  })
+  await f.put(mod, { ...b, previewVersion: next.previewVersion })
+  const x = await f.read(token)
+  expect(x.submission.status).toBe(next.people[0].status)
+  expect(x.participation.requiredDates).toEqual(next.people[0].requiredDates)
+})
+test('D2 恢复账号在新常规截止前提交，清除 REACTIVATION 标记', async () => {
+  const { f, id } = await ready()
+  f.set(start, '11:00')
+  await f.patch('/admin/users/' + id, { status: 'DISABLED' })
+  f.advance(1000)
+  await f.patch('/admin/users/' + id, { status: 'ACTIVE' })
+  const token = await f.login('Alice', pass + '!')
+  await f.config({ syncUnsealedWeeks: true, planDeadlineTime: '14:00' })
+  expect((await f.read(token)).submission.unlockKind).toBe('REACTIVATION')
+  const x = await f.submit(token)
+  expect(x.submission).toMatchObject({
+    status: 'SUBMITTED',
+    isLate: false,
+    unlockKind: 'NONE',
+    structureLockAt: at(start, '14:00'),
+  })
+})
+test.each([-1, 0, 1])('D6 实时截止偏移 %i ms，无许可截止即拒绝', async (offset) => {
+  const { f, token } = await ready()
+  f.set(start, '10:00')
+  f.advance(offset)
+  if (offset < 0) expect((await f.submit(token)).submission.isLate).toBe(false)
+  else expect(await f.submit(token, start, {}, 409)).toBe('PLAN_LOCKED')
+})
+test('D8 移除执行日后，旧日报失败分片禁止重试，未发提醒失效', async () => {
+  const f = await fixture(async () => 'FAILED')
+  await f.init()
+  await f.student()
+  await f.config({ studentWebhookUrl: hook, enableDeadlineNotify: false, enableRemindNotify: false })
+  await f.term()
+  f.set(start, '22:01')
+  await f.get('/admin/users')
+  await f.scheduler.queue.drain()
+  const log = f.db.one(
+    "select * from notification_logs where notify_type='DAILY_REPORT' and status='FAILED'",
+  )!
+  await f.config({ syncUnsealedWeeks: true, activeWeekdays: [2, 3, 4, 5] })
+  expect(await f.post('/admin/notifications/' + log.id + '/retry', {}, f.token, 409)).toBe(
+    'NOT_RETRYABLE',
+  )
+  expect(
+    f.db.one(
+      "select * from notification_logs where notify_type='DAILY_REPORT' and message_kind='MENTION'",
+    ),
+  ).toMatchObject({ status: 'SKIPPED', invalidatedAt: f.now })
+})
+test('D9 已交单投射补交、结构锁和新应做日，预览不写库', async () => {
+  const { f, token } = await ready()
+  await f.config({ activeWeekdays: [1, 2, 3, 4], requireDailyEachDay: false, syncUnsealedWeeks: true })
+  f.set(start, '09:45')
+  const x = await f.submit(token)
+  const b = { syncUnsealedWeeks: true, activeWeekdays: [1, 2, 3, 4, 5], planDeadlineTime: '09:30' }
+  const p = await f.post(mod + '/preview', b)
+  expect(p.people[0]).toMatchObject({
+    status: 'LATE_SUBMITTED',
+    submitted: true,
+    isLate: true,
+    requiredDates: [0, 1, 2, 3, 4].map(plus),
+    locks: { L3: { locked: true }, L4: { locked: true } },
+  })
+  expect((await f.read(token)).submission).toEqual(x.submission)
+  await f.put(mod, { ...b, previewVersion: p.previewVersion })
+  expect((await f.read(token)).submission).toMatchObject({
+    isLate: true,
+    requiredDates: p.people[0].requiredDates,
+  })
+})

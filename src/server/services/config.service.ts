@@ -1,6 +1,6 @@
 import { syncPlan } from './rule-sync.service.js'
 import { directors, audit, check, flag, found, hash, id, str, iso, type Row, type Ctx } from '../core.js'
-import { periodTime, evaluate, missingLevels } from './layers.service.js'
+import { type RuleProjection, periodTime, evaluate, missingLevels } from './layers.service.js'
 import { at, add, calendar, schedule, monday, date } from './calendar.service.js'
 import {
   readSub,
@@ -404,44 +404,13 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
       })
     }
   }
-  const people =
-    w && !w.sealedAt && w.weekLockAt > now
-      ? roster(c, w)
-          .map((p) => {
-            const original = readSub(c, w, p.userId, p),
-              s = effective(original, now)
-            const projected =
-              extension && !s.submittedAt
-                ? {
-                    ...s,
-                    status:
-                      s.unlockKind === 'ONBOARDING' && s.status === 'UNLOCKED' ? s.status : 'DRAFT',
-                    deadlineAt: Math.max(deadline, s.unlockExpiresAt ?? 0),
-                  }
-                : s
-            const locks = evaluate(c, w, p.userId, projected)
-            const missing = missingLevels(c, w, p.userId, s)
-            const blockedLevels = s.submittedAt
-              ? []
-              : ([...missing, 'L3', 'L4'] as (keyof typeof locks)[]).filter(
-                  (l, i, a) => a.indexOf(l) === i && locks[l].locked,
-                )
-            return {
-              blockedLevels,
-              personalDeadlineAt: projected.deadlineAt,
-              locks,
-              userId: p.userId,
-              displayName: db.one('select display_name from users where id=?', p.userId)?.displayName,
-              status: s.status,
-              submitted: !!s.submittedAt,
-              deadlineAt: s.deadlineAt,
-              unlockExpiresAt: s.unlockExpiresAt,
-              exempt: s.isExempt,
-              revision: s.revision + Number(original.status !== s.status),
-            }
-          })
-          .filter((x) => !x.exempt)
-      : []
+  const projection: RuleProjection = {
+    weeks: new Map(),
+    submissions: new Map(),
+    periodLocks: new Map(
+      periodChanges.filter((x) => x.termId === current?.id).map((x) => [x.periodKey, x.after]),
+    ),
+  }
   const syncedWeeks: string[] = [],
     applySync: (() => void)[] = []
   const affected: Row[] = [],
@@ -469,6 +438,10 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
         else {
           affected.push(week)
           syncedWeeks.push(x.weekStart)
+          if (t.id === current?.id) {
+            projection.weeks.set(x.weekStart, plan.updated)
+            for (const [id, values] of plan.changes) projection.submissions.set(id, values)
+          }
           applySync.push(plan.apply)
         }
         continue
@@ -485,6 +458,62 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
       else if (next.isEnabled && !extension) affected.push(week)
     }
   }
+  const projectedWeek = w && projection.weeks.get(w.weekStart)
+  const people =
+    w && !w.sealedAt && w.weekLockAt > now
+      ? roster(c, w)
+          .map((p) => {
+            const original = readSub(c, w, p.userId, p),
+              s = effective(original, now)
+            const projected =
+              extension && !s.submittedAt
+                ? {
+                    ...s,
+                    status:
+                      s.unlockKind === 'ONBOARDING' && s.status === 'UNLOCKED' ? s.status : 'DRAFT',
+                    deadlineAt: Math.max(deadline, s.unlockExpiresAt ?? 0),
+                  }
+                : s
+            const rule = projectedWeek ?? w
+            const after = projectedWeek
+              ? effective(
+                  original.id
+                    ? deriveSubmission(rule, { ...original, ...projection.submissions.get(original.id) })
+                    : deriveSubmission(rule, undefined, p),
+                  now,
+                )
+              : s
+            const locks = evaluate(
+              c,
+              rule,
+              p.userId,
+              projectedWeek ? after : projected,
+              projectedWeek ? projection : undefined,
+            )
+            const missing = missingLevels(c, rule, p.userId, after)
+            const blockedLevels = s.submittedAt
+              ? []
+              : ([...missing, 'L3', 'L4'] as (keyof typeof locks)[]).filter(
+                  (l, i, a) => a.indexOf(l) === i && locks[l].locked,
+                )
+            return {
+              blockedLevels,
+              personalDeadlineAt: projectedWeek ? after.deadlineAt : projected.deadlineAt,
+              isLate: after.isLate,
+              requiredDates: after.requiredDates,
+              locks,
+              userId: p.userId,
+              displayName: db.one('select display_name from users where id=?', p.userId)?.displayName,
+              status: after.status,
+              submitted: !!after.submittedAt,
+              deadlineAt: after.deadlineAt,
+              unlockExpiresAt: after.unlockExpiresAt,
+              exempt: after.isExempt,
+              revision: s.revision + Number(original.status !== s.status),
+            }
+          })
+          .filter((x) => !x.exempt)
+      : []
   const counts = {
     submitted: people.filter((p) => p.submitted).length,
     missing: people.filter((p) => !p.submitted).length,

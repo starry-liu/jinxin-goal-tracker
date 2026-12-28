@@ -33,7 +33,12 @@ export function periodTime(ws: { weekStart: string; yearMonth: string }[], cfg: 
     cfg[prefix + 'Time'],
   )
 }
-export function policy(c: Ctx, ws: Week[], u: number) {
+export interface RuleProjection {
+  weeks: Map<string, Week>
+  submissions: Map<number, Row>
+  periodLocks: Map<string, number>
+}
+export function policy(c: Ctx, ws: Week[], u: number, projection?: RuleProjection) {
   const { db } = c,
     { termId: t, moduleCode: m } = ws[0],
     args = [t, m, u]
@@ -41,12 +46,17 @@ export function policy(c: Ctx, ws: Week[], u: number) {
   const scope = ' where term_id=? and module_code=?'
   const exact = db.all('select * from period_lock_rules' + scope, t, m)
   const overrides = db.all(
-    'select * from lock_overrides' +
-      scope +
-      ' and (user_id=? or user_id is null) order by user_id desc',
+    'select * from lock_overrides' + scope + ' and (user_id=? or user_id is null) order by user_id desc',
     ...args,
   )
   const plans = db.all('select * from week_submissions' + scope + ' and user_id=?', ...args)
+  if (projection) {
+    for (const plan of plans) Object.assign(plan, projection.submissions.get(plan.id))
+    for (const lock of overrides) {
+      const week = projection.weeks.get(lock.makeupWeek ?? lock.periodKey)
+      if (week && lock.expiresAt > week.weekLockAt) lock.expiresAt = week.weekLockAt
+    }
+  }
   const periods = db.all(
     'select * from participation_periods' + scope + ' and user_id=? order by starts_at',
     ...args,
@@ -65,7 +75,9 @@ export function policy(c: Ctx, ws: Week[], u: number) {
       ),
   )
   const upperTime = (key: string) =>
-    exact.find((x) => x.periodKey === key)?.lockAt ?? periodTime(ws, cfg, key)
+    projection?.periodLocks.get(key) ??
+    exact.find((x) => x.periodKey === key)?.lockAt ??
+    periodTime(ws, cfg, key)
   // L1/L2 exceptions belong to a term or month, regardless of the card used to edit it.
   const activePeriod = periods.find((p) => p.startsAt <= c.now && (!p.endsAt || p.endsAt > c.now))
   const candidates = ws
@@ -163,9 +175,9 @@ export function policy(c: Ctx, ws: Week[], u: number) {
     return result
   }
 }
-export function evaluate(c: Ctx, w: Week, u: number, s: Submission) {
-  const ws = weeks(c, w.termId, w.moduleCode)
-  return policy(c, ws, u)(found(ws.find((x) => x.weekStart === w.weekStart)), s)
+export function evaluate(c: Ctx, w: Week, u: number, s: Submission, projection?: RuleProjection) {
+  const ws = weeks(c, w.termId, w.moduleCode).map((x) => projection?.weeks.get(x.weekStart) ?? x)
+  return policy(c, ws, u, projection)(found(ws.find((x) => x.weekStart === w.weekStart)), s)
 }
 export function missingLevels(c: Ctx, w: Week, u: number, s: Submission) {
   const args = [w.termId, w.moduleCode, u],
@@ -179,8 +191,7 @@ export function missingLevels(c: Ctx, w: Week, u: number, s: Submission) {
         : l === 'L3'
           ? !c.db.one('select 1 from week_goals where submission_id=?', s.id ?? 0)
           : !dates.length ||
-            (w.requireDailyEachDay &&
-              s.requiredDates.some((d) => !dates.some((x) => x.taskDate === d))),
+            (w.requireDailyEachDay && s.requiredDates.some((d) => !dates.some((x) => x.taskDate === d))),
   )
 }
 export function setOverride(

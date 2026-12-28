@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { found, check, iso, hash, visible, setting, audit, type Ctx, type Row } from '../core.js'
 import type { Week, ClockProvider } from '../../shared/types.js'
 import { splitLines, webhook, type Transport, type Line } from './wecom.service.js'
-import { date, day } from './calendar.service.js'
+import { at, date, day } from './calendar.service.js'
 import { evaluate, missingLevels } from './layers.service.js'
 import { weeks, effective, roster, readSub } from './participation.service.js'
 import { eventDetail } from './logs.service.js'
@@ -66,17 +66,38 @@ export function eventLines(c: Ctx, w: Week, type: string, time: number) {
   }
   return lines
 }
+// One report per business day and channel. Parts of the same batch must still run.
+function otherDaily(
+  c: Ctx,
+  termId: number,
+  moduleCode: string,
+  weekStart: string,
+  channel: string,
+  time: number,
+  batch: string,
+) {
+  const start = at(date(time))
+  return c.db.one(
+    `select 1 from notification_logs where term_id=? and module_code=? and channel=?
+ and notify_type='DAILY_REPORT' and status in ('SUCCESS','SENDING','UNKNOWN','REVIEW')
+ and json_extract(payload_json,'$.weekStart')=? and json_extract(payload_json,'$.batch')<>?
+ and json_extract(payload_json,'$.time')>=? and json_extract(payload_json,'$.time')<? limit 1`,
+    termId,
+    moduleCode,
+    channel,
+    weekStart,
+    batch,
+    start,
+    start + day,
+  )
+}
 export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = false, test?: Row) {
   const { db, now } = c,
     cfg = found(db.one('select * from module_configs where module_code=?', w.moduleCode))
   if (!test && (!cfg.isEnabled || !cfg[switches[type]])) return []
   const missing = missed && type === 'DAILY_REPORT',
     skip = missed && type.startsWith('PLAN')
-  const lines = test
-    ? [{ text: '机器人连接测试' }]
-    : missing || skip
-      ? []
-      : eventLines(c, w, type, time)
+  const lines = test ? [{ text: '机器人连接测试' }] : missing || skip ? [] : eventLines(c, w, type, time)
   if (!test && !missed && !lines.length) return []
   const detail = eventDetail(
     type,
@@ -106,6 +127,11 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
     if (test && channel !== test.channel) continue
     const url = test?.url || hook(cfg, channel)
     if (!url || (!test && channel === channels[1] && url === cfg.studentWebhookUrl)) continue
+    if (
+      type === 'DAILY_REPORT' &&
+      otherDaily(c, w.termId, w.moduleCode, w.weekStart, channel, time, batch)
+    )
+      continue
     const robotRef = hash(webhook(url))
     const title =
       cfg.moduleName +
@@ -148,6 +174,7 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
         channel,
         messageKind,
         partNo,
+        ...(type === 'DAILY_REPORT' ? [w.revision] : []),
       ].join('|')
       if (db.one('select 1 from notification_logs where dedupe_key=?', dedupeKey)) return
       const payloadJson = JSON.stringify({
@@ -200,7 +227,7 @@ export function enqueue(c: Ctx, w: Week, type: string, time: number, missed = fa
   return ids
 }
 // Plan notices are meaningful only while their original rule and deadline still apply.
-function validEvent(c: Ctx, r: Row) {
+function validEvent(c: Ctx, r: Row, now = c.now) {
   if (r.invalidatedAt != null) return false
   if (r.notifyType === 'TEST') return true
   const p = JSON.parse(r.payloadJson)
@@ -211,6 +238,16 @@ function validEvent(c: Ctx, r: Row) {
     p.weekStart,
   )
   if (!w?.activatedAt) return false
+  if (r.notifyType === 'DAILY_REPORT') {
+    const rule = JSON.parse(w.ruleJson),
+      d = date(p.time)
+    return (
+      rule.dates.includes(d) &&
+      at(d, rule.dailyCutoffTime) === p.time &&
+      now >= p.time &&
+      !otherDaily(c, r.termId, r.moduleCode, p.weekStart, r.channel, p.time, p.batch)
+    )
+  }
   if (!r.notifyType.startsWith('PLAN')) return true
   return (
     w.isCurrent &&
@@ -261,7 +298,7 @@ export class Queue {
       this.custom.delete(r.id)
     }
     const url = p.custom ? this.custom.get(r.id) : hook(cfg, r.channel)
-    if (!validEvent(this.c, r)) return skip('原业务事件已失效')
+    if (!validEvent(this.c, r, now)) return skip('原业务事件已失效')
     if (!url || hash(url) !== r.robotRef || now >= r.expiresAt) return skip('地址已变化或已过期')
     if (
       r.notifyType !== 'TEST' &&
@@ -363,7 +400,7 @@ export class Queue {
         if (!item) continue
         const receipt = await this.transport(item.url, item.payload).catch(() => 'UNKNOWN' as const)
         const result = typeof receipt === 'string' ? receipt : receipt.result
-        const retry = result === 'TEMP' && r.retryCount < 3 && validEvent(this.c, r)
+        const retry = result === 'TEMP' && r.retryCount < 3 && validEvent(this.c, r, this.clock.now())
         const status = retry ? 'PENDING' : result === 'TEMP' ? 'FAILED' : result
         const time = this.clock.now()
         db.update(

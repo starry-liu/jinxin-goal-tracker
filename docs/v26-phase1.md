@@ -26,8 +26,11 @@ SQLite 保持 user_version 5，沿用 001～005。接口路径相对 `/api/v1`�
 管理员 POST `/admin/modules/:moduleCode/preview`，核对后 PUT `/admin/modules/:moduleCode`，传原请求及 previewVersion。冲突重新试算。两个可选布尔字段默认 false，均不用于 applyToCurrentWeek 周中延期。
 
 - 改动 termLock 或 monthLock 的 WeekNo、Day、Time 时，分别清除对应旧版过渡锁。clearTransitionLocks=true 可同时清理两层。periodChanges 逐项含 termId、periodKey、before、after、pinned、clearedTransition。空键为学期。已生效且需固定时原锁时刻保留，过渡标记退场。手工精确覆盖保留，显式设置 termLockAt、monthLockOverrides 需传 termId，null 表示清除，仍受既有已锁保护。
-- 默认保留 SEALED、WINDOW_OPEN、HAS_PLAN。启用板块显式传 syncUnsealedWeeks=true 后，按原适用学期范围同步已有未封周，包括已开放、有草稿或已交周。syncedWeeks 是纳入同步的周一列表，结合 affected 的 termId 定位。retained 原因含 SEALED（已封或到点）、LOCK_PAST（新封周时间已到）、HAS_PLAN（任务超出新执行日或已交单无有效日）。**任一学员触发护栏则整周保留**。
-- 同步按个人参与起点重算应做日，递增周单版本。未交单恢复正常草稿或按新截止锁定，更晚的有效宽限或补交窗口保留。已交单按原 submittedAt 与新截止重判按时或补交。四级正文、打卡和封存快照不变。旧待发催填与截止通知跳过，保存后调度热重载。保存后重新读取工作台和报表。
+- 默认保留 SEALED、WINDOW_OPEN、HAS_PLAN。启用板块显式传 syncUnsealedWeeks=true 后，按原适用学期范围同步已有未封周，包括已开放、有草稿或已交周。syncedWeeks 是纳入同步的周一列表，结合 affected 的 termId 定位。retained 原因含 SEALED（已封或到点）、LOCK_PAST（新封周时间已到）、HAS_PLAN（任一草稿或已交行动超出新执行日、已交时间晚于新封周、有效任务归零或严格模式下缺少应做日任务）。**任一学员触发护栏则整周保留**，预览和保存共用校验。
+- 当前周实际同步时，people 展示同步后的 personalDeadlineAt、status、submitted、isLate、requiredDates、locks 和 blockedLevels。previewVersion 绑定这些结果。跨过新截止等情况引起投射结果变化时，保存返回 409 VERSION_CONFLICT，需重新试算并确认。currentWeek 仍为原排期。
+- 已交单保留提交时确认的参与及免做日期。执行日变化时仅保留仍适用的原应做日，并纳入首次应做日之后新增的执行日。重新启用账号、调整日截止或预警时间均不重算已交单的历史参与起点。同步递增周单版本，四级正文、打卡和封存快照不变。
+- 实时和同步均以 `submittedAt < personalDeadlineAt` 为按时。入学宽限取个人原截止与新常规截止中较晚者，提交即定稿。人工或恢复许可与常规窗口重叠时，常规截止前提交按时并清除补交标记，结构锁落在常规截止。到点后仍在许可内提交算补交。重判补交的计划按原提交时刻立即定稿，独立手动开放仍有效。个人截止、结构锁、宽限、补交及对应手动开放均不越过新封周。
+- 保存后调度热重载，重新读取工作台和报表。旧待发催填及截止通知跳过。执行日被移除、日截止变化或尚未到新截止时，待发旧日报失效。出队和重试复核日期与截止。同学期、板块、周、业务日、渠道已有 SUCCESS、SENDING、UNKNOWN 或 REVIEW 的日报时不再生成第二批，同批分片及提醒仍按原顺序处理。
 
 ## 登录限流
 
