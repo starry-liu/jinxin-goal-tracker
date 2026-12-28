@@ -18,11 +18,30 @@ export function criteria(x: Row, old?: Row, owner = true): GoalCriteria {
     sharedWithPartner,
   }
 }
+// PATCH changes authorization independently of plan edits. Legacy forms without a
+// shareRevision may change the flag only if no PATCH intervened since the last save.
+export function savedShareRevision(input: Row, current?: Row, latest = current) {
+  const version = current?.shareRevision ?? 0
+  if (
+    !('sharedWithPartner' in input) ||
+    input.sharedWithPartner === (current?.sharedWithPartner ?? false)
+  )
+    return version
+  const expected =
+    input.shareRevision === undefined ? (current?.contentShareRevision ?? 0) : input.shareRevision
+  check(expected === version, 'VERSION_CONFLICT', 409, latest)
+  return version + 1
+}
+
+export function goalVersion(goals: Row[]) {
+  return hash(goals.map(({ sharedWithPartner, shareRevision, contentShareRevision, ...plan }) => plan))
+}
+
 export function prepareGoals(items: Row[], old: Row[], owner: boolean) {
   return items.map((x) => {
     const prev = old.find((g) => g.id === x.id)
     check(x.id == null || prev)
-    return { ...x, ...criteria(x, prev, owner) } as Row
+    return { ...x, ...criteria(x, prev, owner), shareRevision: savedShareRevision(x, prev) } as Row
   })
 }
 export function sameGoal(a: Row, b: Row) {

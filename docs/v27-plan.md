@@ -30,7 +30,7 @@ goal_outcomes 头、goal_outcome_revisions 追加流水和快照目标授权按 
 |GET、PUT /admin/brand|PUT 为 Partial<BrandDTO>，title 1–150 字，subtitle、slogan 各至多 500 字|BrandDTO，含 title、subtitle、slogan|
 |GET /terms/:termId/culture、PUT /admin/terms/:termId/culture|CultureWriteRequest，详见下文|CultureContext，含 brand、culture、journey|
 |GET /modules/:moduleCode/prompts、PUT /admin/modules/:moduleCode/prompts|PromptWriteRequest，可传 promptsEnabled、goalPrompt、criteriaPrompt、example|ModulePromptDTO，另含 moduleCode。无记录时按板块提供中性示例，关闭后前端隐藏提示|
-|GET、PUT /growth-vision|GET 可传 termId。PUT 传 revision、content 或 sharedWithPartner，建议明确传 termId|GrowthVisionDTO，含 termId、userId、content、sharedWithPartner、revision、updatedAt。初始空串、false、0、null|
+|GET、PUT /growth-vision|GET 可传 termId。PUT 传 revision、content 或 sharedWithPartner，修改共享时可附 shareRevision|GrowthVisionDTO 含 termId、userId、content、sharedWithPartner、revision、shareRevision、updatedAt。两个版本初始均为 0。每次保存递增 revision，授权变化还会递增 shareRevision。|
 |GET /auth/bootstrap|可传 termId 选择已确认学期的文化，currentTerm 仍指当前|保留原字段，加 CultureContext，品牌独立于 systemTitle|
 |GET /today|本人当前学期|保留 TodayDTO 原字段，加 CultureContext、growthVision 与 commitments。每条承诺是含 moduleCode 和 OutcomePair 的本人 L1 GoalDTO。无当前学期时 term、culture、journey、growthVision 为 null，modules、commitments 为空数组，仍有 brand|
 
@@ -44,9 +44,16 @@ CultureDTO 用 termId 关联学期。termCode、teamNickname、partnerLabel 至�
 - GET /panorama 和周详情在各级目标上增补标准及 OutcomePair。完整工作台只给授权对象加载成果，名单与报表不加载私人正文。按人、学期、板块批量取头、封存前最后一版与授权并建索引，不逐目标查询。提交前后都用原有计划版本，成果记录不参与计划版本散列。
 - GET /outcomes 可传 termId、userId（督导），返回 GoalOutcomeDTO[]。同时传三级定位字段则返回单条。已归档解绑记录查 GET /outcomes/history，带同一定位与用户，返回定位、goalDeletedAt 和按 revision 升序的 versions。仅凭数字 ID 不能定位。
 - PUT /outcomes 用 OutcomeWriteRequest，传定位、revision（初始 0）和至少一个观察字段。总监代录另传 targetUserId、非空 reason。返回定位与 OutcomePair。省略的字段沿用上一版。outcomeStatus 为 UNRECORDED / ACHIEVED / PARTIAL / NOT_YET / PENDING_CONFIRM。actualOutcome、evidenceNote、nextStepNote 各至多 5000 字，actualValue 是有限数值或 null，actualUnit 至多 50 字，occurredDate 和 reflectionWeekStart 为日期或 null。后者必须引用本人同学期同板块的已有复盘，不复制正文。本人可同传 sharedWithPartner。服务端写 recordedBy、recordedAt、authorRole（STUDENT / DIRECTOR）、goalContentSnapshot、revision、timing，头与流水在同一事务提交。
-- PATCH /sharing 仅传定位、termId、kind（GOAL 或 OUTCOME）、sharedWithPartner，OUTCOME 可附当前 revision。返回定位、kind、sharedWithPartner。此操作只改变授权、记审计，不制造新成果观察。计划已锁或本周已封也可操作，历史原件保持原值，当前展示优先读取实时授权。M1 任何共享开关均不直接开放伙伴读取。
+- PATCH /sharing 传定位、termId、kind（GOAL 或 OUTCOME）、sharedWithPartner，建议同时传 shareRevision，OUTCOME 可另附当前 revision。返回定位、kind、sharedWithPartner 与递增后的 shareRevision。计划已锁或本周已封也可操作。只更新授权并记审计，不改变计划版本、成果业务 revision、历史原件或成果流水。
 - OutcomePair 含 sealCutoffAt、currentOutcome、sealedOutcome。周取 week_rules.sealed_at，月/期须所属周全部封存才取其中最晚时点。未封时 sealedOutcome 为 null。记录时间不晚于截止或尚未封存时 timing 为 SEAL_TIME，严格晚于时为 POST_SEAL。按服务端录入时间判断，补录早期发生日期不影响结论。已封时使用最后一条截止内流水；从未记录返回 UNRECORDED、revision=0、actualValue=null、timing=null。打卡、灯色、定稿、统计分母与成果相互独立。
 - 删除有关联记录的目标会返回 409 OUTCOME_CHANGE_CONFIRMATION_REQUIRED。data 含 goalIds、details（含层级、周期、原文、版本与结果摘要）、outcomeConfirmationVersion。核对全部影响后原请求加 confirmedGoalIds 和 outcomeConfirmationVersion 重交。合并请求中同号按明细区分层级，ID 列表去重。成果再变化需重新确认。若同时出现 TASK_CHANGE_CONFIRMATION_REQUIRED，保留任务确认参数，两类确认互不替代。总监历史修订预览另返回 outcomeConfirmation，执行时仍需 previewVersion 与 confirmedTaskIds。原周成绩仅由原有历史修订流程产生追加版本。
+
+### 伙伴授权并发约定
+
+- 目标与成果各有独立的 `shareRevision`，初始为 0。工作台及 GET /outcomes 的目标用外层版本，成果用 `currentOutcome.shareRevision`。请勿混用两个版本，也不要从封存结果或历史流水读取当前授权。仅存于历史修订的目标同样有独立版本。
+- 只改正文时省略 `sharedWithPartner`，服务端保留当下授权和授权版本。L1/L2 正文版本不含授权字段。拆分及合并保存时，若要同时改变共享，在对应目标行内传 `sharedWithPartner` 与读取时的 `shareRevision`。PUT /outcomes 在请求顶层传这两项。实际改变授权时版本加一。只切换开关请用 PATCH /sharing。
+- PATCH 校验传入的授权版本。正文保存仅在请求改变授权时校验。冲突返回 409 VERSION_CONFLICT，data 含当前记录与最新授权。保留草稿并请本人核对，禁止自动用新版本重试旧开关。旧版 PATCH 不带版本仍按明确授权操作处理。
+- SQLite 006 在三个目标表、快照授权、成长愿景及成果头和流水中保存 share_revision。三个目标表和成果头另存 content_share_revision，记录上次保存该条正文时的授权版本。独立 PATCH 不更新该基线。旧版正文请求未带授权版本却要改变授权时，只有基线等于当前授权版本才可写入。
 
 ### 权限与异常
 

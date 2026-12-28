@@ -175,18 +175,24 @@ export function vision(c: Ctx, termId: number, b?: Row): GrowthVisionDTO {
     updatedAt: null,
     content: '',
     sharedWithPartner: false,
+    shareRevision: 0,
   }
   if (!b) return old
   activeTerm(c, termId)
-  allowOnly(b, ['termId', 'revision', 'content', 'sharedWithPartner'])
+  allowOnly(b, ['termId', 'revision', 'content', 'sharedWithPartner', 'shareRevision'])
   check(b.revision === old.revision, 'VERSION_CONFLICT', 409, old)
+  const sharedWithPartner = 'sharedWithPartner' in b ? bool(b.sharedWithPartner) : old.sharedWithPartner
+  const changed = sharedWithPartner !== old.sharedWithPartner
+  if (changed && b.shareRevision !== undefined)
+    check(b.shareRevision === old.shareRevision, 'VERSION_CONFLICT', 409, old)
   const next = {
     termId,
     userId,
     revision: old.revision + 1,
     updatedAt: c.now,
     content: 'content' in b ? text(b.content) : old.content,
-    sharedWithPartner: 'sharedWithPartner' in b ? bool(b.sharedWithPartner) : old.sharedWithPartner,
+    sharedWithPartner,
+    shareRevision: old.shareRevision + Number(changed),
   }
   if (current) c.db.update('growth_visions', next, 'term_id=? and user_id=?', termId, userId)
   else c.db.insert('growth_visions', next)

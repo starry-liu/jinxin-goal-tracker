@@ -25,6 +25,7 @@ import {
   locatorKeys,
   numberOrNull,
   scopeKeys,
+  savedShareRevision,
   type GoalScope,
 } from './goal-fields.js'
 import { ledger } from './ledger.service.js'
@@ -41,6 +42,7 @@ const empty: OutcomeDTO = {
   nextStepNote: '',
   reflectionWeekStart: null,
   sharedWithPartner: false,
+  shareRevision: 0,
   revision: 0,
   recordedAt: null,
   recordedBy: null,
@@ -73,16 +75,14 @@ export function outcomeIndex(c: Ctx, t: number, u: number, m?: string) {
   const shares = index('snapshot_goal_shares')
   return (moduleCode: string, ws: Week[], batch?: ReturnType<typeof loadLedger>) => {
     // Authorization is live even when the displayed goal came from frozen JSON.
-    const liveShares = new Map<string, boolean>()
+    const liveShares = new Map<string, Row>()
     if (batch) {
-      for (const g of batch.termGoals)
-        liveShares.set(key(moduleCode, 'L1', '', g.id), !!g.sharedWithPartner)
+      for (const g of batch.termGoals) liveShares.set(key(moduleCode, 'L1', '', g.id), g)
       for (const [month, up] of batch.upper)
-        for (const g of up.monthGoals)
-          liveShares.set(key(moduleCode, 'L2', month, g.id), !!g.sharedWithPartner)
+        for (const g of up.monthGoals) liveShares.set(key(moduleCode, 'L2', month, g.id), g)
       for (const sub of batch.submissions.get(u) ?? [])
         for (const g of batch.goals.get(sub.id) ?? [])
-          liveShares.set(key(moduleCode, 'L3', sub.weekStartDate, g.id), !!g.sharedWithPartner)
+          liveShares.set(key(moduleCode, 'L3', sub.weekStartDate, g.id), g)
     }
     const cutoffs = new Map<string, number | null>()
     for (const w of ws)
@@ -103,8 +103,9 @@ export function outcomeIndex(c: Ctx, t: number, u: number, m?: string) {
       for (const g of goals) {
         const k = key(moduleCode, level, period, g.id)
         Object.assign(g, criteria(g), pair(level, period, g.id))
-        g.sharedWithPartner =
-          liveShares.get(k) ?? shares.get(k)?.sharedWithPartner ?? (batch ? false : g.sharedWithPartner)
+        const grant = liveShares.get(k) ?? shares.get(k) ?? (batch ? undefined : g)
+        g.sharedWithPartner = grant?.sharedWithPartner ?? false
+        g.shareRevision = grant?.shareRevision ?? 0
       }
     }
     return { pair, decorate, archived: (k: string) => heads.get(k)?.goalDeletedAt != null }
@@ -207,7 +208,7 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
   for (const k of goals.keys()) if (archived(k)) goals.delete(k)
   function result(g: GoalLocator) {
     const item = found(goals.get(key(m, g.goalLevel, g.periodKey, g.goalId)))
-    const goal = {
+    const goal: GoalDTO = {
       id: g.goalId,
       content: item.content,
       sortOrder: 0,
@@ -219,6 +220,7 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
       ...g,
       content: item.content,
       sharedWithPartner: goal.sharedWithPartner,
+      shareRevision: goal.shareRevision,
       ...pair(g.goalLevel, g.periodKey, g.goalId),
     }
   }
@@ -246,25 +248,29 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
   const previous = observation(old)
   if (mode === 'share') {
     check(self, 'FORBIDDEN', 403)
-    allowOnly(b, [...address, 'kind', 'sharedWithPartner', 'revision'])
+    allowOnly(b, [...address, 'kind', 'sharedWithPartner', 'revision', 'shareRevision'])
     const sharedWithPartner = bool(b.sharedWithPartner)
+    check(b.kind === 'GOAL' || (b.kind === 'OUTCOME' && old))
+    const latest = b.kind === 'GOAL' ? result(g) : previous
+    if (b.shareRevision !== undefined)
+      check(b.shareRevision === latest.shareRevision, 'VERSION_CONFLICT', 409, latest)
+    const grant = { sharedWithPartner, shareRevision: latest.shareRevision! + 1 }
     if (b.kind === 'GOAL') {
       if (item.live) {
         const table =
           goalLevel === 'L1' ? 'term_goals' : goalLevel === 'L2' ? 'month_goals' : 'week_goals'
-        db.update(table, { sharedWithPartner }, 'id=?', goalId)
+        db.update(table, grant, 'id=?', goalId)
       } else if (
-        !db.update('snapshot_goal_shares', { sharedWithPartner, updatedAt: now }, goalWhere, ...args)
-          .changes
+        !db.update('snapshot_goal_shares', { ...grant, updatedAt: now }, goalWhere, ...args).changes
       )
-        db.insert('snapshot_goal_shares', { ...s, ...g, sharedWithPartner, updatedAt: now })
+        db.insert('snapshot_goal_shares', { ...s, ...g, ...grant, updatedAt: now })
     } else {
-      check(b.kind === 'OUTCOME' && old)
-      if (b.revision !== undefined) check(b.revision === old.revision, 'VERSION_CONFLICT', 409, previous)
-      db.update('goal_outcomes', { sharedWithPartner }, goalWhere, ...args)
+      if (b.revision !== undefined)
+        check(b.revision === previous.revision, 'VERSION_CONFLICT', 409, previous)
+      db.update('goal_outcomes', grant, goalWhere, ...args)
     }
-    audit(c, 'PARTNER_SHARING', 'user', u, { ...s, ...g, kind: b.kind, sharedWithPartner })
-    return { ...g, kind: b.kind, sharedWithPartner }
+    audit(c, 'PARTNER_SHARING', 'user', u, { ...s, ...g, kind: b.kind, ...grant })
+    return { ...g, kind: b.kind, ...grant }
   }
   allowOnly(b, [
     ...address,
@@ -280,6 +286,7 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
     'nextStepNote',
     'reflectionWeekStart',
     'sharedWithPartner',
+    'shareRevision',
   ])
   check(
     [
@@ -325,9 +332,11 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
     evidenceNote: text(value.evidenceNote),
     nextStepNote: text(value.nextStepNote),
     sharedWithPartner: bool(value.sharedWithPartner),
+    shareRevision: savedShareRevision(b, old, previous),
   }
-  if (old) db.update('goal_outcomes', data, goalWhere, ...args)
-  else db.insert('goal_outcomes', { ...s, ...g, ...data })
+  const head = { ...data, contentShareRevision: data.shareRevision }
+  if (old) db.update('goal_outcomes', head, goalWhere, ...args)
+  else db.insert('goal_outcomes', { ...s, ...g, ...head })
   db.insert('goal_outcome_revisions', { ...s, ...g, ...data })
   audit(c, self ? 'OUTCOME_RECORDED' : 'DIRECTOR_CORRECTION', 'user', u, {
     ...s,

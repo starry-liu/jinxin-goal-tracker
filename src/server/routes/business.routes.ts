@@ -489,7 +489,7 @@ export function businessRoutes(r: Register) {
         'content',
         'id',
         'clientId',
-        ...(field === 'dailyTasks' ? ['taskDate', 'weekGoalId'] : goalFields),
+        ...(field === 'dailyTasks' ? ['taskDate', 'weekGoalId'] : [...goalFields, 'shareRevision']),
       ]
       check(
         b[field].every(

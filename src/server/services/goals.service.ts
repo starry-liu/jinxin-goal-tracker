@@ -1,5 +1,6 @@
 import {
   criteria,
+  goalVersion,
   prepareGoals,
   sameGoal,
   removed,
@@ -21,19 +22,25 @@ import {
 import { weekday, date } from './calendar.service.js'
 import { planWindow, onTime, resetGrant, taskCoverage } from './window.js'
 type UpperLevel = 'term' | 'month'
+// Keep the legacy authorization baseline server-side, out of DTOs and snapshot JSON.
+function storedGoal(row: Row) {
+  return Object.defineProperty(row, 'contentShareRevision', { enumerable: false })
+}
 function readGoals(c: Ctx, t: number, m: string, u: number, ym: string, level: UpperLevel) {
   const month = level === 'month'
-  return c.db.all(
-    'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner from ' +
-      level +
-      '_goals where term_id=? and module_code=? and user_id=?' +
-      (month ? ' and year_month=?' : '') +
-      ' order by sort_order,id',
-    t,
-    m,
-    u,
-    ...(month ? [ym] : []),
-  )
+  return c.db
+    .all(
+      'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner,share_revision,content_share_revision from ' +
+        level +
+        '_goals where term_id=? and module_code=? and user_id=?' +
+        (month ? ' and year_month=?' : '') +
+        ' order by sort_order,id',
+      t,
+      m,
+      u,
+      ...(month ? [ym] : []),
+    )
+    .map(storedGoal)
 }
 export function upper(c: Ctx, t: number, m: string, u: number, ym: string) {
   const termGoals = readGoals(c, t, m, u, ym, 'term'),
@@ -41,18 +48,20 @@ export function upper(c: Ctx, t: number, m: string, u: number, ym: string) {
   return {
     termGoals,
     monthGoals,
-    termGoalsVersion: hash(termGoals),
-    monthGoalsVersion: hash(monthGoals),
+    termGoalsVersion: goalVersion(termGoals),
+    monthGoalsVersion: goalVersion(monthGoals),
   }
 }
 export function lower(c: Ctx, s: Submission) {
   const q = ' where submission_id=? order by sort_order,id'
   return {
-    weekGoals: c.db.all(
-      'select id,content,sort_order,success_criteria,target_value,target_unit,shared_with_partner from week_goals' +
-        q,
-      s.id || 0,
-    ),
+    weekGoals: c.db
+      .all(
+        'select id,content,sort_order,success_criteria,target_value,target_unit,shared_with_partner,share_revision,content_share_revision from week_goals' +
+          q,
+        s.id || 0,
+      )
+      .map(storedGoal),
     dailyTasks: c.db.all(
       'select id,content,sort_order,task_date,weekday,week_goal_id,is_completed,completed_at from daily_tasks' +
         q,
@@ -139,8 +148,8 @@ export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel, pending:
     const list = readGoals(c, t, m, u, ym, only)
     // Return only this level's data and fingerprint to split callers.
     return only === 'term'
-      ? { termGoals: list, termGoalsVersion: hash(list) }
-      : { yearMonth: ym, monthGoals: list, monthGoalsVersion: hash(list) }
+      ? { termGoals: list, termGoalsVersion: goalVersion(list) }
+      : { yearMonth: ym, monthGoals: list, monthGoalsVersion: goalVersion(list) }
   }
   const old = readScope()
   if (only) {
@@ -203,7 +212,14 @@ export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel, pending:
       )
     deleted.push(...removed(levelKey, month ? ym : '', previous, items))
     items.forEach((x, i) => {
-      const data = { ...criteria(x), content: x.content, sortOrder: i + 1, updatedAt: c.now }
+      const data = {
+        ...criteria(x),
+        shareRevision: x.shareRevision,
+        contentShareRevision: x.shareRevision,
+        content: x.content,
+        sortOrder: i + 1,
+        updatedAt: c.now,
+      }
       const sharingChanged =
         (previous.find((g) => g.id === x.id)?.sharedWithPartner ?? false) !== data.sharedWithPartner
       let goalId = x.id
@@ -447,12 +463,20 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
   )
   const refs = new Map<string, number>()
   goals.forEach((g, i) => {
-    const data = { ...criteria(g), content: g.content, sortOrder: i + 1, updatedAt: now }
+    const data = {
+      ...criteria(g),
+      shareRevision: g.shareRevision,
+      contentShareRevision: g.shareRevision,
+      content: g.content,
+      sortOrder: i + 1,
+      updatedAt: now,
+    }
     const sharingChanged =
       (old.weekGoals.find((x) => x.id === g.id)?.sharedWithPartner ?? false) !== data.sharedWithPartner
     if (g.id != null) {
-      check(old.weekGoals.some((x) => x.id === g.id))
-      if (changedGoals) db.update('week_goals', data, 'id=?', g.id)
+      const prev = old.weekGoals.find((x) => x.id === g.id)
+      check(prev)
+      if (!sameGoal(prev, g) || prev.sortOrder !== i + 1) db.update('week_goals', data, 'id=?', g.id)
     } else g.id = db.insert('week_goals', { submissionId, ...data, createdAt: now })
     if (sharingChanged)
       audit(c, 'PARTNER_SHARING', 'user', u, {

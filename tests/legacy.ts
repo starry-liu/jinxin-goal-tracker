@@ -25,7 +25,14 @@ export function rewindV5(db: Store) {
   ])
     db.raw.exec('ALTER TABLE weekly_followups DROP COLUMN ' + field)
   for (const base of ['term', 'month', 'week'])
-    for (const field of ['success_criteria', 'target_value', 'target_unit', 'shared_with_partner'])
+    for (const field of [
+      'content_share_revision',
+      'share_revision',
+      'success_criteria',
+      'target_value',
+      'target_unit',
+      'shared_with_partner',
+    ])
       db.raw.exec('ALTER TABLE ' + base + '_goals DROP COLUMN ' + field)
   db.raw.exec("delete from system_settings where key like 'brand_%'; pragma user_version=5")
 }

@@ -77,6 +77,7 @@ export interface TermDTO {
   switchedAt: number | null
 }
 export interface GoalDTO extends Partial<GoalCriteria>, Partial<OutcomePair> {
+  shareRevision?: number
   id: number
   content: string
   sortOrder: number
@@ -501,8 +502,13 @@ export interface SnapshotRevisionRequest extends OutcomeConfirmation {
   weekGoals?: GoalInput[]
   dailyTasks?: TaskInput[]
 }
-export type GoalInput = Partial<GoalCriteria> & { id?: number; clientId?: string; content: string }
-export type TaskInput = Omit<GoalInput, keyof GoalCriteria> & {
+export type GoalInput = Partial<GoalCriteria> & {
+  shareRevision?: number
+  id?: number
+  clientId?: string
+  content: string
+}
+export type TaskInput = Omit<GoalInput, keyof GoalCriteria | 'shareRevision'> & {
   taskDate: string
   weekGoalId?: number | null
   weekGoalClientId?: string
@@ -699,6 +705,7 @@ export interface ModulePromptDTO {
   example: string
 }
 export interface GrowthVisionDTO {
+  shareRevision: number
   termId: number
   userId: number
   content: string
@@ -740,12 +747,14 @@ export interface OutcomeFields {
   sharedWithPartner: boolean
 }
 export interface OutcomeWriteRequest extends GoalLocator, Partial<OutcomeFields> {
+  shareRevision?: number
   termId: number
   revision: number
   targetUserId?: number
   reason?: string
 }
 export interface OutcomeDTO extends OutcomeFields {
+  shareRevision: number
   revision: number
   recordedAt: number | null
   recordedBy: number | null
@@ -759,13 +768,14 @@ export interface OutcomePair {
   currentOutcome: OutcomeDTO
 }
 export interface ShareRequest extends GoalLocator {
+  shareRevision?: number
   termId: number
   kind: 'GOAL' | 'OUTCOME'
   sharedWithPartner: boolean
   revision?: number
 }
 export type VisionWriteRequest = Pick<GrowthVisionDTO, 'termId' | 'revision'> &
-  Partial<Pick<GrowthVisionDTO, 'content' | 'sharedWithPartner'>>
+  Partial<Pick<GrowthVisionDTO, 'content' | 'sharedWithPartner' | 'shareRevision'>>
 export interface OutcomeImpactDTO {
   goalIds: number[]
   outcomeConfirmationVersion: string
@@ -775,6 +785,7 @@ export interface OutcomeImpactDTO {
     })[]
 }
 export interface GoalOutcomeDTO extends GoalLocator, OutcomePair {
+  shareRevision: number
   termId: number
   moduleCode: string
   userId: number

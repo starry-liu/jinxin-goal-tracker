@@ -1,6 +1,6 @@
-import { canonicalSnapshots } from './goal-fields.js'
+import { canonicalSnapshots, goalVersion } from './goal-fields.js'
 import type { Ctx } from '../core.js'
-import { found, hash } from '../core.js'
+import { found } from '../core.js'
 import { weeks } from './participation.service.js'
 import type { ReviewSummaryDTO, GoalDTO, Task, TermDTO } from '../../shared/types.js'
 function group<T>(items: T[], key: (item: T) => number) {
@@ -83,7 +83,7 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
   const goals = group(
     target
       ? db.all<GoalDTO & { submissionId: number }>(
-          'select g.submission_id,g.id,g.content,g.sort_order,g.success_criteria,g.target_value,g.target_unit,g.shared_with_partner from week_goals g join week_submissions s on g.submission_id=s.id where s.term_id=? and s.module_code=? and s.user_id=? order by g.sort_order,g.id',
+          'select g.submission_id,g.id,g.content,g.sort_order,g.success_criteria,g.target_value,g.target_unit,g.shared_with_partner,g.share_revision from week_goals g join week_submissions s on g.submission_id=s.id where s.term_id=? and s.module_code=? and s.user_id=? order by g.sort_order,g.id',
           t,
           m,
           target,
@@ -94,7 +94,7 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
   const upperScope = ' where term_id=? and module_code=? and user_id=? order by sort_order,id'
   const termGoals = target
     ? db.all<GoalDTO>(
-        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner from term_goals' +
+        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner,share_revision from term_goals' +
           upperScope,
         t,
         m,
@@ -103,18 +103,21 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
     : []
   const monthly = target
     ? db.all<GoalDTO & { yearMonth: string }>(
-        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner,year_month from month_goals' +
+        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner,share_revision,year_month from month_goals' +
           upperScope,
         t,
         m,
         target,
       )
     : []
-  const termGoalsVersion = hash(termGoals)
+  const termGoalsVersion = goalVersion(termGoals)
   const upper = new Map(
     [...new Set(ws.map((w) => w.yearMonth))].map((ym) => {
       const monthGoals = monthly.filter((x) => x.yearMonth === ym).map(({ yearMonth, ...g }) => g)
-      return [ym, { termGoals, termGoalsVersion, monthGoals, monthGoalsVersion: hash(monthGoals) }]
+      return [
+        ym,
+        { termGoals, termGoalsVersion, monthGoals, monthGoalsVersion: goalVersion(monthGoals) },
+      ]
     }),
   )
   const enabled = !!db.one('select is_enabled from module_configs where module_code=?', m)?.isEnabled

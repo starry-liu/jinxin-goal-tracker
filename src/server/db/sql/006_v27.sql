@@ -31,6 +31,7 @@ CREATE TABLE growth_visions (
   user_id INTEGER NOT NULL REFERENCES users(id),
   content TEXT NOT NULL DEFAULT '',
   shared_with_partner INTEGER NOT NULL DEFAULT 0 CHECK(shared_with_partner IN (0,1)),
+  share_revision INTEGER NOT NULL DEFAULT 0 CHECK(share_revision>=0),
   revision INTEGER NOT NULL CHECK(revision>0),
   updated_at TEXT NOT NULL,
   PRIMARY KEY(term_id,user_id)
@@ -40,16 +41,22 @@ ALTER TABLE term_goals ADD COLUMN success_criteria TEXT NOT NULL DEFAULT '';
 ALTER TABLE term_goals ADD COLUMN target_value REAL;
 ALTER TABLE term_goals ADD COLUMN target_unit TEXT NOT NULL DEFAULT '';
 ALTER TABLE term_goals ADD COLUMN shared_with_partner INTEGER NOT NULL DEFAULT 0 CHECK(shared_with_partner IN (0,1));
+ALTER TABLE term_goals ADD COLUMN share_revision INTEGER NOT NULL DEFAULT 0 CHECK(share_revision>=0);
+ALTER TABLE term_goals ADD COLUMN content_share_revision INTEGER NOT NULL DEFAULT 0 CHECK(content_share_revision BETWEEN 0 AND share_revision);
 
 ALTER TABLE month_goals ADD COLUMN success_criteria TEXT NOT NULL DEFAULT '';
 ALTER TABLE month_goals ADD COLUMN target_value REAL;
 ALTER TABLE month_goals ADD COLUMN target_unit TEXT NOT NULL DEFAULT '';
 ALTER TABLE month_goals ADD COLUMN shared_with_partner INTEGER NOT NULL DEFAULT 0 CHECK(shared_with_partner IN (0,1));
+ALTER TABLE month_goals ADD COLUMN share_revision INTEGER NOT NULL DEFAULT 0 CHECK(share_revision>=0);
+ALTER TABLE month_goals ADD COLUMN content_share_revision INTEGER NOT NULL DEFAULT 0 CHECK(content_share_revision BETWEEN 0 AND share_revision);
 
 ALTER TABLE week_goals ADD COLUMN success_criteria TEXT NOT NULL DEFAULT '';
 ALTER TABLE week_goals ADD COLUMN target_value REAL;
 ALTER TABLE week_goals ADD COLUMN target_unit TEXT NOT NULL DEFAULT '';
 ALTER TABLE week_goals ADD COLUMN shared_with_partner INTEGER NOT NULL DEFAULT 0 CHECK(shared_with_partner IN (0,1));
+ALTER TABLE week_goals ADD COLUMN share_revision INTEGER NOT NULL DEFAULT 0 CHECK(share_revision>=0);
+ALTER TABLE week_goals ADD COLUMN content_share_revision INTEGER NOT NULL DEFAULT 0 CHECK(content_share_revision BETWEEN 0 AND share_revision);
 
 CREATE TABLE snapshot_goal_shares (
   term_id INTEGER NOT NULL REFERENCES terms(id),
@@ -62,6 +69,7 @@ CREATE TABLE snapshot_goal_shares (
     (goal_level='L3' AND date(period_key) IS period_key AND strftime('%w',period_key)='1')),
   goal_id INTEGER NOT NULL CHECK(goal_id>0),
   shared_with_partner INTEGER NOT NULL CHECK(shared_with_partner IN (0,1)),
+  share_revision INTEGER NOT NULL DEFAULT 0 CHECK(share_revision>=0),
   updated_at TEXT NOT NULL,
   PRIMARY KEY(term_id,module_code,user_id,goal_level,period_key,goal_id)
 ) STRICT;
@@ -85,6 +93,8 @@ CREATE TABLE goal_outcomes (
   next_step_note TEXT NOT NULL DEFAULT '',
   reflection_week_start TEXT,
   shared_with_partner INTEGER NOT NULL DEFAULT 0 CHECK(shared_with_partner IN (0,1)),
+  share_revision INTEGER NOT NULL DEFAULT 0 CHECK(share_revision>=0),
+  content_share_revision INTEGER NOT NULL DEFAULT 0 CHECK(content_share_revision BETWEEN 0 AND share_revision),
   recorded_at TEXT NOT NULL,
   recorded_by INTEGER NOT NULL REFERENCES users(id),
   author_role TEXT NOT NULL CHECK(author_role IN ('STUDENT','DIRECTOR')),
@@ -114,6 +124,7 @@ CREATE TABLE goal_outcome_revisions (
   next_step_note TEXT NOT NULL DEFAULT '',
   reflection_week_start TEXT,
   shared_with_partner INTEGER NOT NULL DEFAULT 0 CHECK(shared_with_partner IN (0,1)),
+  share_revision INTEGER NOT NULL DEFAULT 0 CHECK(share_revision>=0),
   recorded_at TEXT NOT NULL,
   recorded_by INTEGER NOT NULL REFERENCES users(id),
   author_role TEXT NOT NULL CHECK(author_role IN ('STUDENT','DIRECTOR')),

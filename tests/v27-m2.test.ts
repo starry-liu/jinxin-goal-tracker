@@ -513,3 +513,203 @@ test('M2 已关闭板块停止共享，发起、待回应与跨班访问即时�
   await f.post(support, { moduleCode: 'career', supporterId: id, needText: '帮助' }, b.token, 403)
   await f.get(shared + '?termId=9999', token, 404)
 })
+
+test.each([
+  ['L1', 'termGoals', '', base + '/term-goals'],
+  ['L2', 'monthGoals', '2027-01', base + '/months/2027-01/goals'],
+  ['L3', 'weekGoals', start, week + '/goals'],
+])('P1-01 %s 双窗口撤权、仅改正文、主动重授权与流水隔离', async (goalLevel, field, periodKey, url) => {
+  const { f, token, b } = await paired()
+  const x = await f.submit(token, start, {
+    [field]: [
+      { content: '原目标', sharedWithPartner: true, ...(goalLevel === 'L3' ? { clientId: 'g' } : {}) },
+    ],
+  })
+  const goal = x[field][0]
+  const locator = { goalLevel, periodKey, goalId: goal.id }
+  const first = (
+    await f.put(
+      outcomes,
+      { ...locator, revision: 0, actualOutcome: '原成果', sharedWithPartner: true },
+      token,
+    )
+  ).currentOutcome
+  const editGoal = (w: Row, auth: Row) => ({
+    ...(goalLevel === 'L3' ? { revision: w.revision } : { [field + 'Version']: w[field + 'Version'] }),
+    [field]: [{ id: goal.id, content: '新目标', ...auth }],
+  })
+  const editOutcome = { ...locator, revision: first.revision, actualOutcome: '新成果' }
+  const toggle = (kind: string, sharedWithPartner: boolean, shareRevision?: number, status = 200) =>
+    f.patch(base + '/sharing', { ...locator, kind, sharedWithPartner, shareRevision }, token, status)
+  const hidden = async () =>
+    expect(await f.get(shared, b.token)).toMatchObject({ goals: [], outcomes: [] })
+  const before = await f.get(shared, b.token)
+  expect(before.goals).toHaveLength(1)
+  expect(before.outcomes).toHaveLength(1)
+  const revoked = await toggle('GOAL', false)
+  const revokedResult = await toggle('OUTCOME', false, first.shareRevision)
+  await hidden()
+  for (const legacy of [true, false]) {
+    const stale = editGoal(x, {
+      sharedWithPartner: true,
+      ...(legacy ? {} : { shareRevision: goal.shareRevision }),
+    })
+    expect(await f.put(url, stale, token, 409)).toBe('VERSION_CONFLICT')
+    expect(
+      await f.put(
+        outcomes,
+        {
+          ...editOutcome,
+          sharedWithPartner: true,
+          ...(legacy ? {} : { shareRevision: first.shareRevision }),
+        },
+        token,
+        409,
+      ),
+    ).toBe('VERSION_CONFLICT')
+    const combined =
+      goalLevel === 'L3'
+        ? stale
+        : {
+            ...stale,
+            termId: 1,
+            yearMonth: '2027-01',
+            termGoalsVersion: x.termGoalsVersion,
+            monthGoalsVersion: x.monthGoalsVersion,
+          }
+    expect(await f.put(goalLevel === 'L3' ? week : base + '/upper-goals', combined, token, 409)).toBe(
+      'VERSION_CONFLICT',
+    )
+    await hidden()
+  }
+  expect(revoked.shareRevision).toBe(goal.shareRevision + 1)
+  expect(revokedResult.shareRevision).toBe(first.shareRevision + 1)
+  for (const grant of [revoked, revokedResult]) {
+    const res = await f.app.inject({
+      method: 'PATCH',
+      url: '/api/v1' + base + '/sharing',
+      headers: { authorization: 'Bearer ' + token },
+      payload: {
+        ...locator,
+        kind: grant.kind,
+        shareRevision: grant.shareRevision - 1,
+        sharedWithPartner: true,
+      },
+    })
+    expect(res.statusCode).toBe(409)
+    expect(res.json()).toMatchObject({
+      code: 'VERSION_CONFLICT',
+      data: { sharedWithPartner: false, shareRevision: grant.shareRevision },
+    })
+  }
+  const saved = await f.put(url, editGoal(x, {}), token)
+  expect(saved[field][0]).toMatchObject({
+    content: '新目标',
+    sharedWithPartner: false,
+    shareRevision: revoked.shareRevision,
+  })
+  const result = (await f.put(outcomes, editOutcome, token)).currentOutcome
+  expect(result).toMatchObject({
+    actualOutcome: '新成果',
+    sharedWithPartner: false,
+    shareRevision: revokedResult.shareRevision,
+  })
+  await hidden()
+  const history = () => f.db.all('select * from goal_outcome_revisions')
+  const log = history()
+  expect(log).toHaveLength(2)
+  for (const [grant, old] of [
+    [revoked, goal],
+    [revokedResult, first],
+  ]) {
+    expect(await toggle(grant.kind, true, old.shareRevision, 409)).toBe('VERSION_CONFLICT')
+    expect(await toggle(grant.kind, true, grant.shareRevision)).toMatchObject({
+      sharedWithPartner: true,
+      shareRevision: grant.shareRevision + 1,
+    })
+  }
+  expect(history()).toEqual(log)
+  expect(await f.get(shared, b.token)).toMatchObject({
+    goals: [{ content: '新目标' }],
+    outcomes: [{ actualOutcome: '新成果' }],
+  })
+  const fresh = await f.read(token)
+  const current = fresh[field][0]
+  const viaPut = await f.put(
+    url,
+    editGoal(fresh, { sharedWithPartner: false, shareRevision: current.shareRevision }),
+    token,
+  )
+  expect(viaPut[field][0].shareRevision).toBe(current.shareRevision + 1)
+  const last = await f.put(
+    outcomes,
+    {
+      ...editOutcome,
+      revision: result.revision,
+      actualOutcome: '再次记录',
+      sharedWithPartner: false,
+      shareRevision: current.currentOutcome.shareRevision,
+    },
+    token,
+  )
+  expect(last.currentOutcome.shareRevision).toBe(current.currentOutcome.shareRevision + 1)
+  await hidden()
+})
+test('P1-01 成长愿景撤权使旧窗口正文保存失效', async () => {
+  const { f, token, b } = await paired()
+  const path = '/growth-vision'
+  const old = await f.put(path, { revision: 0, content: '原愿景', sharedWithPartner: true }, token)
+  const revoked = await f.put(path, { revision: old.revision, sharedWithPartner: false }, token)
+  expect(
+    await f.put(
+      path,
+      { revision: old.revision, content: '旧窗口', sharedWithPartner: true },
+      token,
+      409,
+    ),
+  ).toBe('VERSION_CONFLICT')
+  expect((await f.get(shared, b.token)).growthVision).toBeNull()
+  expect(revoked.shareRevision).toBe(old.shareRevision + 1)
+})
+
+test('P1-01 快照独有的历史目标撤权后，重启仍拒绝旧授权版本', async () => {
+  const { f, token, b } = await paired()
+  const d = await f.student('Director', director)
+  await f.submit(token)
+  f.set(plus(5))
+  const w = await f.read(token)
+  const api = reports + '/snapshots/' + w.snapshotId + '/revisions'
+  const body = {
+    prevRevisionNo: 0,
+    reason: '补录历史',
+    weekGoals: [
+      ...w.weekGoals.map(({ id, content }: Row) => ({ id, content })),
+      { content: '历史独有' },
+    ],
+  }
+  const preview = await f.post(api + '/preview', body, d.token)
+  await f.post(api, { ...body, previewVersion: preview.previewVersion, confirmedTaskIds: [] }, d.token)
+  const read = async () => (await f.read(token)).weekGoals.find((g: Row) => g.content === '历史独有')
+  const g = await read()
+  expect(g.shareRevision).toBe(0)
+  const url = base + '/sharing'
+  const grant = {
+    kind: 'GOAL',
+    goalLevel: 'L3',
+    periodKey: start,
+    goalId: g.id,
+    sharedWithPartner: true,
+    shareRevision: 0,
+  }
+  await f.patch(url, grant, token)
+  const stale = { ...grant, shareRevision: 1 }
+  await f.patch(url, { ...stale, sharedWithPartner: false }, token)
+  await f.restart()
+  expect(await read()).toMatchObject({ shareRevision: 2, sharedWithPartner: false })
+  expect(await f.patch(url, stale, token, 409)).toBe('VERSION_CONFLICT')
+  expect((await f.get(shared, b.token)).goals).toEqual([])
+  expect((await f.get(outcomes, token)).find((r: Row) => r.content === '历史独有')).toMatchObject({
+    shareRevision: 2,
+    sharedWithPartner: false,
+  })
+})
