@@ -170,6 +170,8 @@ export function ledger<Full extends boolean = true>(
             : 'TODAY_OVERDUE'
     const requiredDates = participating ? s.requiredDates : []
     const editable = participating ? editableDates(w, s, now) : []
+    // Only onboarding drafts lose elapsed dates before confirmation. Never change scoring dates.
+    const linkDates = !submitted && !isSealed ? editable : requiredDates
     const daily = w.dates.map((taskDate): DailyDTO => {
       const items = valid.filter((x) => x.taskDate === taskDate),
         done = items.filter((x) => x.isCompleted).length
@@ -277,8 +279,8 @@ export function ledger<Full extends boolean = true>(
             weekGoals: linkActions(
               weekGoals,
               dailyTasks,
-              requiredDates,
-              participating,
+              linkDates,
+              participating && linkDates.length > 0,
               !!locks?.L4.canEdit && editable.length > 0,
             ),
             dailyTasks: dailyTasks.map((x: Task) => ({

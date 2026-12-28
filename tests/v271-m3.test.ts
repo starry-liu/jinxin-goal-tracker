@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest'
-import { ready, base, reports, start, plus } from './fixture'
+import { ready, plan, base, reports, start, plus } from './fixture'
 import type { Row } from '../src/server/core'
 type F = Awaited<ReturnType<typeof ready>>['f']
 const term = '/terms/1',
@@ -514,4 +514,113 @@ test('审计按班、操作者、日期和毫秒过滤，未知归属不推断�
     /私密内容|敏感复盘|私信|passwordHash|JWT|qyapi/,
   )
   await f.get(path, token, 403)
+})
+
+test.each([2, 4])('A3 宽限草稿跨日截止后仅关联剩余有效日，入班日偏移 %i', async (offset) => {
+  const { f } = await ready()
+  f.set(plus(offset), '14:00')
+  const { token } = await f.student('Onboarding')
+  const body = plan(await f.read(token))
+  body.weekGoals.push({ clientId: 'rest', content: '后续承诺' })
+  for (const task of body.dailyTasks.slice(1)) task.weekGoalClientId = 'rest'
+  const draft = await f.put(week, { ...body, saveUpper: true }, token)
+  expect(draft.weekGoals[0].effectiveTaskCount).toBe(1)
+  f.set(plus(offset), '22:01')
+  const remaining = offset === 2 ? [plus(3), plus(4)] : []
+  const current = await f.read(token)
+  expect(current.participation.editableDates).toEqual(remaining)
+  const today = await f.get('/today', token)
+  for (const list of [current.weekGoals, today.modules[0].weekCommitments]) {
+    expect(list[0]).toMatchObject({
+      effectiveTaskCount: 0,
+      needsActionPlan: offset === 2,
+      canArrangeAction: offset === 2,
+      actionLinkLabel: offset === 2 ? '尚未安排有效行动' : '未参与',
+    })
+    expect(list[1].effectiveTaskCount).toBe(remaining.length)
+  }
+  const payload = { revision: current.revision }
+  const confirmation = await f.confirmation(week + '/submit', payload, token, 'POST')
+  expect(confirmation.taskIds).toEqual([draft.dailyTasks[0].id])
+  expect((await f.read(token)).dailyTasks).toHaveLength(body.dailyTasks.length)
+  const result = await f.post(
+    week + '/submit',
+    {
+      ...payload,
+      confirmedTaskIds: confirmation.taskIds,
+      confirmationVersion: confirmation.confirmationVersion,
+    },
+    token,
+  )
+  expect(result.submission.isExempt).toBe(offset === 4)
+  expect(result.participation.requiredDates).toEqual(remaining)
+  if (offset === 2) {
+    expect(result.weekGoals[0].needsActionPlan).toBe(true)
+    expect(result.weekGoals[1].effectiveTaskCount).toBe(2)
+  }
+})
+
+test('A3 历程仅给实际翻到正文的受邀教练和伙伴登记首读，过滤、总结及重复查看不改写', async () => {
+  const { f, id, token } = await ready()
+  f.set(start, '08:00')
+  const coach = await f.student('Coach', { isCoach: true })
+  const buddy = await f.student('Buddy')
+  const pair = await f.post(pairs, { inviteeId: buddy.id }, token)
+  await f.patch(pairs + '/' + pair.id, { action: 'ACCEPT', revision: 1 }, buddy.token)
+  const send = (supporterId: number, needText: string) =>
+    f.post(support, { supporterId, needText, moduleCode: 'career' }, token)
+  const a = await send(coach.id, '第一条')
+  f.set(start, '08:01')
+  const b = await send(coach.id, '第二条')
+  const p = await send(buddy.id, '伙伴请求')
+  const read = async (x: Row) => f.get(support + '/' + x.id, token)
+  const path = timeline + '?userId=' + id
+  await f.get(summary + '?userId=' + id, coach.token)
+  await f.get(timeline, token)
+  for (const filter of ['type=COMMITMENT', 'moduleCode=family', 'weekStart=' + plus(7)])
+    expect((await f.get(path + '&' + filter, coach.token)).items).toEqual([])
+  for (const x of [a, b, p]) expect((await read(x)).viewedAt).toBeNull()
+  const url = path + '&type=SUPPORT&limit=1'
+  const first = await f.get(url, coach.token)
+  const initial = f.now
+  expect(first.items).toMatchObject([{ sourceId: b.id, summary: '第二条', viewedAt: initial }])
+  expect((await read(a)).viewedAt).toBeNull()
+  expect((await read(p)).viewedAt).toBeNull()
+  expect(await read(b)).toMatchObject({ viewedAt: initial, revision: 1 })
+  f.set(start, '08:02')
+  expect((await f.get(url + '&cursor=' + first.nextCursor, coach.token)).items).toMatchObject([
+    { sourceId: a.id, viewedAt: f.now },
+  ])
+  expect((await read(a)).viewedAt).toBe(f.now)
+  expect((await f.get(timeline + '?type=SUPPORT', buddy.token)).items).toMatchObject([
+    { sourceId: p.id, viewedAt: f.now },
+  ])
+  const partnerRead = f.now
+  f.set(start, '08:03')
+  expect((await f.get(url, coach.token)).items[0].viewedAt).toBe(initial)
+  await f.get(pairs + '/shared', buddy.token)
+  await f.get(support + '/' + b.id, coach.token)
+  expect(await read(p)).toMatchObject({ viewedAt: partnerRead, revision: 1 })
+  expect(await read(b)).toMatchObject({ viewedAt: initial, revision: 1 })
+})
+
+test('A3 同毫秒成果 11 版按数值倒序，每页三条不重不漏', async () => {
+  const { f, token } = await ready()
+  f.set(start, '08:00')
+  const g = key(await f.submit(token))
+  for (let revision = 0; revision < 11; revision++)
+    await f.put(
+      outcome,
+      { ...g, revision, outcomeStatus: 'PARTIAL', actualOutcome: '记录' + revision },
+      token,
+    )
+  const versions: number[] = []
+  let cursor = ''
+  do {
+    const page = await f.get(timeline + '?type=OUTCOME&limit=3&cursor=' + cursor, token)
+    versions.push(...page.items.map((x: Row) => x.revision))
+    expect(versions.length).toBeLessThanOrEqual(11)
+    cursor = page.nextCursor
+  } while (cursor)
+  expect(versions).toEqual([11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])
 })

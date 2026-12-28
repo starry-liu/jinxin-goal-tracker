@@ -2,7 +2,7 @@ import { check, id, found, type Ctx, type Row } from '../core.js'
 import { date, monday } from './calendar.service.js'
 import { validDate } from './culture.service.js'
 import { requireFeature, features } from './features.js'
-import { supportHistory } from './community.service.js'
+import { markSupportViewed, supportHistory } from './community.service.js'
 import { commitments, goalSummary } from './commitments.service.js'
 import { ledger } from './ledger.service.js'
 import { outcomeStatuses } from '../../shared/types.js'
@@ -81,7 +81,9 @@ export function growth(c: Ctx, t: number, b: Row, view: 'timeline' | 'summary') 
       sourceId,
       moduleCode,
       recordedAt,
-      sortKey: [type, moduleCode, sourceId, fields.revision ?? 0].join(':'),
+      sortKey: [type, moduleCode, sourceId, String(fields.revision ?? 0).padStart(16, '0')].join(
+        ':',
+      ),
       weekStart,
       yearMonth,
       periodKey: fields.periodKey ?? fields.weekStart ?? '',
@@ -211,6 +213,8 @@ export function growth(c: Ctx, t: number, b: Row, view: 'timeline' | 'summary') 
     add('SUPPORT', r.id, r.updatedAt, r.needText, {
       moduleCode: r.moduleCode,
       revision: r.revision,
+      supporterId: r.supporterId,
+      viewedAt: r.viewedAt,
       status: r.status,
       responseKind: r.responseKind,
       responseText: r.responseText,
@@ -233,7 +237,14 @@ export function growth(c: Ctx, t: number, b: Row, view: 'timeline' | 'summary') 
       y.recordedAt - x.recordedAt || (x.sortKey < y.sortKey ? 1 : x.sortKey > y.sortKey ? -1 : 0),
   )
   const base = { termId: t, userId: u }
-  if (view === 'timeline') return { ...base, ...page(items, b) }
+  if (view === 'timeline') {
+    const result = page(items, b)
+    markSupportViewed(
+      c,
+      result.items.filter((x) => x.type === 'SUPPORT'),
+    )
+    return { ...base, ...result }
+  }
   const latest = new Map<string, Row>()
   for (const x of items)
     if (

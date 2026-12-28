@@ -117,6 +117,20 @@ function network(c: Ctx, t: number) {
   }
 }
 
+// Call only after authorization and pagination, for responses containing the request body.
+export function markSupportViewed(c: Ctx, rows: Row[]) {
+  const unread = rows.filter((r) => r.supporterId === c.actor.id && r.viewedAt == null)
+  if (!unread.length) return
+  c.db.run(
+    `update support_requests set viewed_at=? where supporter_id=? and viewed_at is null
+      and id in (select value from json_each(?))`,
+    iso(c.now),
+    c.actor.id,
+    JSON.stringify(unread.map((r) => r.sourceId ?? r.id)),
+  )
+  for (const r of unread) r.viewedAt = c.now
+}
+
 // Reuse live role and pairing checks. Former students retain their own non-partner requests.
 export function supportHistory(c: Ctx, t: number, u: number) {
   const net = network(c, t)
@@ -248,16 +262,7 @@ function shared(c: Ctx, b: Row, pairId?: number) {
     403,
   )
   const requests = net.requests({ pairId: p.pairId })
-  if (requests.some((x) => x.supporterId === c.actor.id && x.viewedAt == null)) {
-    c.db.run(
-      'update support_requests set viewed_at=? where pair_id=? and supporter_id=? and viewed_at is null and id in (select value from json_each(?))',
-      iso(c.now),
-      p.pairId,
-      c.actor.id,
-      JSON.stringify(requests.map((x) => x.id)),
-    )
-    for (const x of requests) if (x.supporterId === c.actor.id && x.viewedAt == null) x.viewedAt = c.now
-  }
+  markSupportViewed(c, requests)
   const goals = [...net.members.get(p.id)!].flatMap((m) => commitments(c, t, m, p.id))
   return {
     partner: person(net.users.get(p.id)!),
@@ -308,10 +313,7 @@ function support(c: Ctx, b: Row, record?: number, read = false) {
   const invited = row.supporterId === u
   if (read) {
     allowOnly(b, ['termId'])
-    if (invited && row.viewedAt == null) {
-      db.update('support_requests', { viewedAt: now }, 'id=?', record)
-      row.viewedAt = now
-    }
+    markSupportViewed(c, [row])
     return row
   }
   const data: Row = { revision: version(row, b), updatedAt: now }
