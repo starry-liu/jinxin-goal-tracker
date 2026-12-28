@@ -26,7 +26,7 @@ class_users 只从成员表取班内角色和排序。active_class_directors 联
 ## 2. 旧库还原与对账
 
 1. 当前班采用 MIGRATED。取现有全局角色、总监指派、参与区间、周单、封存及上级目标证据的并集。保留最早 starts_at、原排序及原身份，不按升级日期推算入班。无学员身份的旧记录不恢复考核，纯管理员不自动入班。复制真实配置、版本、两群地址与已有提示，未配置提示采用原中性默认值。不调用参与同步、周规则生成或消息补发。
-2. 历史班采用 HISTORICAL_INFERRED。只认该班的原快照、参与区间、周单。区间取最早开始、最晚结束及是否仍开放。结业班默认 GRADUATED，有提前闭合且未覆盖末周的证据时记 EXITED，归档时统一闭合不当作退班。切走班保留开放关系，结束不明者不自动恢复参训。缺失的真实起止时间留空。管理员须核实不确定项后再启用。绝不从当前角色推断历史督导。
+2. 历史班采用 HISTORICAL_INFERRED。只认该班的原快照、参与区间、周单。区间取最早开始、最晚结束及是否仍开放。已归档班以末周各板块最晚 week_lock_at 为界，缺少末周规则时取北京末日 24:00。末周有快照、归档统一闭合或实际闭合时间达到该界限（含相等）时认定 GRADUATED。提前退出、未闭合或结束时间不明且没有其他结业证据时记 EXITED，历史入口默认关闭，并写入 VERIFY_EXIT 供人工核实。切走班保留开放关系，结束不明者不自动恢复参训。缺失的真实起止时间留空。管理员须核实不确定项后再启用。绝不从当前角色推断历史督导。
 3. 各历史板块取最后一条已知 week_rules 的实际日期、提醒、常规截止（缺失时使用已知截止）、周目标锁、日检核及封周时间，午夜还原为前一日 24:00。来源 WEEK_RULE，无周规则的板块为 UNKNOWN 且关闭。未记录的默认参数仅作配置占位，历史成绩仍读取原周单与快照。历史机器人留空，推送开关关闭。未执行候选班用空白配置。
 4. UNKNOWN_SUPERVISORS、PARTIAL_CONFIG 提示历史授权与规则不完整。OPEN_PERIOD_CONFLICT、MISSING_PERIOD、FORMER_STUDENT、UNKNOWN_JOIN、UNKNOWN_END 标记不一致或缺失的参与证据。核实依据是原记录，不能以问题单直接授予权限。
 5. M1 隔离测试先恢复 v6 表和旧角色，再运行正式迁移并重启两次。对照账号、学期、原模块与总监、提示、参与、规则、锁、周单、行动、成果、伙伴、支持、复盘、快照、通知原行及新增成员和事件，检查 integrity_check=ok、foreign_key_check 为空。失败回滚整个事务，v7 重启不重复回填。
@@ -61,6 +61,10 @@ class_users 只从成员表取班内角色和排序。active_class_directors 联
 - GET /auth/bootstrap?termId= 返回 account（id、username、displayName、title、avatarBg、status、isAdmin）、activeTermId、activeTerm、selectedTermId、availableTerms、termAccess、features、modules、culture、journey、brand、serverTime。兼容 user/currentUser、currentTerm、terms、systemTitle。termAccess 含 termId、memberStatus、isStudent、isCoach、directorModules、enabledDirectorModules、allowExitedHistory、canAccess、isReadOnly。未选默认当前可访问班，无则 null 和空数组。管理员可见候选班，其他人仅见获准的已确认班。强制改密仍只返回受限身份。
 - GET /admin/accounts 返回账号基本信息和 memberships（班级、成员状态、角色、排序、版本）。POST 同路径接受 username、displayName、password、title?、avatarBg?、mobile?、isAdmin?、status?。PATCH /admin/accounts/:id 更新资料与启停，POST 同路径加 /reset-password 接受 newPassword。禁止夹带班内身份。兼容 /admin/users 的旧资料与显式角色操作，创建带角色时必须给 termId，绝不由账号创建隐式入班。
 - GET /admin/terms 返回学期及 lifecycle、hasData、日历。POST 新建传 name、startDate、endDate、isConfirmed?、isCurrent?、templateTermId?。PUT 修改或激活传 id 和变更字段，归档用 isArchived。previewOnly=true 返回 readiness、affected、affectedTasks、previewVersion。正式提交移除 previewOnly 并带回 previewVersion，版本绑定来源配置、目标、当前班、名单和影响，旧调用可省略。无效时间和身份冲突阻断，宣言、总监、机器人缺失仅 warnings。readiness 包含 students、studentCount、firstWeekExemptCount、enabledModules（directorIds、firstWeekDates、首周免做人数、双群配置布尔值）、hasManifesto、oldUnsealedWeeks。
+- 首周预览与生成周历使用同一保留规则。已封存、已到封周时点、已开放或已有实际计划的周保留原规则。enabledModules 各项提供 firstWeekDates、firstWeekDailyCutoffTime、firstWeekIsAssessed、firstWeekExemptIds 和 firstWeekExemptCount。已过封周点的未执行空周免考封存。切回时保留原有提交和逾期义务。总免考人数按全部启用板块均免考的学员去重。周规则、名单或免考结果变化使旧预览失效，返回 409 VERSION_CONFLICT。
+- 已激活或有真实参与区间的班级（含已全部退班、尚无周单）返回 hasData=true，改期预览与写入均返回 409 TERM_READ_ONLY。未归档时可改名。无业务数据、从未激活的候选或预备班可调整日历。
+- 归档预览 readiness.graduatingStudents 为本班 ACTIVE 学员的 id、displayName、revision 列表，graduatingCount 为人数。按成员身份结业，含兼任总监及账号暂时停用者。名单绑定 previewVersion。归档事务关闭参与、结束有效配对和未决邀请，将名单转为 GRADUATED，写入 endedAt、递增 revision 并逐人记录 GRADUATED 事件。原 EXITED 的退班时间及授权不变，纯教练和纯总监不标毕业。毕业学员保留本人只读入口和原封存报表记录，不新增考核。
+- 归档后功能开关、板块规则及提示（含兼容入口）、班级文化、里程碑和成员角色冻结，修改返回 409 TERM_READ_ONLY。仅允许管理员给已有 EXITED 成员调整 allowExitedHistory。
 - 空白班仅默认启用事业。模板复制规则模式、板块开关、提示、功能开关、主题及伙伴称谓，重置版本。专属宣言、里程碑、群地址、名单、总监、精确锁、伙伴、目标、成绩和消息不复制。没有复制私有资料的选项。
 - GET /admin/migration-issues 返回班级、账号、问题码、说明、时间。GET /admin/terms/:termId/members 和 /members/:userId/events 分别返回名单与事件（后者在同一班级路径下）。
 

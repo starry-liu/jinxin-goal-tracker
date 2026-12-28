@@ -1,5 +1,5 @@
 import { changeMembers, assign, members } from '../services/members.service.js'
-import { classId, defaultClass } from '../core.js'
+import { classId, defaultClass, writableClass } from '../core.js'
 import { prompts } from '../services/culture.service.js'
 import { health } from '../services/supervision.service.js'
 import type { NotificationLogDTO, AuditLogDTO } from '../../shared/types.js'
@@ -225,6 +225,7 @@ export function adminRoutes(r: Register) {
     c.db.one('select * from term_features where term_id=?', classId(c)),
   )
   r('PUT', root + '/features', (c, b) => {
+    writableClass(c)
     const t = classId(c),
       row = found(c.db.one('select * from term_features where term_id=?', t))
     check(b.revision === row.revision, 'VERSION_CONFLICT', 409, row)

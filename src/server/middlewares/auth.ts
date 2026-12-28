@@ -111,6 +111,12 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
           path === '/growth-vision' ||
           path.endsWith('/culture') ||
           path.endsWith('/prompts'))
+      if (
+        !archiveRead &&
+        !user.isAdmin &&
+        c.db.one('select is_archived from terms where id=?', t)?.isArchived
+      )
+        fail('TERM_READ_ONLY', 409)
       check(
         user.isAdmin ? req.method === 'GET' || path === '/roster/order' : archiveRead,
         'FORBIDDEN',
@@ -129,6 +135,7 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
     !path.startsWith('/admin/') &&
     req.method !== 'GET' &&
     !path.startsWith('/auth/') &&
+    path !== '/roster/order' &&
     !coaching
   )
     fail('FORBIDDEN', 403)

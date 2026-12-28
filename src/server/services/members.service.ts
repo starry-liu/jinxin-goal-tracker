@@ -1,5 +1,5 @@
 import { modules } from '../../shared/types.js'
-import { audit, check, flag, found, hash, id, iso, type Ctx, type Row } from '../core.js'
+import { writableClass, audit, check, flag, found, hash, id, iso, type Ctx, type Row } from '../core.js'
 import { syncParticipants } from './participation.service.js'
 export function members(c: Ctx, t: number) {
   return c.db
@@ -43,6 +43,7 @@ export function changeMembers(c: Ctx, t: number, b: Row, preview = false, compat
     if (term.isArchived)
       check(
         before?.memberStatus === 'EXITED' &&
+          x.allowExitedHistory !== undefined &&
           Object.keys(x).every((k) =>
             [
               'userId',
@@ -129,8 +130,13 @@ export function changeMembers(c: Ctx, t: number, b: Row, preview = false, compat
     const record = {
       ...fields,
       joinedAt: join ? now : before?.joinedAt,
-      endedAt: after.memberStatus === 'ACTIVE' ? null : (before?.endedAt ?? now),
-      roleSource: 'CONFIRMED',
+      endedAt:
+        after.memberStatus === 'ACTIVE'
+          ? null
+          : before && before.memberStatus === after.memberStatus
+            ? before.endedAt
+            : now,
+      roleSource: term.isArchived ? before!.roleSource : 'CONFIRMED',
       updatedAt: now,
       revision: (before?.revision ?? 0) + 1,
     }
@@ -196,8 +202,44 @@ export function changeMembers(c: Ctx, t: number, b: Row, preview = false, compat
     changes: participation,
   }
 }
+export function graduateClass(c: Ctx, t: number, students: Row[]) {
+  const { db, now } = c
+  db.run(
+    "update term_members set member_status='GRADUATED',ended_at=?,updated_at=?,revision=revision+1 where term_id=? and member_status='ACTIVE' and is_student=1",
+    iso(now),
+    iso(now),
+    t,
+  )
+  db.run(
+    `update partner_pairs set status=case when status='ACTIVE' then 'ENDED' else 'DECLINED' end,
+  ended_at=?,updated_at=?,revision=revision+1 where term_id=? and status in ('ACTIVE','PENDING')`,
+    iso(now),
+    iso(now),
+    t,
+  )
+  for (const student of students) {
+    const detail = {
+      termId: t,
+      userId: student.id,
+      reason: 'ARCHIVE',
+      before: 'ACTIVE',
+      after: 'GRADUATED',
+      revision: student.revision + 1,
+    }
+    db.insert('term_member_events', {
+      termId: t,
+      userId: student.id,
+      action: 'GRADUATED',
+      operatorId: c.actor.id,
+      createdAt: now,
+      detailJson: JSON.stringify(detail),
+    })
+  }
+  audit(c, 'CLASS_GRADUATED', 'term', t, { termId: t, userIds: students.map((u) => u.id) })
+}
 export function assign(c: Ctx, t: number, m: string, userIds: unknown) {
   check(modules.includes(m as any) && Array.isArray(userIds))
+  writableClass(c, t)
   const next = [...new Set<number>(userIds.map(id))]
   const old = members(c, t),
     updates: Row[] = []

@@ -24,6 +24,7 @@ import {
   id,
   member,
   visible,
+  rosterStatus,
   classId,
   type Ctx,
   type Row,
@@ -53,7 +54,9 @@ function scope(c: Ctx, b: Row, m: string, write = false): TermDTO {
 }
 function students(c: Ctx, m: string) {
   return c.db.all(
-    "select *,exists(select 1 from active_class_directors d where d.term_id=u.term_id and module_code=? and user_id=u.id) as is_director from class_users u where term_id=? and member_status='ACTIVE' and status='ACTIVE' and is_student=1 order by sort_order,id",
+    'select *,exists(select 1 from active_class_directors d where d.term_id=u.term_id and module_code=? and user_id=u.id) as is_director from class_users u where term_id=? and ' +
+      rosterStatus() +
+      " and status='ACTIVE' and is_student=1 order by sort_order,id",
     m,
     classId(c),
   )
@@ -599,7 +602,9 @@ export function businessRoutes(r: Register) {
           .at(-1),
       )
     const rows = c.db.all(
-      "select s.id snapshot_id,s.revision_no,s.user_id,s.user_display_name,json_extract(s.detail_json,'$.user.title') title,s.week_start_date,s.submission_final_status,s.week_total_tasks,s.week_done_tasks,s.week_progress,s.month_progress,s.term_progress,s.month_week_count,s.term_week_count,s.snapshot_at from effective_snapshots s join class_users u on u.id=s.user_id and u.term_id=s.term_id where u.member_status='ACTIVE' and u.status='ACTIVE' and u.is_student=1 and s.term_id=? and module_code=? and week_start_date=? order by u.sort_order,u.id",
+      "select s.id snapshot_id,s.revision_no,s.user_id,s.user_display_name,json_extract(s.detail_json,'$.user.title') title,s.week_start_date,s.submission_final_status,s.week_total_tasks,s.week_done_tasks,s.week_progress,s.month_progress,s.term_progress,s.month_week_count,s.term_week_count,s.snapshot_at from effective_snapshots s join class_users u on u.id=s.user_id and u.term_id=s.term_id where " +
+        rosterStatus('u.') +
+        " and u.status='ACTIVE' and u.is_student=1 and s.term_id=? and module_code=? and week_start_date=? order by u.sort_order,u.id",
       t.id,
       p.moduleCode,
       w.weekStart,

@@ -1,3 +1,5 @@
+import { graduateClass } from './members.service.js'
+import type { Week } from '../../shared/types.js'
 import { initClass, blankConfigs } from '../db/classes.js'
 import { classId } from '../core.js'
 import { syncPlan } from './rule-sync.service.js'
@@ -6,6 +8,7 @@ import { type RuleProjection, periodTime, evaluate, missingLevels } from './laye
 import { at, add, calendar, schedule, monday, date } from './calendar.service.js'
 import {
   readSub,
+  requiredDates,
   deriveSubmission,
   started,
   realPlan,
@@ -37,25 +40,33 @@ function mask(cfg: Row) {
     directorWebhookConfigured: !!directorWebhookUrl,
   }
 }
+// Both the preview and the writer must respect the existing window, real plans and seals.
+function resolveWeek(
+  cfg: Row,
+  x: { weekStart: string; openAt: number },
+  now: number,
+  old?: Week,
+  missingOnly = false,
+) {
+  if (
+    old &&
+    (missingOnly || old.sealedAt != null || old.weekLockAt <= now || x.openAt <= now || old.hasPlan)
+  )
+    return { retained: old } as const
+  return { scheduled: schedule(cfg, x.weekStart) } as const
+}
 function generate(c: Ctx, t: Row, cfg: Row, missingOnly = false) {
   const { db, now } = c,
     applied: string[] = []
   if (!cfg.isEnabled) return applied
   const cal = calendar(t.startDate, t.endDate, now)
   check(cfg.termLockWeekNo <= cal.weekCount, 'INVALID_INPUT', 400, { maxWeekNo: cal.weekCount })
+  const prior = new Map(weeks(c, t.id, cfg.moduleCode).map((w) => [w.weekStart, w]))
   for (const x of cal.weeks) {
     const params = [t.id, cfg.moduleCode, x.weekStart]
-    const old = db.one('select * from week_rules where ' + whereWeek, ...params)
-    if (
-      old &&
-      (missingOnly ||
-        old.sealedAt ||
-        old.weekLockAt <= now ||
-        x.openAt <= now ||
-        db.one('select 1 from week_submissions s where ' + whereWeek + ' and ' + realPlan, ...params))
-    )
-      continue
-    const row = schedule(cfg, x.weekStart)
+    const old = prior.get(x.weekStart)
+    const { scheduled: row } = resolveWeek(cfg, x, now, old, missingOnly)
+    if (!row) continue
     if (old) {
       db.update('week_rules', row, whereWeek, ...params)
       // Empty saved shells do not protect a future calendar. Keep their optimistic revision in sync.
@@ -74,6 +85,7 @@ function generate(c: Ctx, t: Row, cfg: Row, missingOnly = false) {
   return applied
 }
 const dataTables = [
+  'participation_periods',
   'term_goals',
   'month_goals',
   'week_submissions',
@@ -111,7 +123,7 @@ export function termInfo(c: Ctx, t: Row): Row {
             ? 'READY'
             : 'CANDIDATE',
     ...calendar(t.startDate, t.endDate, c.now),
-    hasData,
+    hasData: hasData || t.activatedAt != null,
   }
 }
 function verifyArchive(c: Ctx, termId: number) {
@@ -150,6 +162,43 @@ function verifyArchive(c: Ctx, termId: number) {
     }
   }
 }
+function firstWeekExemptions(
+  c: Ctx,
+  term: Row | undefined,
+  w: Week | undefined,
+  students: Row[],
+  assessed: boolean,
+  noDays: boolean,
+): number[] {
+  const ids = students.map((u) => u.id)
+  if (!assessed) return ids
+  if (!w || !term?.activatedAt) return noDays ? ids : []
+  if (w.sealedAt != null) {
+    const recorded = new Set(
+      c.db
+        .all('select user_id from weekly_snapshots where ' + whereWeek, ...key(w))
+        .map((r) => r.userId),
+    )
+    return ids.filter((id) => !recorded.has(id))
+  }
+  const periods = new Map(roster(c, w).map((p) => [p.userId, p]))
+  const plans = new Map(
+    c.db.all('select * from week_submissions where ' + whereWeek, ...key(w)).map((s) => [s.userId, s]),
+  )
+  return ids.filter((id) => {
+    const p = periods.get(id),
+      s = deriveSubmission(w, plans.get(id), p)
+    if (!p && !s.submittedAt && !s.isLate) return noDays
+    if (s.isExempt || s.isLate || term.switchedAt == null || w.deadlineAt <= term.switchedAt)
+      return s.isExempt
+    if (s.submittedAt ? term.switchedAt >= w.openAt : s.status !== 'DRAFT') return false
+    return s.requiredDates.every((d) => {
+      const cutoff = at(d, w.dailyCutoffTime)
+      return cutoff > term.switchedAt && cutoff <= c.now
+    })
+  })
+}
+
 export function saveTerm(c: Ctx, b: Row, edit: boolean) {
   const { db, now } = c
   const old = edit ? found(db.one('select * from terms where id=?', id(b.id ?? b.termId))) : undefined
@@ -214,6 +263,14 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
         old.id,
       )
     : []
+  const graduatingStudents =
+    isArchived && old
+      ? db.all(
+          `select u.id,u.display_name,m.revision from term_members m join users u on u.id=m.user_id
+    where m.term_id=? and m.is_student=1 and m.member_status='ACTIVE' order by u.id`,
+          old.id,
+        )
+      : []
   const configs = from
     ? db.all('select * from term_module_configs where term_id=? order by sort_order', from)
     : blankConfigs(db)
@@ -224,6 +281,7 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
       )
     : []
   check(configs.length === 4)
+  const ruleState = old && !changed ? configs.map((cfg) => weeks(c, old.id, cfg.moduleCode)) : []
   const enabledModules = configs
     .filter((x) => x.isEnabled)
     .map((x) => {
@@ -233,23 +291,41 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
           typeof x.activeWeekdays === 'string' ? JSON.parse(x.activeWeekdays) : x.activeWeekdays,
       }
       if (isCurrent) check(x.termLockWeekNo <= cal.weekCount)
-      const first = schedule(rule, cal.startDate)
-      const dates: string[] = JSON.parse(first.ruleJson).dates
+      const prior = ruleState
+        .find((ws) => ws[0]?.moduleCode === x.moduleCode)
+        ?.find((w) => w.weekStart === cal.startDate)
+      const { retained, scheduled } = resolveWeek(rule, cal.weeks[0], now, prior)
+      const first = retained ?? { ...scheduled, ...JSON.parse(scheduled!.ruleJson) }
+      const dates: string[] = first.dates
+      const assessed = first.sealedAt != null ? first.isAssessed : first.weekLockAt > now
+      const exempt = firstWeekExemptions(
+        c,
+        old,
+        retained,
+        students,
+        assessed,
+        requiredDates(first, now).length === 0,
+      )
       return {
         moduleCode: x.moduleCode,
         directorIds: owners.filter((u) => u.moduleCode === x.moduleCode).map((u) => u.userId),
         studentWebhookConfigured: !!(old && x.studentWebhookUrl),
         directorWebhookConfigured: !!(old && x.directorWebhookUrl),
         firstWeekDates: dates,
-        firstWeekExemptCount: dates.some((d) => at(d, x.dailyCutoffTime) > now) ? 0 : students.length,
+        firstWeekIsAssessed: assessed,
+        firstWeekDailyCutoffTime: first.dailyCutoffTime,
+        firstWeekExemptCount: exempt.length,
+        firstWeekExemptIds: exempt,
       }
     })
   const readiness = {
     students,
     studentCount: students.length,
+    graduatingStudents,
+    graduatingCount: graduatingStudents.length,
     enabledModules,
     firstWeekExemptCount: enabledModules.length
-      ? Math.min(...enabledModules.map((m) => m.firstWeekExemptCount))
+      ? students.filter((u) => enabledModules.every((m) => m.firstWeekExemptIds.includes(u.id))).length
       : 0,
     hasManifesto: !!(
       old && db.one('select team_manifesto from term_cultures where term_id=?', old.id)?.teamManifesto
@@ -271,6 +347,7 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     { ...changes, updatedAt: old?.updatedAt },
     current?.id,
     configs,
+    ruleState,
     readiness,
     affectedTasks,
     from && db.one('select * from term_features where term_id=?', from),
@@ -313,7 +390,6 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
     db.run('delete from period_lock_rules where term_id=?', termId)
     db.run('delete from lock_overrides where term_id=?', termId)
     db.run('delete from week_rules where term_id=?', termId)
-    db.run('delete from participation_periods where term_id=?', termId)
     db.run('delete from processed_events where event_key like ?', termId + '|%')
   }
   if (isConfirmed && (!old?.isConfirmed || changed || (isCurrent && !old?.isCurrent))) {
@@ -340,6 +416,7 @@ export function saveTerm(c: Ctx, b: Row, edit: boolean) {
   if (isArchived) {
     db.run('delete from participation_periods where term_id=? and starts_at=?', termId, iso(now))
     db.update('participation_periods', { endsAt: now }, 'term_id=? and ends_at is null', termId)
+    graduateClass(c, termId, graduatingStudents)
     // Keep every planned week. Frozen snapshots supply the participant-specific denominator.
   }
   audit(c, 'TERM_SAVE', 'term', termId, {

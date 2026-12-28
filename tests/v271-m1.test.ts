@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { ready, fixture, base, pass, start, plus, hook } from './fixture'
-import { schedule } from '../src/server/services/calendar.service'
+import { at, schedule } from '../src/server/services/calendar.service'
 import { rewindV6 } from './legacy'
 import type { Row } from '../src/server/core'
 type F = Awaited<ReturnType<typeof fixture>>
@@ -374,4 +374,251 @@ test('切班保持原班周单及原规则补封，新班不承接旧班待发�
   expect(f.db.all('select * from weekly_snapshots where term_id=2')).toHaveLength(0)
   await f.scheduler.queue.drain()
   expect(f.db.all('select * from notification_attempts')).toHaveLength(0)
+})
+
+const activate = { id: 2, isCurrent: true },
+  archive = { id: 1, isArchived: true }
+async function pendingClass() {
+  const f = await fixture()
+  await f.init()
+  await f.post(terms, course)
+  const a = await f.student('Waiting', { termId: 2 })
+  return { f, ...a }
+}
+test.each([
+  ['减少执行日', [1, 2, 3, 4], '12:00', 0],
+  ['新增周六', [1, 2, 3, 4, 5, 6], '22:00', 1],
+] as const)('Q1 %s仍保留已开放首周，预览参与与封成绩一致', async (_, activeWeekdays, time, exempt) => {
+  const { f, token } = await pendingClass()
+  f.set(plus(4), time)
+  await f.config({ termId: 2, activeWeekdays, weekLockDay: 6 })
+  const p = await f.put(terms, { ...activate, previewOnly: true })
+  expect(p.readiness.enabledModules[0]).toMatchObject({
+    firstWeekDates: [0, 1, 2, 3, 4].map(plus),
+    firstWeekExemptCount: exempt,
+  })
+  await f.put(terms, { ...activate, previewVersion: p.previewVersion })
+  const w = await f.get(base + '?termId=2&weekStart=' + start, token)
+  expect(w.participating).toBe(!exempt)
+  expect(w.participation.requiredDates).toEqual(exempt ? [] : [plus(4)])
+  f.set(plus(5))
+  await f.get(second)
+  const scores = f.db.all('select submission_final_status from weekly_snapshots where term_id=2')
+  expect(scores).toEqual(exempt ? [] : [{ submissionFinalStatus: 'MISSING' }])
+})
+test('Q1 周规则变化、跨日截止、周末过封周点均须重试算，过期空周不考核', async () => {
+  const { f } = await pendingClass()
+  const preview = () => f.put(terms, { ...activate, previewOnly: true })
+  const stale = async (p: Row) =>
+    expect(await f.put(terms, { ...activate, previewVersion: p.previewVersion }, undefined, 409)).toBe(
+      'VERSION_CONFLICT',
+    )
+  f.set(plus(4), '21:59')
+  const p = await preview()
+  f.db.run('update week_rules set revision=revision+1 where term_id=2 and week_start_date=?', start)
+  await stale(p)
+  const q = await preview()
+  f.set(plus(4), '22:00')
+  await stale(q)
+  const end = await preview()
+  f.set(plus(5))
+  await stale(end)
+  const latest = await preview()
+  expect(latest.readiness.enabledModules[0]).toMatchObject({
+    firstWeekIsAssessed: false,
+    firstWeekExemptCount: 1,
+  })
+  await f.put(terms, { ...activate, previewVersion: latest.previewVersion })
+  expect(
+    f.db.one(
+      'select sealed_at,is_assessed from week_rules where term_id=2 and week_start_date=?',
+      start,
+    ),
+  ).toMatchObject({ sealedAt: f.now, isAssessed: false })
+})
+test('Q1 切回已真实逾期的班级，日截止后仍保留原义务', async () => {
+  const { f, token } = await ready()
+  f.set(start, '11:00')
+  await f.post(terms, { ...course, isCurrent: true })
+  f.set(plus(4), '23:00')
+  const back = { id: 1, isCurrent: true }
+  const p = await f.put(terms, { ...back, previewOnly: true })
+  expect(p.readiness.firstWeekExemptCount).toBe(0)
+  await f.put(terms, { ...back, previewVersion: p.previewVersion })
+  expect((await f.read(token)).submission.status).toBe('LATE_LOCKED')
+})
+test.each([true, false])('Q6/Q13 退班后仍有在班人员 %s，无周单也不可改期', async (keep) => {
+  const { f, id } = await ready()
+  if (keep) await f.student('Staying')
+  f.set(start, '08:00')
+  await change(f, { userId: id, memberStatus: 'EXITED' })
+  f.advance(60000)
+  const periods = () => f.db.all('select * from participation_periods')
+  const before = periods()
+  expect(before).toHaveLength(keep ? 2 : 1)
+  expect(f.db.all('select * from week_submissions')).toEqual([])
+  expect((await f.get(terms))[0].hasData).toBe(true)
+  for (const previewOnly of [true, false])
+    for (const dates of [{ endDate: plus(34) }, { startDate: plus(-7) }])
+      expect(await f.put(terms, { id: 1, ...dates, previewOnly }, undefined, 409)).toBe('TERM_READ_ONLY')
+  await f.put(terms, { id: 1, name: '改名' })
+  expect(periods()).toEqual(before)
+})
+test('Q6 未激活候选班可改期，确认后仍可调整周历', async () => {
+  const f = await fixture()
+  await f.init()
+  await f.put(terms, { id: 1, startDate: start, endDate: plus(13) })
+  await f.put(terms, { id: 1, isConfirmed: true })
+  await f.put(terms, { id: 1, startDate: plus(7), endDate: plus(27) })
+  expect(f.db.all('select week_start_date d from week_rules order by d').map((x) => x.d)).toEqual(
+    [7, 14, 21].map(plus),
+  )
+})
+test('R3 v6 末日提前退出、毫秒边界、正常归档及无证据闭合', async () => {
+  const f = await fixture()
+  await f.init()
+  await f.config({ weekLockDay: 7, activeWeekdays: [1, 2, 3, 4, 5, 6, 7] })
+  await f.term()
+  const people = []
+  for (const name of ['Early', 'Before', 'Exact', 'Archive', 'Unknown'])
+    people.push(await f.student(name))
+  const db = f.db
+  rewindV6(db)
+  const seal = at(plus(83), '24:00')
+  const end = seal + 43200000
+  db.update('terms', { isCurrent: false, isArchived: true, updatedAt: end, switchedAt: end }, 'id=1')
+  for (const [i, endsAt] of [at(plus(83), '08:00'), seal - 1, seal, end, null].entries())
+    db.update('participation_periods', { endsAt }, 'user_id=?', people[i].id)
+  await f.restart()
+  const rows = await f.get(first)
+  expect(rows.map((x: Row) => x.memberStatus)).toEqual([
+    'EXITED',
+    'EXITED',
+    'GRADUATED',
+    'GRADUATED',
+    'EXITED',
+  ])
+  for (const i of [0, 1, 4]) {
+    expect(rows[i].allowExitedHistory).toBe(false)
+    expect((await f.get(boot, people[i].token)).availableTerms).toHaveLength(0)
+    expect(await f.get('/admin/migration-issues')).toContainEqual(
+      expect.objectContaining({ userId: people[i].id, issueCode: 'VERIFY_EXIT' }),
+    )
+  }
+})
+test('Q2/Q16 管理员兼教练只保留管理调序，纯教练不能调序', async () => {
+  const { f, id, token } = await ready()
+  const b = await f.student('Bob'),
+    coach = await f.student('Coach', { isCoach: true })
+  const x = await f.submit(token)
+  await f.post(first, { userId: 1, isCoach: true })
+  const order = { termId: 1, userIds: [b.id, id], rosterVersion: (await f.get('/roster')).rosterVersion }
+  await f.put('/roster/order', order, coach.token, 403)
+  await f.put('/roster/order', order)
+  expect((await f.get('/roster')).students[0].id).toBe(b.id)
+  await f.toggle(f.token, x, 0, 403)
+  for (const path of [base + '/week/' + start + '/submit', '/locks/career', '/locks/career/unlock'])
+    await f.post(path, { termId: 1, targetUserId: id }, undefined, 403)
+  f.set(plus(5))
+  await f.get(first)
+  const snap = f.db.one('select id from weekly_snapshots where user_id=?', id)!
+  await f.post('/reports/career/snapshots/' + snap.id + '/revisions', { termId: 1 }, undefined, 403)
+})
+test('Q12 归档冻结功能、模板及文化，退出者仍能获本人历史授权', async () => {
+  const { f, id } = await ready()
+  f.advance(1)
+  await change(f, { userId: id, memberStatus: 'EXITED' })
+  await f.post(terms, { ...course, isCurrent: true })
+  await f.put(terms, archive)
+  const dump = () =>
+    ['term_features', 'term_module_prompts', 'term_cultures', 'term_milestones'].map((k) =>
+      f.db.all('select * from ' + k),
+    )
+  const before = dump()
+  const writes: [string, Row][] = [
+    [terms + '/1/features', { revision: 1, supportEnabled: false }],
+    [terms + '/1/modules/career/prompts', { revision: 1, goalPrompt: '禁止' }],
+    ['/admin/modules/career/prompts', { termId: 1, revision: 1, goalPrompt: '禁止' }],
+    [terms + '/1/culture', { partnerLabel: '禁止' }],
+  ]
+  for (const [path, body] of writes)
+    expect(await f.put(path, body, undefined, 409)).toBe('TERM_READ_ONLY')
+  await change(f, { userId: id, allowExitedHistory: true })
+  await f.restart()
+  expect(dump()).toEqual(before)
+  expect((await f.get(first))[0].allowExitedHistory).toBe(true)
+})
+test('Q3/Q8/Q14 结业名单与预览版本、伙伴终止和毕业审计，退班与纯督导不变', async () => {
+  const { f, id, token } = await ready()
+  const b = await f.student('Buddy', { directorModules: ['career'] }),
+    e = await f.student('Left')
+  const d = await f.student('Director', { isStudent: false, directorModules: ['career'] })
+  const coach = await f.student('Coach', { isCoach: true })
+  const pair = await f.post('/partner-pairs', { inviteeId: b.id }, token)
+  await f.patch('/partner-pairs/' + pair.id, { action: 'ACCEPT', revision: 1 }, b.token)
+  const preview = () => f.put(terms, { ...archive, previewOnly: true })
+  const p = await preview()
+  expect(p.readiness.graduatingCount).toBe(3)
+  f.advance(1000)
+  await change(f, { userId: e.id, memberStatus: 'EXITED' })
+  const before = await f.get(first)
+  const find = (rows: Row[], u: number) => rows.find((x) => x.userId === u)!
+  await f.put(terms, { ...archive, previewVersion: p.previewVersion }, undefined, 409)
+  f.advance(1000)
+  const next = await preview()
+  expect(next.readiness.graduatingStudents.map((x: Row) => x.id)).toEqual([id, b.id])
+  await f.put(terms, { ...archive, previewVersion: next.previewVersion })
+  const after = await f.get(first)
+  for (const u of [id, b.id]) {
+    expect(find(after, u)).toMatchObject({
+      memberStatus: 'GRADUATED',
+      endedAt: f.now,
+      revision: find(before, u).revision + 1,
+    })
+    expect((await f.get(first + '/' + u + '/events'))[0].action).toBe('GRADUATED')
+  }
+  expect((await f.get(boot + '?termId=1', token)).termAccess).toMatchObject({
+    isReadOnly: true,
+    memberStatus: 'GRADUATED',
+  })
+  expect(f.db.one('select status from partner_pairs')!.status).toBe('ENDED')
+  for (const u of [e.id, d.id, coach.id]) expect(find(after, u)).toEqual(find(before, u))
+})
+
+test('R3 末周按各板块最晚实际封周点判定，缺少周规则才回退周日24时', async () => {
+  const f = await fixture()
+  await f.init()
+  await f.config({ isEnabled: true, weekLockDay: 6, weekLockTime: '18:00' }, '/admin/modules/family')
+  await f.term()
+  const a = await f.student('Boundary')
+  const b = await f.student('Prior')
+  await f.post(terms, { ...course, isConfirmed: false })
+  const db = f.db
+  rewindV6(db)
+  const seal = at(plus(82), '18:00')
+  db.update(
+    'terms',
+    {
+      isConfirmed: true,
+      isCurrent: false,
+      isArchived: true,
+      activatedAt: f.now,
+      switchedAt: seal + 100000000,
+      updatedAt: seal + 100000000,
+    },
+    '1=1',
+  )
+  db.update('participation_periods', { endsAt: seal }, 'user_id=?', a.id)
+  db.update('participation_periods', { endsAt: seal - 1 }, 'user_id=?', b.id)
+  db.insert('participation_periods', {
+    termId: 2,
+    moduleCode: 'career',
+    userId: a.id,
+    startsAt: f.now,
+    endsAt: at(plus(27), '23:59'),
+  })
+  await f.restart()
+  const rows = await f.get(first)
+  expect(rows.map((x: Row) => x.memberStatus)).toEqual(['GRADUATED', 'EXITED'])
+  expect((await f.get(second))[0].memberStatus).toBe('EXITED')
 })

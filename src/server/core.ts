@@ -91,8 +91,17 @@ export function defaultClass(db: Store) {
 export function classId(c: Ctx) {
   return id(c.termId ?? defaultClass(c.db))
 }
+export function writableClass(c: Ctx, t = classId(c)) {
+  const term = found(c.db.one('select * from terms where id=?', t))
+  check(!term.isArchived, 'TERM_READ_ONLY', 409)
+  return term
+}
+// Keep graduates on an archived class's read models without restoring live eligibility.
+export function rosterStatus(prefix: '' | 'u.' = '') {
+  return `(${prefix}member_status='ACTIVE' OR (${prefix}member_status='GRADUATED' AND ${prefix}term_id IN (SELECT id FROM terms WHERE is_archived=1)))`
+}
 export const visible = (c: Ctx, t = c.termId) =>
-  `status='ACTIVE' AND id IN (SELECT user_id FROM term_members WHERE term_id=${id(t ?? classId(c))} AND is_student=1 AND (member_status='ACTIVE' OR (user_id=${c.actor.id} AND (member_status='GRADUATED' OR allow_exited_history=1))))`
+  `status='ACTIVE' AND id IN (SELECT user_id FROM term_members WHERE term_id=${id(t ?? classId(c))} AND is_student=1 AND (${rosterStatus()} OR (user_id=${c.actor.id} AND (member_status='GRADUATED' OR allow_exited_history=1))))`
 export function member(u: Row) {
   return { id: u.id, displayName: u.displayName, title: u.title, avatarBg: u.avatarBg }
 }

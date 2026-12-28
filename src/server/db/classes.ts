@@ -1,6 +1,6 @@
 import type { Store } from './connection.js'
 import { check, type Row } from '../core.js'
-import { date, weekday, add } from '../services/calendar.service.js'
+import { at, date, weekday, add } from '../services/calendar.service.js'
 
 const defaults = {
   career: [
@@ -173,16 +173,31 @@ export function restoreClasses(db: Store, now: number) {
       t.isCurrent,
       t.isCurrent,
     )
+    const finalWeekLockAt = history
+      ? (db.one(
+          'select max(week_lock_at) final_at from week_rules where term_id=? and week_start_date=?',
+          termId,
+          add(t.endDate, -6),
+        )?.finalAt ?? at(t.endDate, '24:00'))
+      : null
     const hasModule =
       t.isCurrent && db.one('select 1 from term_module_configs where term_id=? and is_enabled=1', termId)
     for (const u of rows) {
       const student = history ? true : u.isStudent
       const reachedEnd = u.lastWeek && add(u.lastWeek, 6) >= t.endDate
       const closedOnArchive = t.isArchived && t.updatedAt === u.endedAt
-      const leftEarly =
-        !u.opened && !reachedEnd && !closedOnArchive && u.endedAt != null && date(u.endedAt) < t.endDate
+      // A final snapshot, closure by the archive itself, or participation through
+      // the last cut-off establishes graduation. An open legacy row alone does not.
+      const uncertain =
+        history &&
+        t.isArchived &&
+        !reachedEnd &&
+        !closedOnArchive &&
+        (u.opened || u.endedAt == null || u.endedAt < finalWeekLockAt)
+      if (uncertain)
+        issue('VERIFY_EXIT', '末周封存前退出或缺少正常结业证据，默认关闭本人历史访问，待核实', u.id)
       const former = history
-        ? leftEarly || (!t.isArchived && !u.opened && !reachedEnd)
+        ? uncertain || (!t.isArchived && !u.opened && !reachedEnd)
         : !(student || u.isCoach || u.directed)
       const memberStatus = former ? 'EXITED' : history && t.isArchived ? 'GRADUATED' : 'ACTIVE'
       const roleSource = history ? 'HISTORICAL_INFERRED' : 'MIGRATED'

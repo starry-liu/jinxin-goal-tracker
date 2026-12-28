@@ -1,4 +1,4 @@
-import { classId } from '../core.js'
+import { classId, writableClass } from '../core.js'
 import { audit, check, found, id, str, type Ctx, type Row } from '../core.js'
 import {
   modules,
@@ -78,7 +78,7 @@ export function cultureContext(c: Ctx, term?: Row | null): CultureContext {
 }
 export function culture(c: Ctx, termId: number, b?: Row) {
   const { db, now } = c
-  const term = found(db.one('select * from terms where id=?', termId))
+  const term = b ? writableClass(c, termId) : found(db.one('select * from terms where id=?', termId))
   check(term.isConfirmed || c.actor.isAdmin, 'FORBIDDEN', 403)
   if (b) {
     const fields = ['termCode', 'teamNickname', 'teamManifesto', 'sharedVision', 'partnerLabel']
@@ -122,6 +122,7 @@ export function culture(c: Ctx, termId: number, b?: Row) {
 export function prompts(c: Ctx, moduleCode: ModuleCode, b?: Row): ModulePromptDTO {
   check(modules.includes(moduleCode))
   const t = classId(c)
+  if (b) writableClass(c, t)
   const saved = c.db.one(
     'select goal_prompt,criteria_prompt,example,prompts_enabled,revision from term_module_prompts where term_id=? and module_code=?',
     t,

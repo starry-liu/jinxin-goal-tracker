@@ -1,4 +1,4 @@
-import { type Ctx, type Row } from '../core.js'
+import { rosterStatus, type Ctx, type Row } from '../core.js'
 import { canonicalSnapshots, criteria } from './goal-fields.js'
 import type { GoalLocator } from '../../shared/types.js'
 import { date } from './calendar.service.js'
@@ -10,7 +10,7 @@ export function commitments(c: Ctx, termId: number, moduleCode: string, userId?:
   const load = (sql: string) =>
     c.db.all(
       sql +
-        ` join class_users u on u.id=s.user_id and u.term_id=s.term_id and (u.member_status='ACTIVE' or (u.id=${c.actor.id} and (u.member_status='GRADUATED' or u.allow_exited_history=1)))
+        ` join class_users u on u.id=s.user_id and u.term_id=s.term_id and (${rosterStatus('u.')} or (u.id=${c.actor.id} and (u.member_status='GRADUATED' or u.allow_exited_history=1)))
  where s.term_id=? and s.module_code=? and u.status='ACTIVE' and u.is_student=1` +
         (userId == null ? '' : ' and s.user_id=?') +
         ' order by u.sort_order,u.id,s.id',
@@ -117,7 +117,9 @@ export function progressView(c: Ctx, t: Row, m: string, detailUser?: number, exp
     exporting
       ? c.db
           .all(
-            "select id,display_name from class_users where status='ACTIVE' and is_student=1 and member_status='ACTIVE' and term_id=?",
+            "select id,display_name from class_users where status='ACTIVE' and is_student=1 and " +
+              rosterStatus() +
+              ' and term_id=?',
             t.id,
           )
           .map((x) => [x.id, x.displayName] as const)
