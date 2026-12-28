@@ -77,7 +77,19 @@ export interface TermDTO {
   activatedAt: number | null
   switchedAt: number | null
 }
-export interface GoalDTO extends Partial<GoalCriteria>, Partial<OutcomePair> {
+export interface ActionLink {
+  noActionNeeded: boolean
+  effectiveTaskCount: number
+  doneTaskCount: number
+  needsActionPlan: boolean
+  canArrangeAction: boolean
+  actionLinkState: 'LINKED' | 'NEEDS_ACTION_PLAN' | 'NO_ACTION_NEEDED' | 'INACTIVE'
+  actionLinkLabel: string
+}
+export interface GoalDTO extends Partial<ActionLink>, Partial<GoalCriteria>, Partial<OutcomePair> {
+  outcomeStatus?: OutcomeDTO['outcomeStatus']
+  actualOutcome?: string
+  nextStepNote?: string
   shareRevision?: number
   id: number
   content: string
@@ -170,6 +182,7 @@ export interface TodayTaskDTO extends Task {
   lockReason: string | null
 }
 export interface TodayModuleDTO extends DueDTO {
+  weekCommitments: GoalDTO[]
   moduleCode: string
   moduleName: string
   weekStart: string
@@ -180,7 +193,12 @@ export interface TodayModuleDTO extends DueDTO {
   isSealed: boolean
   revision: number
   weekProgress: number | null
-  todayStats: { doneCount: number; totalCount: number; isRequired: boolean; status: DailyDTO['status'] }
+  todayStats: {
+    doneCount: number
+    totalCount: number
+    isRequired: boolean
+    status: DailyDTO['status']
+  }
   todayTasks: TodayTaskDTO[]
   overdueTasks: TodayTaskDTO[]
   nextDeadline: {
@@ -193,6 +211,8 @@ export interface TodayModuleDTO extends DueDTO {
   reflectionSummary: ReviewSummaryDTO
 }
 export interface TodayDTO extends CultureContext {
+  recentMoments?: MomentDTO[]
+  features?: ClassFeatures
   supportSummary?: {
     pendingIncoming: number
     pendingOutgoing: number
@@ -229,7 +249,7 @@ export interface CopyPreviewDTO {
   weekStart: string
   revision: number
   goalOverflow: number
-  goalsToAdd: { sourceKey: string; id: number; content: string }[]
+  goalsToAdd: { noActionNeeded: boolean; sourceKey: string; id: number; content: string }[]
   tasksToAdd: (CopyTaskDTO & { duplicate: boolean })[]
   skippedTasks: (CopyTaskDTO & { reason: 'EXEMPT' | 'NON_EXECUTION_DAY' })[]
 }
@@ -436,6 +456,9 @@ export interface NotificationLogDTO {
   nextTryAt: number | null
 }
 export interface AuditLogDTO {
+  termId: number | null
+  termName: string | null
+  termScope: 'TERM' | 'GLOBAL_OR_UNKNOWN'
   id: number
   operatorId: number | null
   actor: string | null
@@ -515,12 +538,13 @@ export interface SnapshotRevisionRequest extends OutcomeConfirmation {
   dailyTasks?: TaskInput[]
 }
 export type GoalInput = Partial<GoalCriteria> & {
+  noActionNeeded?: boolean
   shareRevision?: number
   id?: number
   clientId?: string
   content: string
 }
-export type TaskInput = Omit<GoalInput, keyof GoalCriteria | 'shareRevision'> & {
+export type TaskInput = Omit<GoalInput, keyof GoalCriteria | 'shareRevision' | 'noActionNeeded'> & {
   taskDate: string
   weekGoalId?: number | null
   weekGoalClientId?: string
@@ -872,6 +896,7 @@ export interface MomentDTO {
   withdrawnAt: number | null
 }
 export interface TeamDTO extends CultureContext {
+  features: ClassFeatures
   termId: number
   termName: string
   actions: { total: number; done: number; progress: number | null }
@@ -922,6 +947,11 @@ export interface OutcomeProgressDTO {
   })[]
 }
 export interface SupportQueueDTO {
+  actionStatus: 'UNSUBMITTED' | 'MAKEUP_UNLOCKED' | 'OVERDUE' | 'IN_PROGRESS' | 'COMPLETED'
+  coachFollowupStatus: 'NONE' | 'COMMENT' | 'FOLLOWING' | 'RESOLVED'
+  supportRequestStatus: 'NONE' | 'PENDING' | 'RESPONDED'
+  unplannedCommitments: { goalId: number; content: string }[]
+  unplannedCommitmentCount: number
   user: CommunityMember
   weekStart: string
   submitted: boolean

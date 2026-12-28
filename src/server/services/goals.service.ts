@@ -57,7 +57,7 @@ export function lower(c: Ctx, s: Submission) {
   return {
     weekGoals: c.db
       .all(
-        'select id,content,sort_order,success_criteria,target_value,target_unit,shared_with_partner,share_revision,content_share_revision from week_goals' +
+        'select id,content,sort_order,no_action_needed,success_criteria,target_value,target_unit,shared_with_partner,share_revision,content_share_revision from week_goals' +
           q,
         s.id || 0,
       )
@@ -178,7 +178,7 @@ export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel, pending:
       raw.forEach((x, i) => {
         x.id = previous[i].id
       })
-    const items = prepareGoals(raw, previous, u === c.actor.id)
+    const items = prepareGoals(c, t, raw, previous, u === c.actor.id)
     if (
       items.length === previous.length &&
       items.every((x, i) => sameGoal(x, previous[i]) && (x.id == null || x.id === previous[i].id))
@@ -304,9 +304,12 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
   const active = old.dailyTasks.filter((t) => !excluded.includes(t))
   const expired = goalsOnly ? [] : active.filter((t) => !dates.includes(t.taskDate)).map((t) => t.id)
   const goals = prepareGoals(
+    c,
+    w.termId,
     lines(b.weekGoals === undefined ? old.weekGoals : b.weekGoals, 10),
     old.weekGoals,
     u === c.actor.id,
+    true,
   )
   if (goalsOnly && s.submittedAt)
     check(goals.length, 'PLAN_INCOMPLETE', 400, { missing: ['weekGoals'], missingDates: [] })
@@ -372,7 +375,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
   const affected = details.map((x) => x.id)
   if (affected.length || confirming) {
     const normalizedGoals = (items: Row[]) =>
-      items.map((g) => [g.id, g.clientId, g.content, criteria(g)])
+      items.map((g) => [g.id, g.clientId, g.content, g.noActionNeeded, criteria(g)])
     const confirmationVersion = hash([
       c.actor.id,
       u,
@@ -465,6 +468,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
   goals.forEach((g, i) => {
     const data = {
       ...criteria(g),
+      noActionNeeded: g.noActionNeeded,
       shareRevision: g.shareRevision,
       contentShareRevision: g.shareRevision,
       content: g.content,

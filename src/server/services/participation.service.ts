@@ -164,7 +164,7 @@ export function enterWeek(c: Ctx, w: Week, userId: number, s: Submission, resume
   s.isExempt = !s.requiredDates.length
   if (s.isExempt) {
     persist(c, w, userId, s, { unlockReason: '入场时无执行日' })
-    audit(c, 'EXEMPT', 'user', userId, { week: w.weekStart, reason: '入场时无执行日' })
+    audit(c, 'EXEMPT', 'user', userId, { termId: w.termId, week: w.weekStart, reason: '入场时无执行日' })
     return { exempt: true }
   }
   if (c.now >= w.deadlineAt)

@@ -48,6 +48,7 @@ export function reorder(c: Ctx, b: Row) {
     ),
   )
   audit(c, 'ROSTER_ORDER', 'roster', classId(c), {
+    termId,
     before: before.students.map((x) => x.id),
     after: ids,
   })

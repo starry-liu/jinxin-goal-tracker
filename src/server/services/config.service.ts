@@ -894,6 +894,7 @@ export function moduleChange(c: Ctx, m: string, b: Row, save: boolean) {
   if (old.isEnabled !== next.isEnabled) syncParticipants(c, termId, undefined, m)
   audit(c, 'MODULE_CONFIG_UPDATE', 'module', m, {
     ...result,
+    termId,
     people: people.map(({ displayName, ...p }) => p),
   })
   return moduleView(c, m)

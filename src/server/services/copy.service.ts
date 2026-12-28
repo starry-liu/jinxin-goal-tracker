@@ -54,7 +54,7 @@ export function copyWeek(c: Ctx, term: TermDTO, m: string, start: string, b: Row
     sourceRevision: from.revision,
     snapshotId: from.snapshotId,
     revisionNo: from.revisionNo,
-    goals: source.weekGoals.map((g) => [g.id, g.content]),
+    goals: source.weekGoals.map((g) => [g.id, g.content, g.noActionNeeded]),
     tasks: source.dailyTasks.map((t) => [t.id, t.content, t.taskDate, t.weekGoalId]),
     weekStart: start,
     revision: s.revision,
@@ -66,7 +66,12 @@ export function copyWeek(c: Ctx, term: TermDTO, m: string, start: string, b: Row
   if (apply) check(b.previewVersion === previewVersion, 'VERSION_CONFLICT', 409)
   check(source.weekGoals.length || source.dailyTasks.length, 'NO_SOURCE_PLAN', 409)
   const goalKey = (id: number) => 'goal:' + previewVersion + ':' + id
-  const goalsToAdd = source.weekGoals.map(({ id, content }) => ({ id, content, sourceKey: goalKey(id) }))
+  const goalsToAdd = source.weekGoals.map(({ id, content, noActionNeeded = false }) => ({
+    id,
+    content,
+    noActionNeeded,
+    sourceKey: goalKey(id),
+  }))
   const preview: CopyPreviewDTO = {
     previewVersion,
     sourceWeekStart,
@@ -118,7 +123,12 @@ export function copyWeek(c: Ctx, term: TermDTO, m: string, start: string, b: Row
   for (const g of goals)
     ids.set(
       g.sourceKey,
-      db.insert('week_goals', { ...fields, content: g.content, sortOrder: ++goalOrder }),
+      db.insert('week_goals', {
+        ...fields,
+        noActionNeeded: g.noActionNeeded,
+        content: g.content,
+        sortOrder: ++goalOrder,
+      }),
     )
   for (const t of tasks)
     db.insert('daily_tasks', {

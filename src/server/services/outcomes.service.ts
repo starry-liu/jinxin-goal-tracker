@@ -1,3 +1,4 @@
+import { requireFeature } from './features.js'
 import {
   audit,
   canInspectModule,
@@ -104,6 +105,10 @@ export function outcomeIndex(c: Ctx, t: number, u: number, m?: string) {
       for (const g of goals) {
         const k = key(moduleCode, level, period, g.id)
         Object.assign(g, criteria(g), pair(level, period, g.id))
+        if (level === 'L3' && g.currentOutcome) {
+          const { outcomeStatus, actualOutcome, nextStepNote } = g.currentOutcome
+          Object.assign(g, { outcomeStatus, actualOutcome, nextStepNote })
+        }
         const grant = liveShares.get(k) ?? shares.get(k) ?? (batch ? undefined : g)
         g.sharedWithPartner = grant?.sharedWithPartner ?? false
         g.shareRevision = grant?.shareRevision ?? 0
@@ -265,6 +270,7 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
     const latest = b.kind === 'GOAL' ? result(g) : previous
     if (b.shareRevision !== undefined)
       check(b.shareRevision === latest.shareRevision, 'VERSION_CONFLICT', 409, latest)
+    if (sharedWithPartner && !latest.sharedWithPartner) requireFeature(c, t, 'partnersEnabled')
     const grant = { sharedWithPartner, shareRevision: latest.shareRevision! + 1 }
     if (b.kind === 'GOAL') {
       if (item.live) {
@@ -324,6 +330,8 @@ export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'w
         validDate(value.reflectionWeekStart),
       ),
     )
+  if (value.sharedWithPartner && !previous.sharedWithPartner)
+    requireFeature(c, t, 'partnersEnabled')
   check(self || value.sharedWithPartner === previous.sharedWithPartner, 'FORBIDDEN', 403)
   const { sealCutoffAt, sealedOutcome } = pair(goalLevel, periodKey, goalId)
   const data = {

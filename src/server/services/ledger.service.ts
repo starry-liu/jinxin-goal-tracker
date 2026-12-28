@@ -9,6 +9,51 @@ import { editableDates } from './goals.service.js'
 import { planWindow } from './window.js'
 import { computeTrafficLight, periodProgress } from './progress.service.js'
 
+// Both live and sealed plans pass their own submission's tasks and effective dates.
+export function linkActions(
+  goals: Row[],
+  tasks: Row[],
+  dates: string[],
+  participating: boolean,
+  editable = false,
+) {
+  const counts = new Map<number, { total: number; done: number }>()
+  for (const task of tasks) {
+    if (task.weekGoalId == null || !dates.includes(task.taskDate)) continue
+    const count = counts.get(task.weekGoalId) ?? { total: 0, done: 0 }
+    count.total++
+    if (task.isCompleted) count.done++
+    counts.set(task.weekGoalId, count)
+  }
+  return goals.map((g) => {
+    const { total, done } = counts.get(g.id) ?? { total: 0, done: 0 }
+    const noActionNeeded = !!g.noActionNeeded
+    const needsActionPlan = participating && !total && !noActionNeeded
+    return {
+      ...g,
+      noActionNeeded,
+      effectiveTaskCount: total,
+      doneTaskCount: done,
+      needsActionPlan,
+      canArrangeAction: participating && editable,
+      actionLinkState: !participating
+        ? 'INACTIVE'
+        : total
+          ? 'LINKED'
+          : noActionNeeded
+            ? 'NO_ACTION_NEEDED'
+            : 'NEEDS_ACTION_PLAN',
+      actionLinkLabel: !participating
+        ? '未参与'
+        : total
+          ? '有效行动 ' + done + '/' + total
+          : noActionNeeded
+            ? '暂无关联行动'
+            : '尚未安排有效行动',
+    }
+  })
+}
+
 type Batch = ReturnType<typeof loadLedger>
 export function ledger<Full extends boolean = true>(
   c: Ctx,
@@ -124,6 +169,7 @@ export function ledger<Full extends boolean = true>(
             ? 'PAST_OVERDUE'
             : 'TODAY_OVERDUE'
     const requiredDates = participating ? s.requiredDates : []
+    const editable = participating ? editableDates(w, s, now) : []
     const daily = w.dates.map((taskDate): DailyDTO => {
       const items = valid.filter((x) => x.taskDate === taskDate),
         done = items.filter((x) => x.isCompleted).length
@@ -219,7 +265,7 @@ export function ledger<Full extends boolean = true>(
       participation: {
         participating,
         requiredDates,
-        editableDates: participating ? editableDates(w, s, now) : [],
+        editableDates: editable,
         exemptReason: participating ? null : s.unlockReason || '未参与',
         calendarWeekNumber: w.weekNo,
       },
@@ -228,7 +274,13 @@ export function ledger<Full extends boolean = true>(
             ...(isSealed ? (frozen ?? { termGoals: [], monthGoals: [] }) : batch.upper.get(w.yearMonth)),
             rule: frozen?.rule ? { ...w, ...frozen.rule } : w,
             submission,
-            weekGoals,
+            weekGoals: linkActions(
+              weekGoals,
+              dailyTasks,
+              requiredDates,
+              participating,
+              !!locks?.L4.canEdit && editable.length > 0,
+            ),
             dailyTasks: dailyTasks.map((x: Task) => ({
               ...x,
               canCheck: canCheckDaily && requiredDates.includes(x.taskDate) && x.taskDate <= today,
@@ -345,8 +397,22 @@ export function snapshotWeek(c: Ctx, w: Week) {
       weekKeys: data.weeks.filter((y) => y.participating).map((y) => y.weekStart),
       termGoals: s.submittedAt ? x.termGoals : [],
       monthGoals: s.submittedAt ? x.monthGoals : [],
-      weekGoals: s.submittedAt ? x.weekGoals : [],
-      dailyTasks: s.submittedAt ? x.dailyTasks.map(({ canCheck, lockReason, ...task }) => task) : [],
+      weekGoals: s.submittedAt
+        ? x.weekGoals.map(
+            ({
+              effectiveTaskCount,
+              doneTaskCount,
+              needsActionPlan,
+              canArrangeAction,
+              actionLinkState,
+              actionLinkLabel,
+              ...goal
+            }) => goal,
+          )
+        : [],
+      dailyTasks: s.submittedAt
+        ? x.dailyTasks.map(({ canCheck, lockReason, ...task }) => task)
+        : [],
     }
     db.insert('weekly_snapshots', {
       termId: w.termId,

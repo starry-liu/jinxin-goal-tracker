@@ -1,6 +1,6 @@
 # 尽心致胜 · LP 领袖行动 v2.7.1 班级独立管理总方案
 
-本版一次上线，内部按 M1 至 M5 验收。本文区分已实现接口和后续契约。当前已实现 M1、M2，不能据此直接升级线上库。基线为 81241aed 的 v6。以用户确认的六项决定为准，团队只保留成长瞬间和团队贡献，不做欣赏、审批或积分。
+本版一次上线，内部按 M1 至 M5 验收。本文区分已实现接口和后续契约。当前已实现 M1、M2、M3，不能据此直接升级线上库。基线为 81241aed 的 v6。以用户确认的六项决定为准，团队只保留成长瞬间和团队贡献，不做欣赏、审批或积分。
 
 ## 1. 边界与数据模型（M1）
 
@@ -15,7 +15,7 @@ SQLite 的 001～006 不变。007_v271.sql 与 db/classes.ts 在同一事务创�
 |term_module_configs|主键 (term_id,module_code)，原 module_configs 继续承担四板块词典及所有旧外键。独立保存名称、排序、启用与置灰方式、执行日 JSON、逐日必填、催填与截止日时、日检核及预警、封周日时、L1/L2 第几周星期时间、L3 日时、L4 常规截止、四通知开关、两群地址、revision、webhook_version、config_source、updated_at。群地址变化另增 webhook_version。|
 |term_module_directors|主键 (term_id,module_code,user_id)，成员复合外键及词典外键，created_at。成员和指派两侧均有触发器防止教练兼总监。|
 |term_module_prompts|主键 (term_id,module_code)，prompts_enabled、goal_prompt、criteria_prompt、example、revision、updated_at。每班四份独立文案。|
-|term_features|term_id 主键。theme_key 限 INDIGO、TEAL、AMBER。partners_enabled、support_enabled、moments_enabled、reflections_enabled 默认开，journey_enabled 默认关，revision、updated_at。|
+|term_features|term_id 主键。theme_key 限 INDIGO、TEAL、AMBER。partners_enabled、support_enabled、moments_enabled、reflections_enabled、journey_enabled 五项默认开，revision、updated_at。|
 |migration_issues|id、term_id、可空 user_id、issue_code、detail、created_at。供部署核对，不产生授权。|
 |week_goals|仅追加 no_action_needed，默认 0，M3 接入 L3 写入、快照和展示。|
 
@@ -78,7 +78,7 @@ class_users 只从成员表取班内角色和排序。active_class_directors 联
 - GET/PUT /modules/:moduleCode/prompts 接受 promptsEnabled、goalPrompt、criteriaPrompt、example、revision。兼容原公开读取和管理员写入路径，旧请求可省略 revision。GET/PUT /features 返回或保存五开关与 themeKey，保存必须提交 revision。既有 /terms/:termId/culture、/admin/terms/:termId/culture 与 /admin/brand 保留。
 - 管理员按班改配置仅触发原 scheduler.reload()，无第二套定时器。切班待发业务消息标失效，保留在途回执。渠道隔离见第 5 节。
 
-## 5. M2 后端接口契约（已实现，待 Gate A2 验收）
+## 5. M2 后端接口契约（已通过 Gate A2）
 
 沿用 v27-plan.md 的字段、版本与权限约束，新增以下班级语义。无 termId 的当前操作默认当前班，历史读取必须明确目标班。记录 ID 反查所属班，与路径、请求、板块、目标用户逐个核对。无权访问拒绝，不能静默切到别班。
 
@@ -114,7 +114,7 @@ class_users 只从成员表取班内角色和排序。active_class_directors 联
 - GET /admin/notifications 支持 termId、moduleCode、status、channel 组合过滤，增加 termName 与 invalidationReason。切班时旧班待发的业务通知和 TEST 均跳过，保留在途真实回执。其他班排队的测试和新发起的测试不受影响。换群仅使变更渠道的旧投递失效，未变渠道保留原 webhookVersion 并记录核准延续的 validatedVersion。队列领取、失败重试及人工补发再次比对版本、机器人地址摘要与业务事件，无法验证版本的旧投递禁止重放。SENDING 保留真实回执，失效 UNKNOWN 可登记核对结论但不会重发。跨班共用物理机器人仍共用同一个 60 秒 20 次配额。
 - tests/v271-m2.test.ts 使用隔离 SQLite、注入时钟和模拟发送器验证双班反向角色、本人档案、历史人口、测试群和限流、在途换群、版本不符及重启静默补封。未连接真实企微或生产库。
 
-## 6. M3 接口契约（后续验收）
+## 6. M3 后端接口契约（已实现，待 Gate A3 验收）
 
 |开关|关闭后禁止|保留|
 |---|---|---|
@@ -126,9 +126,23 @@ class_users 只从成员表取班内角色和排序。active_class_directors 联
 
 开关不能恢复失效的配对、账号或身份，不能改变考核。功能关闭拒绝新增，历史不删。团队沿用 MOMENT、CONTRIBUTION，不增加第三类。
 
-- GET /terms/:termId/growth-timeline?moduleCode=&yearMonth=&weekStart=&type=&cursor= 返回 items、nextCursor。每项含 type、sourceId、periodKey、occurredDate、recordedAt、revision、sealPhase、summary。本人聚合愿景、承诺、成果版本、复盘、反馈、本人支持和贡献，按真实记录时间及稳定主键排序。GET 同班 /growth-summary?milestoneId= 返回阶段或结业摘要，行动和成果分列，最新有效成果与封存后补充分明，无记录不评失败。私密信息不进入公开分享、通知或 CSV。
-- 工作台周目标写入追加 noActionNeeded?，省略保留原值，服从 L3 锁与总监修订。工作台和今日行动返回 effectiveCount、doneCount、needsActionPlan、outcomeStatus、nextStepNote。仅按同周任务外键和有效日期计数。零关联且可安排时提示“尚未安排有效行动”，声明成果型则“暂无关联行动”。不新增扣分或提交条件。
-- GET /reports/:moduleCode/support-queue?termId=&weekStart= 分列 actionFacts、unplannedCommitments、supportRequests，区分未交和欠项、可选完善提醒、主动求助。仅受邀人可见请求正文，反馈结束不等于行动完成。
-- GET /admin/audit-logs?termId=&action=&operatorId=&from=&to= 返回脱敏摘要、班级、操作者、时间、目标类型和 ID。旧记录班级未知时明确标注，不猜归属。
+五项开关按请求所属班级读取。功能关闭时被拦截的操作返回 `403 FEATURE_DISABLED`，候选列表返回空数组。伙伴关闭时，已授权的愿景、目标和成果仍可改正文，禁止从未共享变为共享。本人可以撤权，伙伴共享读取入口包括 `GET /partner-pairs/shared` 和 `GET /partner-pairs/:id/shared`。复盘关闭时只有原作者可把 FOLLOWING 结为 RESOLVED，不能借结项改写内容。团队页返回 features，今日页有当前班级时返回 recentMoments，至多三条，关闭公开分享后为空。
+
+### 6.1 成长历程与总结
+
+- `GET /terms/:termId/growth-timeline?userId=&moduleCode=&yearMonth=&weekStart=&type=&cursor=&limit=` 返回 `{termId,userId,items,nextCursor}`。默认本人，limit 默认 30，上限 100。按 recordedAt、sortKey 倒序，下一页原样回传游标并保持筛选条件，末页 nextCursor 为 null。年月用 YYYY-MM，周次用周一 YYYY-MM-DD。每项含 type、sourceId、moduleCode、periodKey、yearMonth、weekStart、occurredDate、recordedAt、revision、sealPhase 和 summary。
+- type 支持 VISION、COMMITMENT、OUTCOME、REFLECTION、FOLLOWUP、SUPPORT、MOMENT。周承诺只展示正式提交或有效封存版本。成果按有效目标保留逐次观察、目标标题、实际发生日期与记录时间，区分 SEAL_TIME 和 POST_SEAL。排除删除成果、未交周草稿及已撤下动态。
+- `GET /terms/:termId/growth-summary?userId=&moduleCode=&milestoneId=` 默认全期。指定本班里程碑时，按起止日期含两端选取周一所属的周、复盘与反馈，成果按实际录入日筛选。actionSummary 提供各板块账本与周进度、参与板块周数、行动总数、完成数和按时周数，termProgress 沿用原学期成绩。outcomeSummary 分 L1、L2、L3 列出最新状态分布及封存时和封存后数量，UNRECORDED 表示未记录。reflectionSummary 返回复盘周数、反馈条数及最近五篇，contributionSummary 列出公开分享。
+- 在班、毕业或获本人历史授权的退班成员可读本人资料。代查仅限管理员、本班教练或本班已启用板块总监，总监查询自动限定所辖板块，指定越权板块返回 403。代查 vision 为 null。支持私信只在本人是当事方且仍有权读取时返回。按板块批量加载账本、有效快照及成果版本，不按周或目标逐条查库，不另存总结或重算成绩。
+
+### 6.2 周承诺与督导队列
+
+- L3 独立及整周保存、提交、历史修订支持布尔 noActionNeeded，新增默认 false，旧目标省略保留。受 L3 锁及总监修订规则约束，随快照冻结及复制，L1/L2 不接受此字段。
+- 工作台 GET 和全景每周 weekGoals、今日 modules[].weekCommitments 返回 effectiveTaskCount、doneTaskCount、needsActionPlan、canArrangeAction、actionLinkState、actionLinkLabel 及成果摘要。仅统计同周单、按外键关联且在个人有效日期内的行动。LINKED 显示有效行动完成数，NEEDS_ACTION_PLAN 提示尚未安排有效行动，NO_ACTION_NEEDED 显示暂无关联行动，INACTIVE 显示未参与。提示不影响提交与成绩。canArrangeAction 取当前人 L4 编辑权及可编辑日期，拆分写入回执不附此人相关字段。
+- `GET /reports/:moduleCode/support-queue?termId=&weekStart=` 保持数组结构。actionStatus 表示未交、待补交、逾期、进行中或已完成，coachFollowupStatus 单独表示反馈状态，supportRequestStatus 只统计发给当前督导的在途请求。requests 仅含请求索引和状态，正文由受邀者打开详情查看。本人待回应优先标为 NEEDS_ACTION，已同意协助标为 SUPPORT_ARRANGED，行动完成且无上述请求才显示 COMPLETED。unplannedCommitments 与 unplannedCommitmentCount 单列未安排有效行动的已交承诺，结项不改变行动事实。
+
+### 6.3 管理员审计
+
+`GET /admin/audit-logs?termId=&action=&operatorId=&from=&to=` 可组合筛选。起止均含边界，支持毫秒或北京时间 YYYY-MM-DD 整日。数字班级限定 termId，global 和 unknown 均筛选全局或无法判定班级的记录。按目标班级、明确的班级字段或关联实体确定 termId、termName，缺少证据时两者为空且 termScope 为 GLOBAL_OR_UNKNOWN。仅显示白名单摘要，不返回原始 JSON、口令、令牌、机器人地址或私密正文。
 
 M4 完成管理界面、统一文化条、今日行动优先、历程与说明书，通过双班和 1440×1000、375×812、390×844 浏览器验收。M5 经隔离副本对账及 Gate C 批准才统一发布。

@@ -12,6 +12,7 @@ export function fail(code = 'INVALID_INPUT', status = 400, data?: unknown): neve
     FORBIDDEN: '没有操作权限',
     ACCOUNT_DISABLED: '账号已停用',
     MUST_CHANGE_PASSWORD: '请先修改密码',
+    FEATURE_DISABLED: '本班已关闭此功能',
     MODULE_DISABLED: '该模块暂未开放',
     PLAN_LOCKED: '当前不可修改周计划',
     WEEK_FINAL_LOCKED: '该周已封存',

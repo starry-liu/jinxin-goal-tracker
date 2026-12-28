@@ -2,8 +2,8 @@ import { changeMembers, assign, members } from '../services/members.service.js'
 import { classId, defaultClass, writableClass } from '../core.js'
 import { prompts } from '../services/culture.service.js'
 import { health } from '../services/supervision.service.js'
-import type { NotificationLogDTO, AuditLogDTO } from '../../shared/types.js'
-import { auditDetail, notificationDetail } from '../services/logs.service.js'
+import type { NotificationLogDTO } from '../../shared/types.js'
+import { auditLogs, notificationDetail } from '../services/logs.service.js'
 import type { Register } from '../app.js'
 import { hash, audit, str, check, id, flag, found, iso, setting, type Ctx, type Row } from '../core.js'
 import { modules } from '../../shared/types.js'
@@ -265,7 +265,10 @@ export function adminRoutes(r: Register) {
   r('GET', a + '/notifications', (c, b) =>
     c.db
       .all<
-        Omit<NotificationLogDTO, 'attempts' | 'detail'> & { times: string; eventDetail: string | null }
+        Omit<NotificationLogDTO, 'attempts' | 'detail'> & {
+          times: string
+          eventDetail: string | null
+        }
       >(
         `
     select id,term_id,(select name from terms where id=n.term_id) term_name,
@@ -309,16 +312,7 @@ export function adminRoutes(r: Register) {
       .type('application/octet-stream')
     return createReadStream(path)
   })
-  r('GET', a + '/audit-logs', (c) =>
-    c.db
-      .all<Omit<AuditLogDTO, 'detail'> & { detailJson: string }>(
-        "select a.detail_json,a.id,a.operator_id,a.action,a.target_type,a.target_id,a.created_at,case when u.status='ACTIVE' then u.display_name end actor from audit_logs a left join users u on u.id=a.operator_id order by a.id desc",
-      )
-      .map(({ detailJson, ...x }): AuditLogDTO => ({
-        ...x,
-        detail: auditDetail(x.action, JSON.parse(detailJson)),
-      })),
-  )
+  r('GET', a + '/audit-logs', auditLogs)
   const settings = (c: Ctx) => ({
     systemTitle: setting(c.db, 'system_title'),
     appBaseUrl: setting(c.db, 'app_base_url'),

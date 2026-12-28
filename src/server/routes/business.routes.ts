@@ -1,3 +1,4 @@
+import { growth } from '../services/growth.service.js'
 import { communityRoutes, supportQueue } from '../services/community.service.js'
 import { progressView } from '../services/commitments.service.js'
 import { outcomeIndex, outcomeHistory, outcomes } from '../services/outcomes.service.js'
@@ -392,6 +393,8 @@ export function businessRoutes(r: Register) {
   const a = '/workbench/:moduleCode',
     z = '/reports/:moduleCode'
   communityRoutes(r)
+  for (const view of ['timeline', 'summary'] as const)
+    r('GET', '/terms/:termId/growth-' + view, (c, b, p) => growth(c, id(p.termId), b, view))
   r('GET', a + '/reviews', (c, b, p) => reviews(c, b, scope(c, b, p.moduleCode), p.moduleCode))
   r('GET', z + '/outcomes', (c, b, p) => {
     const m = p.moduleCode,
@@ -431,6 +434,7 @@ export function businessRoutes(r: Register) {
     ['GET', '/outcomes', 'read'],
     ['PUT', '/outcomes', 'write'],
     ['PATCH', '/sharing', 'share'],
+    ['PUT', '/sharing', 'share'],
   ] as const)
     r(method, a + path, (c, b, p) => outcomes(c, p.moduleCode, scope(c, b, p.moduleCode).id, b, mode))
   const weekPath = a + '/week/:weekStart'
@@ -509,6 +513,7 @@ export function businessRoutes(r: Register) {
         'content',
         'id',
         'clientId',
+        ...(field === 'weekGoals' ? ['noActionNeeded'] : []),
         ...(field === 'dailyTasks' ? ['taskDate', 'weekGoalId'] : [...goalFields, 'shareRevision']),
       ]
       check(
@@ -531,7 +536,10 @@ export function businessRoutes(r: Register) {
         )
       const w = found(weeks(c, t.id, m).find((x) => x.weekStart === p.weekStart))
       savePlan(c, w, b, false, field === 'weekGoals' ? 'L3' : 'L4')
-      return detail(c, { termId: t.id, weekStart: w.weekStart }, m, target(c, m, b))
+      const saved: Row = detail(c, { termId: t.id, weekStart: w.weekStart }, m, target(c, m, b))
+      // 拆分保存回执保持跨操作者可比。调用者权限从 locks 及工作台 GET 读取。
+      for (const goal of saved.weekGoals) delete goal.canArrangeAction
+      return saved
     })
   }
   r('PUT', a + '/upper-goals', (c, b, p) => {

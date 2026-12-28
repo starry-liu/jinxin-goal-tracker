@@ -1,4 +1,5 @@
-import { supportSummary } from './community.service.js'
+import { features } from './features.js'
+import { publicMoments, supportSummary } from './community.service.js'
 import { cultureContext, vision } from './culture.service.js'
 import { outcomeIndex } from './outcomes.service.js'
 import { loadLedger } from './ledger-data.js'
@@ -30,14 +31,15 @@ export function todayActions(c: Ctx): TodayDTO {
   const commitments: TodayDTO['commitments'] = []
   if (!term) return { today, term: null, modules, ...context, commitments, growthVision: null }
   check(actor.isStudent, 'FORBIDDEN', 403)
-  const index = outcomeIndex(c, term.id, actor.id)
+  const flags = features(c, term.id)
   for (const { moduleCode, moduleName } of db.all(
     'select module_code,module_name from current_module_configs where is_enabled=1 order by sort_order',
   )) {
     const batch = loadLedger(c, term.id, moduleCode, actor.id, false)
     const board = ledger(c, term.id, moduleCode, actor.id, true, batch)
+    const { decorate } = outcomeIndex(c, term.id, actor.id, moduleCode)(moduleCode, batch.ws, batch)
     if (board.weeks.some((x) => x.participating)) {
-      index(moduleCode, batch.ws).decorate(batch.termGoals, 'L1', '')
+      decorate(batch.termGoals, 'L1', '')
       commitments.push(...batch.termGoals.map((g) => ({ ...g, moduleCode })))
     }
     const w = board.weeks.find((x) => x.isCurrent && x.participating)
@@ -78,7 +80,9 @@ export function todayActions(c: Ctx): TodayDTO {
         ? s.unlockExpiresAt!
         : s.deadlineAt
       : (dailyNext ?? d.weekLockAt)
+    decorate(w.weekGoals, 'L3', w.weekStart)
     modules.push({
+      weekCommitments: w.weekGoals,
       moduleCode,
       moduleName,
       weekStart: w.weekStart,
@@ -130,6 +134,8 @@ export function todayActions(c: Ctx): TodayDTO {
     today,
     term,
     modules,
+    features: flags,
+    recentMoments: flags.momentsEnabled ? publicMoments(c, term.id, 3) : [],
     supportSummary: supportSummary(c, term.id),
     ...context,
     commitments,

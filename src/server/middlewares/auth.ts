@@ -49,6 +49,7 @@ export function identity(
   }
 }
 function requested(db: Store, req: FastifyRequest, path: string) {
+  if (path === '/admin/audit-logs') return undefined
   const p = req.params as Row
   const ids = [p.termId, (req.query as Row).termId, (req.body as Row | undefined)?.termId]
     .filter((x) => x !== undefined)
@@ -56,6 +57,7 @@ function requested(db: Store, req: FastifyRequest, path: string) {
   check(ids.every((x) => x === ids[0]))
   const tables: Record<string, string> = {
     '/partner-pairs/:id': 'partner_pairs',
+    '/partner-pairs/:id/shared': 'partner_pairs',
     '/admin/partner-pairs/:id': 'partner_pairs',
     '/support-requests/:id': 'support_requests',
     '/terms/:termId/moments/:id': 'team_moments',
@@ -127,6 +129,8 @@ export function auth(app: FastifyInstance, req: FastifyRequest, c: Ctx, path: st
       const archiveRead =
         req.method === 'GET' &&
         ((path.startsWith('/workbench/') && !path.endsWith('/copy-preview')) ||
+          path.endsWith('/growth-timeline') ||
+          path.endsWith('/growth-summary') ||
           path === '/growth-vision' ||
           path.endsWith('/culture') ||
           path.endsWith('/prompts'))

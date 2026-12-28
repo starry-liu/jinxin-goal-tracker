@@ -49,7 +49,7 @@ CREATE TABLE term_features (
  support_enabled INTEGER NOT NULL DEFAULT 1 CHECK(support_enabled IN(0,1)),
  moments_enabled INTEGER NOT NULL DEFAULT 1 CHECK(moments_enabled IN(0,1)),
  reflections_enabled INTEGER NOT NULL DEFAULT 1 CHECK(reflections_enabled IN(0,1)),
- journey_enabled INTEGER NOT NULL DEFAULT 0 CHECK(journey_enabled IN(0,1)),
+ journey_enabled INTEGER NOT NULL DEFAULT 1 CHECK(journey_enabled IN(0,1)),
  revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),updated_at TEXT NOT NULL
 ) STRICT;
 CREATE TABLE term_module_prompts (

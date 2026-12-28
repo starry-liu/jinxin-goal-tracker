@@ -1,3 +1,4 @@
+import { requireFeature } from './features.js'
 import { audit, check, hash, type Ctx, type Row } from '../core.js'
 import { bool, text } from './culture.service.js'
 import type { GoalCriteria, GoalLocator } from '../../shared/types.js'
@@ -37,15 +38,44 @@ export function goalVersion(goals: Row[]) {
   return hash(goals.map(({ sharedWithPartner, shareRevision, contentShareRevision, ...plan }) => plan))
 }
 
-export function prepareGoals(items: Row[], old: Row[], owner: boolean) {
+export function weeklyFields(input: Row, previous?: Row) {
+  return {
+    noActionNeeded:
+      'noActionNeeded' in input ? bool(input.noActionNeeded) : (previous?.noActionNeeded ?? false),
+  }
+}
+export function prepareGoals(
+  c: Ctx,
+  t: number,
+  items: Row[],
+  old: Row[],
+  owner: boolean,
+  weekly = false,
+) {
+  if (
+    items.some(
+      (x) => x.sharedWithPartner === true && !old.find((g) => g.id === x.id)?.sharedWithPartner,
+    )
+  )
+    requireFeature(c, t, 'partnersEnabled')
   return items.map((x) => {
     const prev = old.find((g) => g.id === x.id)
     check(x.id == null || prev)
-    return { ...x, ...criteria(x, prev, owner), shareRevision: savedShareRevision(x, prev) } as Row
+    check(weekly || !('noActionNeeded' in x))
+    return {
+      ...x,
+      ...(weekly ? weeklyFields(x, prev) : {}),
+      ...criteria(x, prev, owner),
+      shareRevision: savedShareRevision(x, prev),
+    } as Row
   })
 }
 export function sameGoal(a: Row, b: Row) {
-  return a.content === b.content && goalFields.every((k) => a[k] === b[k])
+  return (
+    a.noActionNeeded === b.noActionNeeded &&
+    a.content === b.content &&
+    goalFields.every((k) => a[k] === b[k])
+  )
 }
 export const goalWhere =
   'term_id=? and module_code=? and user_id=? and goal_level=? and period_key=? and goal_id=?'

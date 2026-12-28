@@ -28,16 +28,20 @@ export function commitments(c: Ctx, termId: number, moduleCode: string, userId?:
       goalLevel,
       periodKey,
       goalId: g.id,
+      goalUpdatedAt: g.updatedAt,
       content: g.content,
       ...criteria(g),
     })
   }
   // Consent must come from the live goal or a current snapshot grant, never frozen JSON.
-  const snapshots = load(`select s.id,s.user_id,s.year_month,s.week_start_date,s.revision_no,json_object(
- 'termGoals',json_extract(s.detail_json,'$.termGoals'),'monthGoals',json_extract(s.detail_json,'$.monthGoals'),'weekGoals',json_extract(s.detail_json,'$.weekGoals')) detail_json from effective_snapshots s`)
+  const snapshots =
+    load(`select s.id,s.user_id,s.year_month,s.week_start_date,s.revision_no,s.snapshot_at,r.revised_at,json_object(
+ 'termGoals',json_extract(s.detail_json,'$.termGoals'),'monthGoals',json_extract(s.detail_json,'$.monthGoals'),'weekGoals',json_extract(s.detail_json,'$.weekGoals')) detail_json from effective_snapshots s left join weekly_snapshot_revisions r on r.snapshot_id=s.id and r.revision_no=s.revision_no`)
   canonicalSnapshots(c, { termId, moduleCode, userId }, snapshots)
   for (const x of snapshots) {
     const d = JSON.parse(x.detailJson)
+    for (const g of [...d.termGoals, ...d.monthGoals, ...d.weekGoals])
+      g.updatedAt ??= x.revisedAt ?? x.snapshotAt
     for (const g of d.termGoals) put(x.userId, 'L1', '', { ...g, sharedWithPartner: false })
     for (const g of d.monthGoals)
       put(x.userId, 'L2', x.yearMonth, { ...g, sharedWithPartner: false })

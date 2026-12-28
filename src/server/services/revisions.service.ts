@@ -1,4 +1,5 @@
 import {
+  weeklyFields,
   criteria,
   revisionIds,
   canonicalSnapshots,
@@ -41,6 +42,7 @@ function load(c: Ctx, m: string, snapshotId: number, write = false) {
 // Older snapshot JSON was captured before the final status column was written.
 function detailWithStatus(json: string, status: string) {
   const detail = JSON.parse(json)
+  for (const goal of detail.weekGoals) goal.noActionNeeded ??= false
   detail.submission.submissionFinalStatus = status
   return detail
 }
@@ -100,7 +102,15 @@ function reviseDetail(b: Row, d: Row, ids: ReturnType<typeof revisionIds>) {
     })
   }
   const goals = (k: string, n: number) =>
-    items(k, n).map((x) => ({ ...x.prev, ...x.item, ...criteria(x.x, x.prev, false) }))
+    items(k, n).map((x) => {
+      check(k === 'weekGoals' || !('noActionNeeded' in x.x))
+      return {
+        ...x.prev,
+        ...x.item,
+        ...criteria(x.x, x.prev, false),
+        ...(k === 'weekGoals' ? weeklyFields(x.x, x.prev) : {}),
+      }
+    })
   const termGoals = goals('termGoals', 5),
     monthGoals = goals('monthGoals', 5),
     weekGoals = goals('weekGoals', 10)

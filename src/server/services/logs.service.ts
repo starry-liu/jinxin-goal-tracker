@@ -1,4 +1,7 @@
-import { date, zone } from './calendar.service.js'
+import { validDate } from './culture.service.js'
+import { check, id, iso, type Ctx } from '../core.js'
+import type { AuditLogDTO } from '../../shared/types.js'
+import { at, day, date, zone } from './calendar.service.js'
 import type { Row } from '../core.js'
 const types: Record<string, string> = {
   PLAN_REMIND: '本周承诺提醒',
@@ -64,54 +67,70 @@ export function notificationDetail(x: {
   )
 }
 // Only allowlisted labels and numeric counts are exposed, never free-form reasons or internal JSON.
-export function auditDetail(action: string, d: Row) {
+function auditDetail(action: string, d: Row) {
+  const label = (v: unknown) =>
+    typeof v === 'string' && /^(?:\d{4}年\d{1,2}月)?第\d+周$/.test(v) ? v : ''
+  const dayLabel = (v: unknown) =>
+    typeof v === 'string' && /^\d{4}-\d{2}(-\d{2})?$/.test(v) ? v : ''
+  const count = (v: unknown) => (Number.isSafeInteger(v) ? v : 0)
+  const week = label(d.weekLabel)
   switch (action) {
     case 'COPY_WEEK':
       return (
         '从 ' +
-        d.sourceWeekStart +
+        dayLabel(d.sourceWeekStart) +
         ' 复制到 ' +
-        d.weekStart +
+        dayLabel(d.weekStart) +
         '，新增周目标 ' +
-        d.goalCount +
+        count(d.goalCount) +
         ' 条、行动 ' +
-        d.taskCount +
+        count(d.taskCount) +
         ' 项'
       )
     case 'REFLECTION_SAVE':
-      return d.weekStartDate + ' 保存周复盘 v' + d.revision
+      return dayLabel(d.weekStartDate) + ' 保存周复盘 v' + count(d.revision)
     case 'FOLLOWUP_CREATE':
     case 'FOLLOWUP_UPDATE':
-      return d.weekStartDate + ' 跟进评语留档 v' + d.revision
+      return dayLabel(d.weekStartDate) + ' 跟进评语留档 v' + count(d.revision)
     case 'MODULE_CONFIG_UPDATE':
-      if (d.deadlineAt != null && d.currentWeek?.deadlineAt != null)
+      if (
+        [d.deadlineAt, d.currentWeek?.deadlineAt].every(
+          (x) => Number.isFinite(x) && Math.abs(x) < 8640000000000000,
+        )
+      )
         return (
-          (d.currentWeek.weekLabel ?? '第' + d.currentWeek.weekNo + '周') +
+          (label(d.currentWeek.weekLabel) || '第' + count(d.currentWeek.weekNo) + '周') +
           '统一延期，原截止 ' +
           timestamp(d.currentWeek.deadlineAt) +
           '，新截止 ' +
           timestamp(d.deadlineAt) +
           '，影响 ' +
-          Number(d.counts.missing) +
+          count(d.counts?.missing) +
           ' 人'
         )
       return (
         '模块规则 v' +
-        Number(d.old?.revision) +
+        count(d.old?.revision) +
         ' → v' +
-        Number(d.next?.revision) +
+        count(d.next?.revision) +
         '，影响 ' +
-        (d.affected?.length ?? 0) +
+        count(d.affected?.length) +
         ' 周'
       )
     case 'LAYER_LOCK':
-      return d.weekLabel + ' ' + d.next.level + ' ' + d.action
+      return (
+        week +
+        ' ' +
+        (['L1', 'L2', 'L3', 'L4'].includes(d.next?.level) ? d.next.level : '') +
+        ' ' +
+        (['LOCKED', 'UNLOCKED', 'DEFAULT'].includes(d.action) ? d.action : '调整')
+      )
     case 'DIRECTOR_CORRECTION':
-      return (d.weekLabel ?? d.yearMonth) + ' 总监修订'
+      return (week || dayLabel(d.yearMonth)) + ' 总监修订'
     case 'DIRECTOR_SUBMIT':
-      return d.weekLabel + ' 总监代交'
+      return week + ' 总监代交'
     case 'SNAPSHOT_REVISION':
-      return d.weekLabel + ' 历史修订 v' + d.revisionNo
+      return week + ' 历史修订 v' + count(d.revisionNo)
     case 'ROSTER_ORDER':
       return '调整学员排序'
     case 'USER_SAVE':
@@ -133,21 +152,33 @@ export function auditDetail(action: string, d: Row) {
     case 'PARTICIPATION':
       return '调整参与区间 ' + (Array.isArray(d) ? d.length : 0) + ' 条'
     case 'DIRECTORS':
-      return '总监人数 ' + d.old.length + ' → ' + d.next.length
+      return '总监人数 ' + count(d.old?.length) + ' → ' + count(d.next?.length)
     case 'TIMEOUT':
-      return (d.weekLabel ?? '') + '到期未交，锁定计划'
+      return week + '到期未交，锁定计划'
     case 'WEEK_SEAL':
-      return (d.weekLabel ?? '') + '封周并冻结考核结果'
+      return week + '封周并冻结考核结果'
     case 'TASK_RESET':
-      return (d.weekLabel ?? '') + '确认清除打卡 ' + d.taskIds.length + ' 项'
+      return week + '确认清除打卡 ' + count(d.taskIds?.length) + ' 项'
     case 'NOTIFICATION_REVIEW':
       return (d.delivered ? '核对已送达' : '核对未送达') + (d.invalidated ? '，原事件已失效' : '')
     case 'SUBMISSION_UNLOCK':
-      return (d.weekLabel ?? '') + '开放填报 ' + Number(d.hours) + ' 小时（不超过封周）'
+      return week + '开放填报 ' + count(d.hours) + ' 小时（不超过封周）'
     default:
       return (
         (
           {
+            TERM_FEATURES: '调整班级功能开关',
+            VISION_UPDATED: '更新成长愿景',
+            PARTNER_SHARING: '调整伙伴共享授权',
+            OUTCOME_RECORDED: '记录成果',
+            SUPPORT_CREATE: '发起支持请求',
+            SUPPORT_RESPOND: '回应支持请求',
+            SUPPORT_CLOSE: '结束支持请求',
+            SUPPORT_WITHDRAW: '撤回支持请求',
+            MOMENT_CREATE: '发布团队动态',
+            MOMENT_EDIT: '编辑团队动态',
+            MOMENT_WITHDRAW: '撤下团队动态',
+            CULTURE_UPDATED: '更新班级文化',
             BACKUP: '手工创建并校验在线备份',
             DOWNLOAD: '二次验密下载备份',
             EXEMPT: '当周无可执行日，免考',
@@ -158,4 +189,54 @@ export function auditDetail(action: string, d: Row) {
         )[action] ?? '系统操作'
       )
   }
+}
+
+function boundary(value: string, end: boolean) {
+  if (/^\d+$/.test(value)) {
+    const n = Number(value)
+    check(Number.isSafeInteger(n) && n <= 8640000000000000)
+    return n
+  }
+  return at(validDate(value)) + (end ? day - 1 : 0)
+}
+export function auditLogs(c: Ctx, b: Row): AuditLogDTO[] {
+  const filters: string[] = [],
+    args: (number | string)[] = []
+  function filter(sql: string, value: number | string) {
+    filters.push(sql)
+    args.push(value)
+  }
+  if (b.action) filter('a.action=?', b.action)
+  if (b.operatorId) filter('a.operator_id=?', id(b.operatorId))
+  if (b.from) filter('a.created_at>=?', iso(boundary(b.from, false)))
+  if (b.to) filter('a.created_at<=?', iso(boundary(b.to, true)))
+  if (b.termId === 'global' || b.termId === 'unknown') filters.push('t.id is null')
+  else if (b.termId) filter('t.id=?', id(b.termId))
+  const rows = c.db.all(
+    `select a.id,a.operator_id,a.target_type,a.target_id,a.action,a.created_at,
+ case when json_valid(a.detail_json) then a.detail_json else '{}' end detail_json,
+ case when u.status='ACTIVE' then u.display_name end actor,t.id term_id,t.name term_name
+ from audit_logs a left join users u on u.id=a.operator_id
+ left join terms t on t.id=case when a.target_type='term' then a.target_id
+ else coalesce(case when json_valid(a.detail_json) then coalesce(json_extract(a.detail_json,'$.termId'),json_extract(a.detail_json,'$.next.termId'),json_extract(a.detail_json,'$.currentWeek.termId')) end,
+ case a.target_type
+ when 'period' then (select min(json_extract(value,'$.termId')) from json_each(case when json_valid(a.detail_json) and substr(a.detail_json,1,1)='[' then a.detail_json else '[]' end) having count(distinct json_extract(value,'$.termId'))=1)
+ when 'submission' then (select term_id from week_submissions where id=a.target_id)
+ when 'notification' then (select term_id from notification_logs where id=a.target_id)
+ when 'snapshot' then (select term_id from weekly_snapshots where id=a.target_id)
+ when 'week' then (select term_id from week_rules where term_id=substr(a.target_id,1,instr(a.target_id,'/')-1) and term_id||'/'||module_code||'/'||week_start_date=a.target_id)
+ end) end` +
+      (filters.length ? ' where ' + filters.join(' and ') : '') +
+      ' order by a.id desc',
+    ...args,
+  )
+  return rows.map(({ detailJson, ...row }) => {
+    const data = JSON.parse(detailJson)
+    const detail = auditDetail(row.action, data ?? {})
+    return {
+      ...row,
+      termScope: row.termId == null ? 'GLOBAL_OR_UNKNOWN' : 'TERM',
+      detail,
+    } as AuditLogDTO
+  })
 }

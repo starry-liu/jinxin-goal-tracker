@@ -1,9 +1,11 @@
+import { features, requireFeature } from './features.js'
 import { audit, check, found, id, iso, rosterStatus, str, type Ctx, type Row } from '../core.js'
 import { allowOnly, text, cultureContext } from './culture.service.js'
 import { activeTerm } from './participation.service.js'
 import { commitments, goalSummary, resultSummary } from './commitments.service.js'
 import { loadLedger } from './ledger-data.js'
-import { ledger } from './ledger.service.js'
+import { ledger, linkActions } from './ledger.service.js'
+import type { MomentDTO } from '../../shared/types.js'
 import type { Register } from '../app.js'
 
 function current(c: Ctx, b: Row) {
@@ -102,13 +104,43 @@ function network(c: Ctx, t: number) {
       )
       .filter((x) => authorized(x) && (x.requesterId === actor.id || x.status !== 'WITHDRAWN'))
   }
-  return { users, members, byUser, eligible, requireStudent, partner, channel, requests }
+  return {
+    users,
+    members,
+    byUser,
+    eligible,
+    requireStudent,
+    partner,
+    channel,
+    requests,
+    authorized,
+  }
+}
+
+// Reuse live role and pairing checks. Former students retain their own non-partner requests.
+export function supportHistory(c: Ctx, t: number, u: number) {
+  const net = network(c, t)
+  return c.db
+    .all(
+      `select * from support_requests where term_id=? and ? in (requester_id,supporter_id)
+ and ? in (requester_id,supporter_id) and (status<>'WITHDRAWN' or requester_id=?)`,
+      t,
+      u,
+      c.actor.id,
+      c.actor.id,
+    )
+    .filter(
+      (x) =>
+        net.authorized(x) ||
+        (x.channel !== 'PARTNER' && x.requesterId === c.actor.id && u === c.actor.id),
+    )
 }
 
 function invite(c: Ctx, b: Row, admin: boolean) {
   const { actor, now, db } = c,
     t = current(c, b),
     net = network(c, t)
+  requireFeature(c, t, 'partnersEnabled')
   allowOnly(b, admin ? ['termId', 'inviterId', 'inviteeId'] : ['termId', 'inviteeId'])
   const a = admin ? id(b.inviterId) : actor.id,
     v = id(b.inviteeId)
@@ -158,6 +190,7 @@ function decide(c: Ctx, b: Row, pair: number) {
   const { inviterId: a, inviteeId: v, coordinatorId } = row
   const data: Row = { revision: version(row, b), updatedAt: now }
   const action = b.action
+  if (action === 'ACCEPT') requireFeature(c, t, 'partnersEnabled')
   if (action === 'END') {
     check(row.status === 'ACTIVE', 'VERSION_CONFLICT', 409)
     data.status = 'ENDED'
@@ -201,12 +234,19 @@ function decide(c: Ctx, b: Row, pair: number) {
   audit(c, 'PAIR_' + action, 'pair', pair, { termId: t, status: data.status ?? row.status })
   return { ...row, ...data }
 }
-function shared(c: Ctx, b: Row) {
+function shared(c: Ctx, b: Row, pairId?: number) {
   allowOnly(b, ['termId', 'userId'])
   const t = current(c, b),
     net = network(c, t),
     p = net.partner(c.actor.id)
-  check(p && (b.userId === undefined || id(b.userId) === p.id), 'FORBIDDEN', 403)
+  requireFeature(c, t, 'partnersEnabled')
+  check(
+    p &&
+      (pairId === undefined || p.pairId === pairId) &&
+      (b.userId === undefined || id(b.userId) === p.id),
+    'FORBIDDEN',
+    403,
+  )
   const requests = net.requests({ pairId: p.pairId })
   if (requests.some((x) => x.supporterId === c.actor.id && x.viewedAt == null)) {
     c.db.run(
@@ -242,6 +282,7 @@ function support(c: Ctx, b: Row, record?: number, read = false) {
     t = current(c, b),
     net = network(c, t)
   if (!record) {
+    requireFeature(c, t, 'supportEnabled')
     allowOnly(b, ['termId', 'moduleCode', 'supporterId', 'needText', 'preferredTime'])
     const m = b.moduleCode ?? null,
       v = id(b.supporterId)
@@ -332,6 +373,7 @@ function moment(c: Ctx, t: number, b: Row, record?: number) {
     audit(c, 'MOMENT_WITHDRAW', 'moment', old.id, { termId: t })
     return { id: record, revision, withdrawnAt: now }
   }
+  requireFeature(c, t, 'momentsEnabled')
   allowOnly(b, [
     'termId',
     'revision',
@@ -405,20 +447,13 @@ function team(c: Ctx, t: number) {
         }
       }
   }
-  const moments = db
-    .all(
-      `select x.*,u.display_name,u.avatar_bg from team_moments x join class_users u on x.user_id=u.id and x.term_id=u.term_id and ${rosterStatus('u.')}
- where x.term_id=? and x.withdrawn_at is null and u.status='ACTIVE' and u.is_student=1
- and (u.member_status='GRADUATED' or exists(select 1 from participation_periods p join term_module_configs mc using(term_id,module_code)
- where p.term_id=x.term_id and p.user_id=x.user_id and mc.is_enabled=1 and p.ends_at is null and (x.module_code is null or p.module_code=x.module_code)))
- and (x.module_code is null or exists(select 1 from term_module_configs m where m.term_id=x.term_id and m.module_code=x.module_code and m.is_enabled=1)) order by x.id desc`,
-      t,
-    )
-    .map(({ goalJson, ...x }) => ({ ...x, goal: goalJson ? JSON.parse(goalJson) : null }))
-  const net = term.isCurrent && !term.isArchived ? network(c, t) : null
+  const flags = features(c, t)
+  const moments = flags.momentsEnabled ? publicMoments(c, t) : []
+  const net = flags.partnersEnabled && term.isCurrent && !term.isArchived ? network(c, t) : null
   const partner = net?.partner(actor.id)
   return {
     ...cultureContext(c, term),
+    features: flags,
     termId: t,
     termName: term.name,
     actions: { total, done, progress: total ? Math.round((done * 1000) / total) / 10 : null },
@@ -427,6 +462,19 @@ function team(c: Ctx, t: number) {
       ? { ...person(net!.users.get(partner.id)!), title: net!.users.get(partner.id)!.title }
       : null,
   }
+}
+export function publicMoments(c: Ctx, t: number, limit = -1) {
+  return c.db
+    .all<Omit<MomentDTO,'goal'> & {goalJson:string|null}>(
+      `select x.*,u.display_name,u.avatar_bg from team_moments x join class_users u on x.user_id=u.id and x.term_id=u.term_id and ${rosterStatus('u.')}
+ where x.term_id=? and x.withdrawn_at is null and u.status='ACTIVE' and u.is_student=1
+ and (u.member_status='GRADUATED' or exists(select 1 from participation_periods p join term_module_configs mc using(term_id,module_code)
+ where p.term_id=x.term_id and p.user_id=x.user_id and mc.is_enabled=1 and p.ends_at is null and (x.module_code is null or p.module_code=x.module_code)))
+ and (x.module_code is null or exists(select 1 from term_module_configs m where m.term_id=x.term_id and m.module_code=x.module_code and m.is_enabled=1)) order by x.id desc limit ?`,
+      t,
+      limit,
+    )
+    .map(({ goalJson, ...x }) => ({ ...x, goal: goalJson ? JSON.parse(goalJson) : null }))
 }
 
 export function communityRoutes(r: Register) {
@@ -450,7 +498,9 @@ export function communityRoutes(r: Register) {
     })
   }
   r('GET', path + '/candidates', (c, b) => {
-    const net = network(c, current(c, b))
+    const t = current(c, b)
+    if (!features(c, t).partnersEnabled) return []
+    const net = network(c, t)
     if (!c.actor.isAdmin) net.requireStudent(c.actor.id)
     return [...net.users.values()]
       .filter(
@@ -459,10 +509,13 @@ export function communityRoutes(r: Register) {
       .map(person)
   })
   r('PATCH', path + '/:id', (c, b, p) => decide(c, b, id(p.id)))
+  r('GET', path + '/:id/shared', (c, b, p) => shared(c, b, id(p.id)))
   r('GET', path + '/shared', (c, b) => shared(c, b))
   r('GET', requests + '/candidates', (c, b) => {
     allowOnly(b, ['termId', 'moduleCode'])
-    const net = network(c, current(c, b)),
+    const t = current(c, b)
+    if (!features(c, t).supportEnabled) return []
+    const net = network(c, t),
       m = b.moduleCode ?? null
     net.requireStudent(c.actor.id, m)
     return [...net.users.values()].flatMap((x) => {
@@ -500,6 +553,32 @@ export function supportQueue(c: Ctx, data: import('../../shared/types.js').Repor
           (!x.moduleCode ? net.eligible(x.requesterId, m) : x.moduleCode === m) &&
           ['PENDING', 'RESPONDED'].includes(x.status),
       ) ?? []
+  // Only the selected week's submitted structures are needed. Sealed revisions override live rows.
+  const unplanned = new Map<number, { goalId: number; content: string }[]>()
+  const args = [t, m, data.focusWeek.weekStart]
+  for (const row of c.db.all(
+    `select s.user_id,g.id,g.content from week_submissions s join week_goals g on g.submission_id=s.id
+   where s.term_id=? and s.module_code=? and s.week_start_date=? and s.submitted_at is not null
+   and g.no_action_needed=0 and not exists(select 1 from daily_tasks d where d.submission_id=s.id and d.week_goal_id=g.id
+     and d.task_date in (select value from json_each(s.required_dates_json))) order by g.sort_order`,
+    ...args,
+  )) {
+    const list = unplanned.get(row.userId) ?? []
+    list.push({ goalId: row.id, content: row.content })
+    unplanned.set(row.userId, list)
+  }
+  for (const row of c.db.all(
+    'select user_id,detail_json from effective_snapshots where term_id=? and module_code=? and week_start_date=?',
+    ...args,
+  )) {
+    const d = JSON.parse(row.detailJson)
+    unplanned.set(
+      row.userId,
+      linkActions(d.weekGoals, d.dailyTasks, d.participation.requiredDates, true)
+        .filter((x) => x.needsActionPlan)
+        .map((x: Row) => ({ goalId: x.id, content: x.content })),
+    )
+  }
   const following = new Set(
     c.db
       .all(
@@ -515,10 +594,23 @@ export function supportQueue(c: Ctx, data: import('../../shared/types.js').Repor
     const mine = requests.filter((x) => x.requesterId === user.id)
     if ((!w.participating || w.isFuture) && !mine.length) return []
     const warning = warnings.get(user.id)
-    const arranged = following.has(user.id) || mine.some((x) => x.responseKind === 'ASSIST')
+    const assisted = mine.some((x) => x.responseKind === 'ASSIST')
+    const arranged = following.has(user.id) || assisted
     const completed = w.submitted && w.total > 0 && w.done === w.total
     const overdue = w.daily?.filter((d) => d.overdue).reduce((n, d) => n + d.total - d.done, 0) ?? 0
-    if (!mine.length && !warning && !arranged && !completed && w.submitted && !overdue) return []
+    const unplannedCommitments = w.submitted ? (unplanned.get(user.id) ?? []) : []
+    const pending = mine.some((x) => x.status === 'PENDING')
+    if (
+      !unplannedCommitments.length &&
+      !mine.length &&
+      !warning &&
+      !arranged &&
+      !completed &&
+      w.submitted &&
+      !overdue &&
+      !w.followupCount
+    )
+      return []
     return [
       {
         user: person(user),
@@ -529,7 +621,30 @@ export function supportQueue(c: Ctx, data: import('../../shared/types.js').Repor
         total: w.total,
         following: following.has(user.id),
         warning: warning ?? null,
-        status: completed ? 'COMPLETED' : arranged ? 'SUPPORT_ARRANGED' : 'NEEDS_ACTION',
+        unplannedCommitments,
+        unplannedCommitmentCount: unplannedCommitments.length,
+        actionStatus: !w.submitted
+          ? w.status === 'UNLOCKED' && w.unlockKind !== 'ONBOARDING'
+            ? 'MAKEUP_UNLOCKED'
+            : 'UNSUBMITTED'
+          : completed
+            ? 'COMPLETED'
+            : overdue
+              ? 'OVERDUE'
+              : 'IN_PROGRESS',
+        coachFollowupStatus: following.has(user.id)
+          ? 'FOLLOWING'
+          : (w.latestFollowupStatus ?? 'NONE'),
+        supportRequestStatus: pending ? 'PENDING' : mine.length ? 'RESPONDED' : 'NONE',
+        status: pending
+          ? 'NEEDS_ACTION'
+          : assisted
+            ? 'SUPPORT_ARRANGED'
+            : completed
+              ? 'COMPLETED'
+              : arranged
+                ? 'SUPPORT_ARRANGED'
+                : 'NEEDS_ACTION',
         requests: mine.map((x) => ({
           id: x.id,
           status: x.status,

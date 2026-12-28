@@ -1,3 +1,4 @@
+import { features, requireFeature } from './features.js'
 import { validDate } from './culture.service.js'
 import { commitments, goalSummary, resultSummary } from './commitments.service.js'
 import {
@@ -93,11 +94,16 @@ function timeline(c: Ctx, t: number, m: string, u: number, w: string, writable: 
       ' order by f.id',
     ...args,
   )
+  const enabled = features(c, t).reflectionsEnabled
   return {
     reflection: reflection ?? null,
     followups: followups.map((f) => ({
       ...f,
-      canEdit: writable && f.authorId === c.actor.id && !!followupRole(c, m),
+      canEdit:
+        writable &&
+        (enabled || f.followupStatus === 'FOLLOWING') &&
+        f.authorId === c.actor.id &&
+        !!followupRole(c, m),
     })),
   }
 }
@@ -109,6 +115,7 @@ export function review(
   w: string,
   action: 'read' | 'reflect' | 'comment',
 ) {
+  if (action !== 'read') requireFeature(c, t.id, 'reflectionsEnabled')
   const authorRole = followupRole(c, m)
   if (action === 'comment') check(authorRole, 'FORBIDDEN', 403)
   const u = student(c, b, action === 'comment' ? undefined : c.actor.id)
@@ -157,6 +164,15 @@ export function amend(c: Ctx, m: string, record: number, b: Row) {
     (b.termId === undefined || id(b.termId) === old.termId) &&
       (b.weekStart === undefined || b.weekStart === old.weekStartDate),
   )
+  if (!features(c, old.termId).reflectionsEnabled) {
+    check(
+      old.followupStatus === 'FOLLOWING' &&
+        b.followupStatus === 'RESOLVED' &&
+        ['content', 'nextCheckinDate', ...structured].every((k) => !(k in b) || b[k] === old[k]),
+      'FEATURE_DISABLED',
+      403,
+    )
+  }
   const eligible = checkWeek(c, old.termId, m, old.userId, old.weekStartDate, true)
   check(b.revision === old.revision, 'VERSION_CONFLICT', 409, { revision: old.revision })
   check(['content', 'followupStatus', 'nextCheckinDate', ...structured].some((k) => k in b))
@@ -191,6 +207,7 @@ export function reviews(c: Ctx, b: Row, t: TermDTO, m: string) {
     'select f.*,u.display_name author_name from weekly_followups f join users u on u.id=f.author_id where term_id=? and module_code=? and user_id=? order by f.id',
     ...args,
   )
+  const enabled = features(c, t.id).reflectionsEnabled
   const goals = commitments(c, t.id, m, u)
   return ledger(c, t.id, m, u, false)
     .weeks.filter(
@@ -209,6 +226,7 @@ export function reviews(c: Ctx, b: Row, t: TermDTO, m: string) {
         .map((r) => ({
           ...r,
           canEdit: !!(
+            (enabled || r.followupStatus === 'FOLLOWING') &&
             r.authorId === c.actor.id &&
             u === c.actor.id &&
             followupRole(c, m) &&

@@ -1,3 +1,4 @@
+import { requireFeature } from './features.js'
 import { classId, writableClass } from '../core.js'
 import { audit, check, found, id, str, type Ctx, type Row } from '../core.js'
 import {
@@ -169,6 +170,7 @@ export function vision(c: Ctx, termId: number, b?: Row): GrowthVisionDTO {
   const shareChanged = sharedWithPartner !== old.sharedWithPartner
   if (contentChanged) check(b.revision === old.revision, 'VERSION_CONFLICT', 409, old)
   if (shareChanged) {
+    if (sharedWithPartner) requireFeature(c, termId, 'partnersEnabled')
     // Legacy clients can grant once or revoke. Reopening always requires fresh consent.
     const legacy =
       b.shareRevision === undefined &&
