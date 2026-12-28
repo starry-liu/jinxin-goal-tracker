@@ -76,7 +76,7 @@ export interface TermDTO {
   activatedAt: number | null
   switchedAt: number | null
 }
-export interface GoalDTO {
+export interface GoalDTO extends Partial<GoalCriteria>, Partial<OutcomePair> {
   id: number
   content: string
   sortOrder: number
@@ -184,7 +184,9 @@ export interface TodayModuleDTO extends DueDTO {
   } | null
   reflectionSummary: ReviewSummaryDTO
 }
-export interface TodayDTO {
+export interface TodayDTO extends CultureContext {
+  growthVision: GrowthVisionDTO | null
+  commitments: (GoalDTO & { moduleCode: string })[]
   today: string
   term: TermDTO | null
   modules: TodayModuleDTO[]
@@ -477,7 +479,7 @@ export interface LockRequest {
   reason: string
   previewVersion?: string
 }
-export interface SnapshotRevisionRequest {
+export interface SnapshotRevisionRequest extends OutcomeConfirmation {
   snapshotId: number
   prevRevisionNo: number
   reason: string
@@ -488,13 +490,13 @@ export interface SnapshotRevisionRequest {
   weekGoals?: GoalInput[]
   dailyTasks?: TaskInput[]
 }
-export type GoalInput = { id?: number; clientId?: string; content: string }
-export type TaskInput = GoalInput & {
+export type GoalInput = Partial<GoalCriteria> & { id?: number; clientId?: string; content: string }
+export type TaskInput = Omit<GoalInput, keyof GoalCriteria> & {
   taskDate: string
   weekGoalId?: number | null
   weekGoalClientId?: string
 }
-interface SplitWrite {
+interface SplitWrite extends OutcomeConfirmation {
   termId?: number
   targetUserId?: number
   reason?: string
@@ -542,7 +544,7 @@ export interface RuleSyncPreviewDTO {
   syncedWeeks: string[]
   periodChanges: PeriodChangeDTO[]
 }
-export interface GoalWriteRequest {
+export interface GoalWriteRequest extends OutcomeConfirmation {
   termId: number
   targetUserId?: number
   reason?: string
@@ -625,6 +627,7 @@ export interface FrozenDetailDTO {
   dailyTasks: Task[]
 }
 export interface RevisionPreviewDTO {
+  outcomeConfirmation?: OutcomeImpactDTO
   snapshotId: number
   revisionNo: number
   previewVersion: string
@@ -648,3 +651,126 @@ export interface RevisionHistoryDTO {
     after: FrozenDetailDTO
   }[]
 }
+
+export interface BrandDTO {
+  title: string
+  subtitle: string
+  slogan: string
+}
+export interface MilestoneDTO {
+  id: number
+  termId: number
+  title: string
+  startDate: string
+  endDate: string
+  sortOrder: number
+  description: string
+}
+export interface CultureDTO {
+  termId: number
+  termCode: string
+  teamNickname: string
+  teamManifesto: string
+  sharedVision: string
+  partnerLabel: string
+  milestones: MilestoneDTO[]
+}
+export interface CultureContext {
+  brand: BrandDTO
+  culture: CultureDTO | null
+  journey: { totalDays: number; currentDay: number; status: 'UPCOMING' | 'ACTIVE' | 'ENDED' } | null
+}
+export interface ModulePromptDTO {
+  moduleCode: ModuleCode
+  promptsEnabled: boolean
+  goalPrompt: string
+  criteriaPrompt: string
+  example: string
+}
+export interface GrowthVisionDTO {
+  termId: number
+  userId: number
+  content: string
+  sharedWithPartner: boolean
+  revision: number
+  updatedAt: number | null
+}
+export interface GoalCriteria {
+  successCriteria: string
+  targetValue: number | null
+  targetUnit: string
+  sharedWithPartner: boolean
+}
+export interface OutcomeConfirmation {
+  outcomeConfirmationVersion?: string
+  confirmedGoalIds?: number[]
+}
+export const outcomeStatuses = [
+  'UNRECORDED',
+  'ACHIEVED',
+  'PARTIAL',
+  'NOT_YET',
+  'PENDING_CONFIRM',
+] as const
+export interface GoalLocator {
+  goalLevel: 'L1' | 'L2' | 'L3'
+  periodKey: string
+  goalId: number
+}
+export interface OutcomeFields {
+  outcomeStatus: (typeof outcomeStatuses)[number]
+  actualOutcome: string
+  actualValue: number | null
+  actualUnit: string
+  occurredDate: string | null
+  evidenceNote: string
+  nextStepNote: string
+  reflectionWeekStart: string | null
+  sharedWithPartner: boolean
+}
+export interface OutcomeWriteRequest extends GoalLocator, Partial<OutcomeFields> {
+  termId: number
+  revision: number
+  targetUserId?: number
+  reason?: string
+}
+export interface OutcomeDTO extends OutcomeFields {
+  revision: number
+  recordedAt: number | null
+  recordedBy: number | null
+  authorRole: 'STUDENT' | 'DIRECTOR' | null
+  timing: 'SEAL_TIME' | 'POST_SEAL' | null
+  goalContentSnapshot: string | null
+}
+export interface OutcomePair {
+  sealCutoffAt: number | null
+  sealedOutcome: OutcomeDTO | null
+  currentOutcome: OutcomeDTO
+}
+export interface ShareRequest extends GoalLocator {
+  termId: number
+  kind: 'GOAL' | 'OUTCOME'
+  sharedWithPartner: boolean
+  revision?: number
+}
+export type VisionWriteRequest = Pick<GrowthVisionDTO, 'termId' | 'revision'> &
+  Partial<Pick<GrowthVisionDTO, 'content' | 'sharedWithPartner'>>
+export interface OutcomeImpactDTO {
+  goalIds: number[]
+  outcomeConfirmationVersion: string
+  details: (GoalLocator &
+    Pick<OutcomeDTO, 'revision' | 'outcomeStatus' | 'actualOutcome' | 'actualValue' | 'actualUnit'> & {
+      content: string
+    })[]
+}
+export interface GoalOutcomeDTO extends GoalLocator, OutcomePair {
+  termId: number
+  moduleCode: string
+  userId: number
+  content: string
+  sharedWithPartner: boolean
+}
+export type CultureWriteRequest = Partial<Omit<CultureDTO, 'termId' | 'milestones'>> & {
+  milestones?: (Pick<MilestoneDTO, 'title' | 'startDate'> & Partial<Omit<MilestoneDTO, 'termId'>>)[]
+}
+export type PromptWriteRequest = Partial<Omit<ModulePromptDTO, 'moduleCode'>>

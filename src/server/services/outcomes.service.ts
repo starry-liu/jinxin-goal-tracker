@@ -1,0 +1,346 @@
+import {
+  audit,
+  canInspectModule,
+  check,
+  found,
+  id,
+  isModuleDirector,
+  str,
+  visible,
+  type Ctx,
+  type Row,
+} from '../core.js'
+import {
+  outcomeStatuses,
+  type GoalLocator,
+  type OutcomeDTO,
+  type OutcomePair,
+  type Week,
+  type GoalDTO,
+} from '../../shared/types.js'
+import { allowOnly, bool, text, validDate } from './culture.service.js'
+import {
+  criteria,
+  goalWhere,
+  locatorKeys,
+  numberOrNull,
+  scopeKeys,
+  type GoalScope,
+} from './goal-fields.js'
+import { ledger } from './ledger.service.js'
+import { loadLedger } from './ledger-data.js'
+import { activeTerm } from './participation.service.js'
+
+const empty: OutcomeDTO = {
+  outcomeStatus: 'UNRECORDED',
+  actualOutcome: '',
+  actualValue: null,
+  actualUnit: '',
+  occurredDate: null,
+  evidenceNote: '',
+  nextStepNote: '',
+  reflectionWeekStart: null,
+  sharedWithPartner: false,
+  revision: 0,
+  recordedAt: null,
+  recordedBy: null,
+  authorRole: null,
+  timing: null,
+  goalContentSnapshot: null,
+}
+function observation(row?: Row): OutcomeDTO {
+  if (!row) return { ...empty }
+  const data = Object.fromEntries(Object.keys(empty).map((k) => [k, row[k]]))
+  return { ...data, timing: row.isPostSeal ? 'POST_SEAL' : 'SEAL_TIME' } as OutcomeDTO
+}
+type Level = GoalLocator['goalLevel']
+const key = (m: string, l: Level, p: string, id: number) => [m, l, p, id].join('|')
+// Load once for the authorized student. A missing seal is distinct from a sealed, unrecorded result.
+export function outcomeIndex(c: Ctx, t: number, u: number, m?: string) {
+  const where = ' where term_id=? and user_id=? ' + (m ? 'and module_code=?' : "and goal_level='L1'")
+  const args = m ? [t, u, m] : [t, u]
+  function index(table: string, filter = '') {
+    const rows = c.db.all('select * from ' + table + where + filter, ...args)
+    return new Map(rows.map((r) => [key(r.moduleCode, r.goalLevel, r.periodKey, r.goalId), r]))
+  }
+  const heads = index('goal_outcomes')
+  // The grouping key includes the module for the all-module /today request.
+  // SQLite takes the other columns from the unique maximum revision in each scope.
+  const seals = index(
+    'goal_outcome_revisions',
+    ' and is_post_seal=0 group by module_code,goal_level,period_key,goal_id having max(revision)>0',
+  )
+  const shares = index('snapshot_goal_shares')
+  return (moduleCode: string, ws: Week[], batch?: ReturnType<typeof loadLedger>) => {
+    // Authorization is live even when the displayed goal came from frozen JSON.
+    const liveShares = new Map<string, boolean>()
+    if (batch) {
+      for (const g of batch.termGoals)
+        liveShares.set(key(moduleCode, 'L1', '', g.id), !!g.sharedWithPartner)
+      for (const [month, up] of batch.upper)
+        for (const g of up.monthGoals)
+          liveShares.set(key(moduleCode, 'L2', month, g.id), !!g.sharedWithPartner)
+      for (const sub of batch.submissions.get(u) ?? [])
+        for (const g of batch.goals.get(sub.id) ?? [])
+          liveShares.set(key(moduleCode, 'L3', sub.weekStartDate, g.id), !!g.sharedWithPartner)
+    }
+    const cutoffs = new Map<string, number | null>()
+    for (const w of ws)
+      for (const p of ['', w.yearMonth, w.weekStart]) {
+        const last = cutoffs.get(p)
+        cutoffs.set(p, last === null || w.sealedAt == null ? null : Math.max(last ?? 0, w.sealedAt))
+      }
+    function pair(goalLevel: Level, periodKey: string, goalId: number): OutcomePair {
+      const k = key(moduleCode, goalLevel, periodKey, goalId)
+      const sealCutoffAt = cutoffs.get(periodKey) ?? null
+      return {
+        sealCutoffAt,
+        sealedOutcome: sealCutoffAt === null ? null : observation(seals.get(k)),
+        currentOutcome: observation(heads.get(k)),
+      }
+    }
+    function decorate(goals: GoalDTO[], level: Level, period: string) {
+      for (const g of goals) {
+        const k = key(moduleCode, level, period, g.id)
+        Object.assign(g, criteria(g), pair(level, period, g.id))
+        g.sharedWithPartner =
+          liveShares.get(k) ?? shares.get(k)?.sharedWithPartner ?? g.sharedWithPartner
+      }
+    }
+    return { pair, decorate, archived: (k: string) => heads.get(k)?.goalDeletedAt != null }
+  }
+}
+
+function locate(b: Row): GoalLocator {
+  const goalLevel = b.goalLevel,
+    periodKey = b.periodKey ?? ''
+  check(
+    typeof periodKey === 'string' &&
+      ((goalLevel === 'L1' && periodKey === '') ||
+        (goalLevel === 'L2' && /^\d{4}-\d\d$/.test(periodKey)) ||
+        (goalLevel === 'L3' && validDate(periodKey))),
+  )
+  return { goalLevel, periodKey, goalId: id(b.goalId) }
+}
+function subject(c: Ctx, m: string, t: number, b: Row, write: boolean): GoalScope {
+  const userId = id(b.targetUserId ?? b.userId ?? c.actor.id)
+  if (userId === c.actor.id) check(c.actor.isStudent, 'FORBIDDEN', 403)
+  else
+    check(
+      write ? isModuleDirector(c.actor, m) && b.targetUserId != null : canInspectModule(c.actor, m),
+      'FORBIDDEN',
+      403,
+    )
+  found(c.db.one('select id from users where ' + visible + ' and id=?', userId))
+  return { termId: t, moduleCode: m, userId }
+}
+export function outcomeHistory(c: Ctx, m: string, t: number, b: Row) {
+  const s = subject(c, m, t, b, false),
+    g = locate(b)
+  const args = locatorKeys(s, g)
+  const head = found(c.db.one('select * from goal_outcomes where ' + goalWhere, ...args))
+  return {
+    ...s,
+    ...g,
+    goalDeletedAt: head.goalDeletedAt,
+    versions: c.db
+      .all('select * from goal_outcome_revisions where ' + goalWhere + ' order by revision', ...args)
+      .map(observation),
+  }
+}
+const address = ['termId', 'goalLevel', 'periodKey', 'goalId']
+export function outcomes(c: Ctx, m: string, t: number, b: Row, mode: 'read' | 'write' | 'share') {
+  const { db, actor, now } = c
+  const s = subject(c, m, t, b, mode !== 'read')
+  const u = s.userId,
+    self = u === actor.id
+  if (mode !== 'read') {
+    activeTerm(c, t)
+    check(
+      db.one(
+        'select 1 from participation_periods where term_id=? and module_code=? and user_id=? and ends_at is null',
+        ...scopeKeys(s),
+      ),
+      'NOT_PARTICIPATING',
+      409,
+    )
+  }
+  const batch = loadLedger(c, t, m, u, false)
+  const board = ledger(c, t, m, u, true, batch)
+  const goals = new Map<
+    string,
+    GoalLocator & { content: string; sharedWithPartner: boolean; live: boolean }
+  >()
+  function collect(list: Row[], goalLevel: Level, periodKey: string, live: boolean) {
+    for (const g of list) {
+      const k = key(m, goalLevel, periodKey, g.id)
+      if (!live && goals.get(k)?.live) continue
+      goals.set(k, {
+        goalLevel,
+        periodKey,
+        goalId: g.id,
+        content: g.content,
+        sharedWithPartner: !!g.sharedWithPartner,
+        live,
+      })
+    }
+  }
+  collect(batch.termGoals, 'L1', '', true)
+  for (const month of board.months) collect(month.monthGoals, 'L2', month.yearMonth, true)
+  for (const w of board.weeks) {
+    if (w.isSealed) {
+      collect(w.termGoals, 'L1', '', false)
+      collect(w.monthGoals, 'L2', w.yearMonth, false)
+    }
+    collect(w.weekGoals, 'L3', w.weekStart, !w.isSealed)
+  }
+  // A missing snapshot can hide an existing draft. Never match by ID alone.
+  for (const sub of batch.submissions.get(u) ?? []) {
+    for (const g of batch.goals.get(sub.id) ?? []) {
+      const k = key(m, 'L3', sub.weekStartDate, g.id)
+      if (!goals.has(k)) collect([g], 'L3', sub.weekStartDate, true)
+      else goals.get(k)!.live = true
+    }
+  }
+  const { pair, decorate, archived } = outcomeIndex(c, t, u, m)(m, batch.ws, batch)
+  for (const k of goals.keys()) if (archived(k)) goals.delete(k)
+  function result(g: GoalLocator) {
+    const item = found(goals.get(key(m, g.goalLevel, g.periodKey, g.goalId)))
+    const goal = {
+      id: g.goalId,
+      content: item.content,
+      sortOrder: 0,
+      sharedWithPartner: item.sharedWithPartner,
+    }
+    decorate([goal], g.goalLevel, g.periodKey)
+    return {
+      ...s,
+      ...g,
+      content: item.content,
+      sharedWithPartner: goal.sharedWithPartner,
+      ...pair(g.goalLevel, g.periodKey, g.goalId),
+    }
+  }
+  if (mode === 'read') {
+    if (b.goalId !== undefined) return result(locate(b))
+    return [...goals.values()].map(({ goalLevel, periodKey, goalId }) =>
+      result({ goalLevel, periodKey, goalId }),
+    )
+  }
+  const g = locate(b),
+    { goalLevel, periodKey, goalId } = g
+  const item = found(goals.get(key(m, goalLevel, periodKey, goalId)))
+  check(
+    board.weeks.some(
+      (w) =>
+        w.participating &&
+        (goalLevel === 'L1' || (goalLevel === 'L2' ? w.yearMonth : w.weekStart) === periodKey),
+    ),
+    'NOT_PARTICIPATING',
+    409,
+  )
+  const args = locatorKeys(s, g)
+  const old = db.one('select * from goal_outcomes where ' + goalWhere, ...args)
+  check(old?.goalDeletedAt == null, 'NOT_FOUND', 404)
+  const previous = observation(old)
+  if (mode === 'share') {
+    check(self, 'FORBIDDEN', 403)
+    allowOnly(b, [...address, 'kind', 'sharedWithPartner', 'revision'])
+    const sharedWithPartner = bool(b.sharedWithPartner)
+    if (b.kind === 'GOAL') {
+      if (item.live) {
+        const table =
+          goalLevel === 'L1' ? 'term_goals' : goalLevel === 'L2' ? 'month_goals' : 'week_goals'
+        db.update(table, { sharedWithPartner }, 'id=?', goalId)
+      } else if (
+        !db.update('snapshot_goal_shares', { sharedWithPartner, updatedAt: now }, goalWhere, ...args)
+          .changes
+      )
+        db.insert('snapshot_goal_shares', { ...s, ...g, sharedWithPartner, updatedAt: now })
+    } else {
+      check(b.kind === 'OUTCOME' && old)
+      if (b.revision !== undefined) check(b.revision === old.revision, 'VERSION_CONFLICT', 409, previous)
+      db.update('goal_outcomes', { sharedWithPartner }, goalWhere, ...args)
+    }
+    audit(c, 'PARTNER_SHARING', 'user', u, { ...s, ...g, kind: b.kind, sharedWithPartner })
+    return { ...g, kind: b.kind, sharedWithPartner }
+  }
+  allowOnly(b, [
+    ...address,
+    'revision',
+    'reason',
+    'targetUserId',
+    'outcomeStatus',
+    'actualOutcome',
+    'actualValue',
+    'actualUnit',
+    'occurredDate',
+    'evidenceNote',
+    'nextStepNote',
+    'reflectionWeekStart',
+    'sharedWithPartner',
+  ])
+  check(
+    [
+      'outcomeStatus',
+      'actualOutcome',
+      'actualValue',
+      'actualUnit',
+      'occurredDate',
+      'evidenceNote',
+      'nextStepNote',
+      'reflectionWeekStart',
+    ].some((k) => k in b),
+  )
+  const reason = self ? '' : str(b.reason)
+  check(b.revision === previous.revision, 'VERSION_CONFLICT', 409, previous)
+  const value = { ...previous, ...b }
+  check(outcomeStatuses.includes(value.outcomeStatus))
+  if (value.occurredDate !== null) validDate(value.occurredDate)
+  if (value.reflectionWeekStart !== null)
+    check(
+      db.one(
+        'select 1 from weekly_reflections where term_id=? and module_code=? and user_id=? and week_start_date=?',
+        ...scopeKeys(s),
+        validDate(value.reflectionWeekStart),
+      ),
+    )
+  check(self || value.sharedWithPartner === previous.sharedWithPartner, 'FORBIDDEN', 403)
+  const { sealCutoffAt, sealedOutcome } = pair(goalLevel, periodKey, goalId)
+  const data = {
+    revision: previous.revision + 1,
+    recordedBy: actor.id,
+    recordedAt: now,
+    authorRole: self ? 'STUDENT' : 'DIRECTOR',
+    reason,
+    goalContentSnapshot: item.content,
+    isPostSeal: sealCutoffAt !== null && now > sealCutoffAt,
+    outcomeStatus: value.outcomeStatus,
+    actualOutcome: text(value.actualOutcome),
+    actualValue: numberOrNull(value.actualValue),
+    actualUnit: text(value.actualUnit, 50),
+    occurredDate: value.occurredDate,
+    reflectionWeekStart: value.reflectionWeekStart,
+    evidenceNote: text(value.evidenceNote),
+    nextStepNote: text(value.nextStepNote),
+    sharedWithPartner: bool(value.sharedWithPartner),
+  }
+  if (old) db.update('goal_outcomes', data, goalWhere, ...args)
+  else db.insert('goal_outcomes', { ...s, ...g, ...data })
+  db.insert('goal_outcome_revisions', { ...s, ...g, ...data })
+  audit(c, self ? 'OUTCOME_RECORDED' : 'DIRECTOR_CORRECTION', 'user', u, {
+    ...s,
+    ...g,
+    reason,
+    revision: data.revision,
+    isPostSeal: data.isPostSeal,
+  })
+  const currentOutcome = observation(data)
+  return {
+    ...s,
+    ...g,
+    sealCutoffAt,
+    currentOutcome,
+    sealedOutcome: sealCutoffAt === now ? currentOutcome : sealedOutcome,
+  }
+}

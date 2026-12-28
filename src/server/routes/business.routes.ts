@@ -1,3 +1,5 @@
+import { outcomeIndex, outcomeHistory, outcomes } from '../services/outcomes.service.js'
+import { goalFields } from '../services/goal-fields.js'
 import { review, amend, followupRole } from '../services/review.service.js'
 import { todayActions, queue } from '../services/supervision.service.js'
 import { copyWeek } from '../services/copy.service.js'
@@ -66,6 +68,17 @@ function detail(c: Ctx, b: Row, m: string, u: number, panorama = false) {
   const t = scope(c, b, m),
     batch = loadLedger(c, t.id, m, u, inspect && panorama),
     data = ledger(c, t.id, m, u, true, batch)
+  // Attach observations only to authorized responses, never to score calculations or snapshot JSON.
+  const { decorate } = outcomeIndex(c, t.id, u, m)(m, batch.ws, batch)
+  decorate(batch.termGoals, 'L1', '')
+  for (const month of data.months) decorate(month.monthGoals, 'L2', month.yearMonth)
+  for (const w of data.weeks) {
+    if (w.isSealed) {
+      decorate(w.termGoals, 'L1', '')
+      decorate(w.monthGoals, 'L2', w.yearMonth)
+    }
+    decorate(w.weekGoals, 'L3', w.weekStart)
+  }
   if (!panorama) {
     const x = focus(data.weeks as (Row & { weekStart: string })[], c.now, b.weekStart)
     return { ...x, termId: t.id, targetUser: x.user ?? user }
@@ -366,6 +379,15 @@ export function businessRoutes(r: Register) {
   const a = '/workbench/:moduleCode',
     z = '/reports/:moduleCode'
   r('GET', '/today', (c) => todayActions(c))
+  r('GET', a + '/outcomes/history', (c, b, p) =>
+    outcomeHistory(c, p.moduleCode, scope(c, b, p.moduleCode).id, b),
+  )
+  for (const [method, path, mode] of [
+    ['GET', '/outcomes', 'read'],
+    ['PUT', '/outcomes', 'write'],
+    ['PATCH', '/sharing', 'share'],
+  ] as const)
+    r(method, a + path, (c, b, p) => outcomes(c, p.moduleCode, scope(c, b, p.moduleCode).id, b, mode))
   const weekPath = a + '/week/:weekStart'
   r('GET', weekPath + '/review', (c, b, p) =>
     review(c, b, scope(c, b, p.moduleCode), p.moduleCode, p.weekStart, 'read'),
@@ -424,6 +446,7 @@ export function businessRoutes(r: Register) {
         'targetUserId',
         'reason',
         field,
+        ...(field === 'dailyTasks' ? [] : ['confirmedGoalIds', 'outcomeConfirmationVersion']),
         ...(upper ? [field + 'Version'] : ['revision', 'confirmedTaskIds', 'confirmationVersion']),
       ]
       check(Object.keys(b).every((k) => allowed.includes(k)) && Array.isArray(b[field]))
@@ -431,7 +454,7 @@ export function businessRoutes(r: Register) {
         'content',
         'id',
         'clientId',
-        ...(field === 'dailyTasks' ? ['taskDate', 'weekGoalId'] : []),
+        ...(field === 'dailyTasks' ? ['taskDate', 'weekGoalId'] : goalFields),
       ]
       check(
         b[field].every(

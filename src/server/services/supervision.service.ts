@@ -1,3 +1,6 @@
+import { cultureContext, vision } from './culture.service.js'
+import { outcomeIndex } from './outcomes.service.js'
+import { loadLedger } from './ledger-data.js'
 import { check, type Ctx } from '../core.js'
 import type {
   AdminHealthDTO,
@@ -20,11 +23,20 @@ export function todayActions(c: Ctx): TodayDTO {
   const today = date(now),
     term = db.one('select * from terms where is_current=1 and is_archived=0') as TermDTO | undefined
   const modules: TodayModuleDTO[] = []
-  if (!term) return { today, term: null, modules }
+  const context = cultureContext(c, term)
+  const commitments: TodayDTO['commitments'] = []
+  if (!term) return { today, term: null, modules, ...context, commitments, growthVision: null }
+  const index = outcomeIndex(c, term.id, actor.id)
   for (const { moduleCode, moduleName } of db.all(
     'select module_code,module_name from module_configs where is_enabled=1 order by sort_order',
   )) {
-    const w = ledger(c, term.id, moduleCode, actor.id).weeks.find((x) => x.isCurrent && x.participating)
+    const batch = loadLedger(c, term.id, moduleCode, actor.id, false)
+    const board = ledger(c, term.id, moduleCode, actor.id, true, batch)
+    if (board.weeks.some((x) => x.participating)) {
+      index(moduleCode, batch.ws).decorate(batch.termGoals, 'L1', '')
+      commitments.push(...batch.termGoals.map((g) => ({ ...g, moduleCode })))
+    }
+    const w = board.weeks.find((x) => x.isCurrent && x.participating)
     if (!w) continue
     const { submitted, submission: s, deadlines: d, rule, participation: p } = w
     const daily = w.daily.find((x) => x.taskDate === today)
@@ -106,7 +118,7 @@ export function todayActions(c: Ctx): TodayDTO {
       },
     })
   }
-  return { today, term, modules }
+  return { today, term, modules, ...context, commitments, growthVision: vision(c, term.id) }
 }
 const actions: Record<FollowupReason, string> = {
   OVERDUE_UNSUBMITTED: '联系学员核对情况，必要时由板块总监授权补交',

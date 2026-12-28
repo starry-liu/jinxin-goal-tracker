@@ -19,6 +19,7 @@ export function fail(code = 'INVALID_INPUT', status = 400, data?: unknown): neve
     PLAN_INCOMPLETE: '请补全目标与每日行动',
     NOT_PARTICIPATING: '该周未参与',
     VERSION_CONFLICT: '数据已变化，请保留输入并刷新',
+    OUTCOME_CHANGE_CONFIRMATION_REQUIRED: '请确认归档关联的成果记录',
     TASK_CHANGE_CONFIRMATION_REQUIRED: '请确认清除受影响的完成记录',
     TERM_READ_ONLY: '学期不可修改',
     NOT_FOUND: '记录不存在',

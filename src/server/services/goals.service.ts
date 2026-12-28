@@ -1,3 +1,11 @@
+import {
+  criteria,
+  prepareGoals,
+  sameGoal,
+  removed,
+  protectOutcomes,
+  type Removed,
+} from './goal-fields.js'
 import type { Week, Submission, Task } from '../../shared/types.js'
 import { evaluate } from './layers.service.js'
 import { check, isModuleDirector, visible, hash, audit, str, id, type Row, type Ctx } from '../core.js'
@@ -16,7 +24,7 @@ type UpperLevel = 'term' | 'month'
 function readGoals(c: Ctx, t: number, m: string, u: number, ym: string, level: UpperLevel) {
   const month = level === 'month'
   return c.db.all(
-    'select id,content,sort_order,updated_at from ' +
+    'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner from ' +
       level +
       '_goals where term_id=? and module_code=? and user_id=?' +
       (month ? ' and year_month=?' : '') +
@@ -40,7 +48,11 @@ export function upper(c: Ctx, t: number, m: string, u: number, ym: string) {
 export function lower(c: Ctx, s: Submission) {
   const q = ' where submission_id=? order by sort_order,id'
   return {
-    weekGoals: c.db.all('select id,content,sort_order from week_goals' + q, s.id || 0),
+    weekGoals: c.db.all(
+      'select id,content,sort_order,success_criteria,target_value,target_unit,shared_with_partner from week_goals' +
+        q,
+      s.id || 0,
+    ),
     dailyTasks: c.db.all(
       'select id,content,sort_order,task_date,weekday,week_goal_id,is_completed,completed_at from daily_tasks' +
         q,
@@ -88,9 +100,15 @@ function authorize(c: Ctx, b: Row, lock: import('../../shared/types.js').LayerLo
   )
   str(b.reason)
 }
-export function saveUpper(c: Ctx, m: string, b: Row): ReturnType<typeof upper>
+export function saveUpper(
+  c: Ctx,
+  m: string,
+  b: Row,
+  only?: undefined,
+  pending?: Removed,
+): ReturnType<typeof upper>
 export function saveUpper(c: Ctx, m: string, b: Row, only: UpperLevel): Row
-export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel) {
+export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel, pending: Removed = []) {
   const t = id(b.termId),
     u = target(c, m, b),
     ym = b.yearMonth
@@ -135,18 +153,26 @@ export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel) {
       b.termGoalsVersion === old.termGoalsVersion && b.monthGoalsVersion === old.monthGoalsVersion,
       { termGoalsVersion: old.termGoalsVersion, monthGoalsVersion: old.monthGoalsVersion },
     )
+  const deleted: Removed = [...pending]
   for (const level of ['term', 'month'] as const) {
     const month = level === 'month',
       k = month ? 'monthGoals' : 'termGoals',
       table = level + '_goals'
     if ((only && only !== level) || b[k] === undefined) continue
     const previous = old[k]!
-    const items = lines(b[k], 5)
+    const raw = lines(b[k], 5)
+    // Legacy submissions can repeat an unchanged list of plain strings without IDs.
+    if (
+      raw.length === previous.length &&
+      raw.every((x, i) => x.id == null && x.content === previous[i].content)
+    )
+      raw.forEach((x, i) => {
+        x.id = previous[i].id
+      })
+    const items = prepareGoals(raw, previous, u === c.actor.id)
     if (
       items.length === previous.length &&
-      items.every(
-        (x, i) => x.content === previous[i].content && (x.id == null || x.id === previous[i].id),
-      )
+      items.every((x, i) => sameGoal(x, previous[i]) && (x.id == null || x.id === previous[i].id))
     )
       continue
     const levelKey = month ? 'L2' : 'L1'
@@ -159,7 +185,7 @@ export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel) {
         level: levelKey,
         reason: b.reason,
         before: old[k],
-        after: items.map((x) => x.content),
+        after: items.map((x) => ({ content: x.content, ...criteria(x) })),
       })
     if (!items.length)
       check(
@@ -175,13 +201,13 @@ export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel) {
         400,
         { missing: [k] },
       )
+    deleted.push(...removed(levelKey, month ? ym : '', previous, items))
     items.forEach((x, i) => {
-      const data = { content: x.content, sortOrder: i + 1, updatedAt: c.now }
+      const data = { ...criteria(x), content: x.content, sortOrder: i + 1, updatedAt: c.now }
       if (x.id != null) {
         const prev = previous.find((g) => g.id === x.id)
         check(prev)
-        if (prev.content !== x.content || prev.sortOrder !== i + 1)
-          c.db.update(table, data, 'id=?', x.id)
+        if (!sameGoal(prev, x) || prev.sortOrder !== i + 1) c.db.update(table, data, 'id=?', x.id)
       } else
         c.db.insert(table, {
           ...data,
@@ -195,6 +221,7 @@ export function saveUpper(c: Ctx, m: string, b: Row, only?: UpperLevel) {
     for (const g of previous)
       if (!items.some((x) => x.id === g.id)) c.db.run('delete from ' + table + ' where id=?', g.id)
   }
+  protectOutcomes(c, { termId: t, moduleCode: m, userId: u }, b, deleted)
   return readScope()
 }
 export function editableDates(w: Week, s: Submission, now: number) {
@@ -248,7 +275,11 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
   )
   const active = old.dailyTasks.filter((t) => !excluded.includes(t))
   const expired = goalsOnly ? [] : active.filter((t) => !dates.includes(t.taskDate)).map((t) => t.id)
-  const goals = lines(b.weekGoals === undefined ? old.weekGoals : b.weekGoals, 10)
+  const goals = prepareGoals(
+    lines(b.weekGoals === undefined ? old.weekGoals : b.weekGoals, 10),
+    old.weekGoals,
+    u === c.actor.id,
+  )
   if (goalsOnly && s.submittedAt)
     check(goals.length, 'PLAN_INCOMPLETE', 400, { missing: ['weekGoals'], missingDates: [] })
   const requested = lines(b.dailyTasks === undefined ? active : b.dailyTasks)
@@ -295,7 +326,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
     prev.content !== t.content || prev.taskDate !== t.taskDate || prev.weekGoalId !== reference(t)
   const changedGoals =
     goals.length !== old.weekGoals.length ||
-    goals.some((g, i) => g.id !== old.weekGoals[i]?.id || g.content !== old.weekGoals[i]?.content)
+    goals.some((g, i) => g.id !== old.weekGoals[i]?.id || !sameGoal(g, old.weekGoals[i]))
   const changedTasks =
     tasks.length !== active.length ||
     tasks.some((t, i) => t.id !== active[i].id || differs(active[i], t))
@@ -312,7 +343,8 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
   })
   const affected = details.map((x) => x.id)
   if (affected.length || confirming) {
-    const normalizedGoals = (items: Row[]) => items.map((g) => [g.id, g.clientId, g.content])
+    const normalizedGoals = (items: Row[]) =>
+      items.map((g) => [g.id, g.clientId, g.content, criteria(g)])
     const confirmationVersion = hash([
       c.actor.id,
       u,
@@ -352,15 +384,24 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
     return
   }
   const correction = behalf || (changedGoals && !locks.L3.canEdit) || (changedTasks && !locks.L4.canEdit)
-  const up =
-    !cleanSubmit && (submit || b.saveUpper === true)
-      ? saveUpper(c, w.moduleCode, {
+  const deleted = removed('L3', w.weekStart, old.weekGoals, goals)
+  const writesUpper = !cleanSubmit && (submit || b.saveUpper === true)
+  if (!writesUpper)
+    protectOutcomes(c, { termId: w.termId, moduleCode: w.moduleCode, userId: u }, b, deleted)
+  const up = writesUpper
+    ? saveUpper(
+        c,
+        w.moduleCode,
+        {
           ...b,
           termId: w.termId,
           yearMonth: w.yearMonth,
           weekStart: w.weekStart,
-        })
-      : upper(c, w.termId, w.moduleCode, u, w.yearMonth)
+        },
+        undefined,
+        deleted,
+      )
+    : upper(c, w.termId, w.moduleCode, u, w.yearMonth)
   if (submit || (s.submittedAt && !goalsOnly)) {
     const { hasTasks, missingDates } = taskCoverage(
       dates,
@@ -394,7 +435,7 @@ export function savePlan(c: Ctx, w: Week, b: Row, submit: boolean, only?: 'L3' |
   )
   const refs = new Map<string, number>()
   goals.forEach((g, i) => {
-    const data = { content: g.content, sortOrder: i + 1, updatedAt: now }
+    const data = { ...criteria(g), content: g.content, sortOrder: i + 1, updatedAt: now }
     if (g.id != null) {
       check(old.weekGoals.some((x) => x.id === g.id))
       if (changedGoals) db.update('week_goals', data, 'id=?', g.id)

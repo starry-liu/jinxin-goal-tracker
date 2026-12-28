@@ -1,5 +1,6 @@
+import { cultureContext } from '../services/culture.service.js'
 import bcrypt from 'bcryptjs'
-import { check, found, str, setting, audit, type Ctx, type Row } from '../core.js'
+import { check, id, found, str, setting, audit, type Ctx, type Row } from '../core.js'
 import { identity } from '../middlewares/auth.js'
 import { termInfo } from '../services/config.service.js'
 import type { Register } from '../app.js'
@@ -74,7 +75,7 @@ export function authRoutes(route: Register) {
     c.db.run('update users set session_version=session_version+1 where id=?', c.actor.id)
     return { loggedOut: true }
   })
-  route('GET', '/auth/bootstrap', (c) => {
+  route('GET', '/auth/bootstrap', (c, b) => {
     const currentUser = publicUser(c, c.user)
     if (c.user.mustChangePassword)
       return {
@@ -88,10 +89,14 @@ export function authRoutes(route: Register) {
     const terms = c.db
       .all('select * from terms where is_confirmed=1 order by start_date desc')
       .map((t) => termInfo(c, t))
+    const currentTerm = terms.find((t) => t.isCurrent) ?? null
+    const selected =
+      b.termId === undefined ? currentTerm : found(terms.find((t) => t.id === id(b.termId)))
     return {
+      ...cultureContext(c, selected),
       currentUser,
       terms,
-      currentTerm: terms.find((t) => t.isCurrent) ?? null,
+      currentTerm,
       serverTime: c.now,
       systemTitle: setting(c.db, 'system_title'),
       modules: c.db.all(

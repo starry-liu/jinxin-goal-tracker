@@ -14,7 +14,7 @@ function decode(row: Row): Row {
       k.replace(/_([a-z])/g, (_, c) => c.toUpperCase()),
       v !== null && k.endsWith('_at')
         ? Date.parse(v)
-        : /^(is_|must_|enable_|require_)/.test(k)
+        : /^(is_|must_|enable_|require_|shared_with_partner$|prompts_enabled$)/.test(k)
           ? !!v
           : v,
     ]),
@@ -100,7 +100,7 @@ export class Store {
       check(
         copy.pragma('integrity_check', { simple: true }) === 'ok' &&
           !(copy.pragma('foreign_key_check') as unknown[]).length &&
-          [1, 2, 3, 4, 5].includes(Number(copy.pragma('user_version', { simple: true }))),
+          [1, 2, 3, 4, 5, 6].includes(Number(copy.pragma('user_version', { simple: true }))),
       )
     } finally {
       copy.close()

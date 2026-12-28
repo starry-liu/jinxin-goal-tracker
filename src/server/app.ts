@@ -1,3 +1,4 @@
+import {cultureRoutes} from './routes/culture.routes.js'
 import Fastify, { type FastifyInstance, type FastifyReply, type HTTPMethods } from 'fastify'
 import jwt from '@fastify/jwt'
 import { loginLimit } from './services/login-limit.js'
@@ -154,6 +155,7 @@ export async function createApp(
     { app },
   )
   authRoutes(route)
+  cultureRoutes(route)
   businessRoutes(route)
   adminRoutes(route)
   app.get('/api/health', async (_, reply) => {

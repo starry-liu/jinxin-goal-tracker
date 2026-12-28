@@ -8,7 +8,11 @@ import type { Store } from './connection.js'
 export function migrate(db: Store, now: number) {
   db.tx(() => {
     const v = db.raw.pragma('user_version', { simple: true })
-    check(v === 0 || v === 1 || v === 2 || v === 3 || v === 4 || v === 5, 'UNSUPPORTED_DB_VERSION', 500)
+    check(
+      v === 0 || v === 1 || v === 2 || v === 3 || v === 4 || v === 5 || v === 6,
+      'UNSUPPORTED_DB_VERSION',
+      500,
+    )
     if (!v) {
       db.raw.exec(readFileSync(new URL('./sql/001_init.sql', import.meta.url), 'utf8'))
     }
@@ -27,9 +31,16 @@ export function migrate(db: Store, now: number) {
       db.raw.exec(readFileSync(new URL('./sql/005_v25.sql', import.meta.url), 'utf8'))
       db.raw.pragma('user_version=5')
     }
+    if (v < 6) {
+      db.raw.exec(readFileSync(new URL('./sql/006_v27.sql', import.meta.url), 'utf8'))
+      db.raw.pragma('user_version=6')
+    }
   })
   db.tx(() => {
     for (const [key, value] of [
+      ['brand_title', '尽心致胜 · LP 领袖行动'],
+      ['brand_subtitle', 'Leadership Program'],
+      ['brand_slogan', '以承诺指引行动，以行动创造结果，以成长支持他人。'],
       ['jwt_secret', randomBytes(32).toString('hex')],
       ['system_title', '尽心致胜 · 学员目标管理与数据报表系统'],
     ])

@@ -1,3 +1,4 @@
+import { criteria, revisionIds, protectOutcomes, removed } from './goal-fields.js'
 import {
   audit,
   check,
@@ -55,7 +56,7 @@ export function history(c: Ctx, m: string, snapshotId: number) {
   }
 }
 // Only the editable structure may come from the client. Carry completion from identical historical tasks.
-function reviseDetail(b: Row, d: Row) {
+function reviseDetail(b: Row, d: Row, ids: ReturnType<typeof revisionIds>) {
   const refs = new Map<string, number>()
   function items(k: string, max = Infinity) {
     const old: Row[] = d[k]
@@ -65,12 +66,17 @@ function reviseDetail(b: Row, d: Row) {
     return values.map((x, i) => {
       const prev = old.find((o) => o.id === x.id)
       check(prev || x.id == null)
-      const item = { id: x.id ?? nextId++, sortOrder: i + 1, content: x.content }
+      const item = {
+        id: x.id ?? (k === 'dailyTasks' ? nextId++ : ids.next(k)),
+        sortOrder: i + 1,
+        content: x.content,
+      }
       if (k === 'weekGoals' && x.clientId) refs.set(x.clientId, item.id)
       return { item, x, prev }
     })
   }
-  const goals = (k: string, n: number) => items(k, n).map((x) => ({ ...x.prev, ...x.item }))
+  const goals = (k: string, n: number) =>
+    items(k, n).map((x) => ({ ...x.prev, ...x.item, ...criteria(x.x, x.prev, false) }))
   const termGoals = goals('termGoals', 5),
     monthGoals = goals('monthGoals', 5),
     weekGoals = goals('weekGoals', 10)
@@ -89,8 +95,7 @@ function reviseDetail(b: Row, d: Row) {
       const { taskDate } = x
       check(dates.includes(taskDate))
       check(x.weekGoalId == null || x.weekGoalClientId == null)
-      let weekGoalId =
-        x.weekGoalClientId == null ? (x.weekGoalId ?? null) : refs.get(x.weekGoalClientId)
+      let weekGoalId = x.weekGoalClientId == null ? (x.weekGoalId ?? null) : refs.get(x.weekGoalClientId)
       if (weekGoalId !== null && !weekGoals.some((g) => g.id === weekGoalId)) {
         check(d.weekGoals.some((g: Row) => g.id === weekGoalId))
         weekGoalId = null
@@ -158,7 +163,15 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
   })
   const before = detailWithStatus(current.detailJson, current.submissionFinalStatus)
   check(before.participation.participating, 'NOT_PARTICIPATING', 409)
-  const { after, resets } = reviseDetail(b, before)
+  const scope = { termId, moduleCode: m, userId }
+  const ids = revisionIds(c, scope)
+  const { after, resets } = reviseDetail(b, before, ids)
+  const deleted = [
+    ...removed('L1', '', before.termGoals, after.termGoals),
+    ...removed('L2', w.yearMonth, before.monthGoals, after.monthGoals),
+    ...removed('L3', w.weekStart, before.weekGoals, after.weekGoals),
+  ]
+  const outcomeConfirmation = protectOutcomes(c, scope, b, deleted, true)
   const supplement = current.submissionFinalStatus === 'MISSING'
   const finalStatus = supplement ? 'LATE_MAKEUP' : current.submissionFinalStatus
   const assessed = after.dailyTasks.filter((t: Row) =>
@@ -171,11 +184,14 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
     c.actor.id,
     snapshotId,
     reason,
+    outcomeConfirmation,
     after,
     rows.map((r) => [r.id, r.revisionNo]),
   ])
   if (!preview) {
     check(b.previewVersion === previewVersion, 'VERSION_CONFLICT', 409)
+    protectOutcomes(c, scope, b, deleted)
+    ids.reserve()
     check(
       Array.isArray(b.confirmedTaskIds) &&
         b.confirmedTaskIds.length === resets.length &&
@@ -256,6 +272,7 @@ export function revise(c: Ctx, m: string, snapshotId: number, b: Row, preview: b
     resets,
     impacts,
     previewVersion,
+    outcomeConfirmation,
     revisionNo: current.revisionNo + Number(!preview),
   }
 }

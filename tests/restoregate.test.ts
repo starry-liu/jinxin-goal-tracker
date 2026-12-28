@@ -73,7 +73,7 @@ test('Restored copy keeps business records, scheduler and external sending isola
     expect(counts(copy.db)).toEqual(before)
     for (const name of tables)
       expect(copy.db.all('select * from ' + name)).toEqual(f.db.all('select * from ' + name))
-    expect(copy.db.raw.pragma('user_version', { simple: true })).toBe(5)
+    expect(copy.db.raw.pragma('user_version', { simple: true })).toBe(6)
     expect(copy.db.raw.pragma('integrity_check', { simple: true })).toBe('ok')
     expect(copy.db.raw.pragma('foreign_key_check')).toEqual([])
     expect(copy.db.one('select week_progress,week_done_tasks from weekly_snapshots')).toEqual({

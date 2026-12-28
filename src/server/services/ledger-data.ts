@@ -80,7 +80,7 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
   const goals = group(
     target
       ? db.all<GoalDTO & { submissionId: number }>(
-          'select g.submission_id,g.id,g.content,g.sort_order from week_goals g join week_submissions s on g.submission_id=s.id where s.term_id=? and s.module_code=? and s.user_id=? order by g.sort_order,g.id',
+          'select g.submission_id,g.id,g.content,g.sort_order,g.success_criteria,g.target_value,g.target_unit,g.shared_with_partner from week_goals g join week_submissions s on g.submission_id=s.id where s.term_id=? and s.module_code=? and s.user_id=? order by g.sort_order,g.id',
           t,
           m,
           target,
@@ -91,7 +91,7 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
   const upperScope = ' where term_id=? and module_code=? and user_id=? order by sort_order,id'
   const termGoals = target
     ? db.all<GoalDTO>(
-        'select id,content,sort_order,updated_at from term_goals' + upperScope,
+        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner from term_goals' + upperScope,
         t,
         m,
         target,
@@ -99,7 +99,7 @@ export function loadLedger(c: Ctx, t: number, m: string, target?: number, allUse
     : []
   const monthly = target
     ? db.all<GoalDTO & { yearMonth: string }>(
-        'select id,content,sort_order,updated_at,year_month from month_goals' + upperScope,
+        'select id,content,sort_order,updated_at,success_criteria,target_value,target_unit,shared_with_partner,year_month from month_goals' + upperScope,
         t,
         m,
         target,
