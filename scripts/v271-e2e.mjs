@@ -159,7 +159,8 @@ async function run(viewport) {
     const alice = await student('Alice', 1),
       former = await student('Former', 1),
       disabled = await student('Disabled', 1),
-      moved = await student('Moved', 1)
+      moved = await student('Moved', 1),
+      director = await student('Director', 1)
     const mentor = await api(admin, accounts, {
       username: 'Mentor',
       displayName: 'Mentor',
@@ -168,7 +169,7 @@ async function run(viewport) {
     await api(admin, terms + '/1/members', { userId: mentor.id, isCoach: true, isStudent: false })
     const coach = await activate('Mentor')
     const firstWeek = '/workbench/career/week/2027-01-11'
-    for (const x of [alice, former, disabled, moved]) {
+    for (const x of [alice, former, disabled, moved, director]) {
       await seed(x.token, 1, '2027-01-11')
       await api(
         x.token,
@@ -195,13 +196,17 @@ async function run(viewport) {
       'PUT',
     )
     await api(admin, accounts + '/' + disabled.id, { status: 'DISABLED' }, 'PATCH')
-    const move = { userId: moved.id, isStudent: false, isCoach: true, directorModules: [] }
-    await api(
-      admin,
-      members,
-      { ...move, previewVersion: (await api(admin, members + '/preview', move)).previewVersion },
-      'PUT',
-    )
+    for (const move of [
+      { userId: moved.id, isStudent: false, isCoach: true, directorModules: [] },
+      { userId: director.id, isStudent: false, isCoach: false, directorModules: ['career'] },
+    ]) {
+      await api(
+        admin,
+        members,
+        { ...move, previewVersion: (await api(admin, members + '/preview', move)).previewVersion },
+        'PUT',
+      )
+    }
     step('B04 退班本人只读')
     const ex = await enter('Former', 'workbench')
     await seen(ex, '本人历史档案 · 只读')
@@ -209,15 +214,25 @@ async function run(viewport) {
     await layout(ex)
     step('B01-A/B 退班、停用、转岗历史复盘')
     const inspector = await enter('Mentor')
-    async function checkReview(root, id) {
-      await click(root, /已复盘/)
-      const d = dialog(inspector)
+    async function checkReview(root, id, page = inspector, label = /已复盘/) {
+      const read = page.waitForResponse((r) => {
+        const u = new URL(r.url())
+        return (
+          u.pathname.endsWith('/workbench/career/reviews') &&
+          u.searchParams.get('userId') === String(id)
+        )
+      })
+      await click(root, label)
+      assert.equal((await read).status(), 200)
+      const d = dialog(page)
       await seen(d, '原复盘记录' + id)
       await seen(d, '原跟进记录' + id)
       await seen(d, '历史复盘与评语仅供查看')
       assert.equal(await d.locator('textarea,input,select').count(), 0)
       assert.equal(await button(d, /保存|新增|编辑|结束跟进/).count(), 0)
-      await layout(inspector)
+      assert.equal(await d.getByRole('alert').count(), 0)
+      await layout(page)
+      await save(page, '关闭')
     }
     for (const [x, name] of [
       [former, 'Former'],
@@ -232,6 +247,30 @@ async function run(viewport) {
       await click(inspector, /单周每日打卡督导明细/)
       await inspector.getByLabel('选择单周督导周次').selectOption('2027-01-11')
       await checkReview(inspector.locator('tbody tr').filter({ hasText: name }), x.id)
+    }
+    for (const [x, name] of [
+      [moved, 'Moved'],
+      [director, 'Director'],
+    ]) {
+      step('B01-C 转岗本人历史工作台 · ' + name)
+      const p = await enter(name)
+      await click(p, /单周每日打卡督导明细/)
+      await p.getByLabel('选择单周督导周次').selectOption('2027-01-11')
+      const row = p.locator('tbody tr').filter({ hasText: name })
+      await checkReview(row, x.id, p)
+      await click(row, /查看维护\/复盘/)
+      await seen(p, '本人历史档案 · 只读')
+      assert.equal(await p.getByText(/支持原位打卡与维护/).count(), 0)
+      await checkReview(p.locator('#week-2027-01-11'), x.id, p)
+      step('B01-D 转岗本人成长历程与每周复盘 · ' + name)
+      await p.getByRole('link', { name: /查看我的成长历程/ }).click()
+      await p.getByLabel('历程类型').waitFor()
+      await click(p, '每周复盘')
+      const panel = p.locator('section.panel').filter({ hasText: '2027-01-11' })
+      await seen(panel, '原复盘记录' + x.id)
+      await seen(panel, '原跟进记录' + x.id)
+      assert.equal(await button(p, /编辑复盘|撰写复盘|申请支持|收发列表/).count(), 0)
+      await checkReview(panel, x.id, p, '查看复盘')
     }
     step('全局账号库')
     const a = await enter('admin')

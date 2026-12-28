@@ -13,7 +13,11 @@ const s = useSession(),
   { termId, moduleCode, weekStart, target } = c
 const base = '/workbench/' + moduleCode,
   week = base + '/week/' + weekStart
-const historical = c.historyOnly || s.isReadOnly || s.current?.id !== termId
+const historical =
+  c.historyOnly ||
+  s.isReadOnly ||
+  s.current?.id !== termId ||
+  (actor.id === target.id && !actor.isStudent)
 const active = !historical
 const self = c.participating && active && actor.isStudent && actor.id === target.id
 const comment =

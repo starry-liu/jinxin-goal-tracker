@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import GrowthJourney from './GrowthJourney.vue'
 import { useRoute } from 'vue-router'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useSession, request } from './session'
 import { results, useRead } from './growth'
 import { statuses, useReview } from './reviews'
@@ -13,6 +13,7 @@ const s = useSession(),
 const route = useRoute()
 const userId = Number(route.query.userId) || s.user!.id
 const mine = userId === s.user!.id
+const historyOnly = computed(() => !s.user?.isStudent || s.isReadOnly || s.current?.id !== s.termId)
 const journey = ref(route.query.view === 'journey' || !mine)
 const { data, load, loading } = useRead(async () =>
   mine && s.termId && s.code
@@ -44,7 +45,7 @@ const show = useReview(load)
       <section class="hero">
         <h1 class="font-bold text-lg">成长复盘 · {{ s.mod?.moduleName }}</h1>
         <p>检视承诺和行动，选择下一步。复盘仅本人及授权督导可见。</p>
-        <div v-if="!s.isReadOnly" class="actions">
+        <div v-if="!historyOnly" class="actions">
           <button class="btn" v-if="s.features?.supportEnabled" @click="support = 'create'">
             申请支持</button
           ><button class="btn" @click="support = 'list'">收发列表</button>
@@ -56,10 +57,16 @@ const show = useReview(load)
           <h2>{{ w.weekLabel }} · {{ w.weekStart }}</h2>
           <button
             class="primary"
-            @click="show(s.user!, w, () => !!data?.some((x) => x.weekStart === w.weekStart))"
+            @click="
+              show(
+                s.user!,
+                { ...w, historyOnly },
+                () => !!data?.some((x) => x.weekStart === w.weekStart),
+              )
+            "
           >
             {{
-              !s.isReadOnly && s.features?.reflectionsEnabled
+              !historyOnly && s.features?.reflectionsEnabled
                 ? w.reflection
                   ? '编辑复盘'
                   : '撰写复盘'
@@ -84,7 +91,7 @@ const show = useReview(load)
         </div>
       </section>
       <SupportModal
-        v-if="support && s.current"
+        v-if="!historyOnly && support && s.current"
         :create="support === 'create'"
         @close="support = ''"
       />

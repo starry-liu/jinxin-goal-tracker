@@ -40,6 +40,14 @@ const board = ref<Board>(),
   unlock = ref(false)
 const target = computed(() => board.value?.targetUser),
   self = computed(() => s.user?.id === target.value?.id)
+const historyOnly = computed(() =>
+  self.value
+    ? !s.user?.isStudent ||
+      s.isReadOnly ||
+      s.termAccess?.memberStatus !== 'ACTIVE' ||
+      !board.value?.term.isCurrent
+    : !board.value?.switcher?.some((x) => x.id === target.value?.id),
+)
 const focus = computed(
   () =>
     board.value?.weeks.find((w) => w.isCurrent) ??
@@ -382,9 +390,7 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
                 v-else
                 class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[11px] font-semibold"
                 >{{
-                  s.isReadOnly || s.termAccess?.memberStatus !== 'ACTIVE' || !board.term.isCurrent
-                    ? '本人历史档案 · 只读'
-                    : '★ 我的工作台 (支持原位打卡与维护)'
+                  historyOnly ? '本人历史档案 · 只读' : '★ 我的工作台 (支持原位打卡与维护)'
                 }}</span
               >
               <Light :light="focus.light" :label="focus.label" />
@@ -712,7 +718,7 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
                 :key="target.id + '-' + w.weekStart"
                 :w="w"
                 :target="target"
-                :history-only="!self && !board.switcher?.some((x) => x.id === target?.id)"
+                :history-only="historyOnly"
                 :invalid="unavailable"
                 :days="m.days"
                 :self="self"
