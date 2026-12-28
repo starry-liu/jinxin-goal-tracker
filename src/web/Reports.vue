@@ -97,7 +97,13 @@ const badges = computed(() => [
   ],
 ])
 function bar(p: number | null) {
-  return !p ? 'bg-slate-300' : p >= 85 ? 'bg-emerald-500' : p >= 50 ? 'bg-indigo-500' : 'bg-amber-500'
+  return !p
+    ? 'bg-slate-300'
+    : p >= 85
+      ? 'bg-emerald-500'
+      : p >= 50
+        ? 'bg-indigo-500'
+        : 'bg-amber-500'
 }
 function all() {
   expanded.value = k.value?.monthly.map((x) => x.yearMonth) || []
@@ -112,6 +118,12 @@ function filter(l = '', r = '') {
   light.value = l
   reason.value = r
 }
+const scope = ref('history')
+watch(scope, () => {
+  const week = focus.value?.weekStart
+  data.value = undefined
+  void load(week)
+})
 const revision = ref(0)
 let seq = 0
 onBeforeUnmount(() => seq++)
@@ -121,7 +133,11 @@ async function load(week?: string) {
   loading.value = true
   error.value = ''
   try {
-    const d = await request<Report>(path + '/panorama', 'GET', { termId: s.termId, focusWeek: week })
+    const d = await request<Report>(path + '/panorama', 'GET', {
+      termId: s.termId,
+      scope: scope.value,
+      focusWeek: week,
+    })
     if (id !== seq) return
     if (!data.value) expanded.value = [d.focusWeek.yearMonth]
     revision.value++
@@ -185,6 +201,7 @@ async function csv() {
         '.csv',
       {
         termId: s.termId,
+        scope: scope.value,
         ...(snapshot
           ? { format: 'csv', weekStart: focus.value?.weekStart }
           : {
@@ -206,14 +223,17 @@ function waiting(w: ReportWeekDTO, detail = false) {
   return detail ? '已解锁待补交' : '待补交'
 }
 function switchMode(value: boolean) {
-  if (single.value && !value && focus.value?.weekStart !== s.term?.currentWeek?.weekStart) void load()
+  if (single.value && !value && focus.value?.weekStart !== s.term?.currentWeek?.weekStart)
+    void load()
   single.value = value
 }
 const tabs = ['🗓️ 月度 + 每周全景矩阵', '📋 单周每日打卡督导明细']
 const showReview = useReview(() => load(focus.value?.weekStart))
 type Row = Report['rows'][number]
 function history(w: ReportWeekDTO) {
-  return w.canViewDetail && !w.isFuture && !w.participating && (w.hasReflection || w.followupCount > 0)
+  return (
+    w.canViewDetail && !w.isFuture && !w.participating && (w.hasReflection || w.followupCount > 0)
+  )
 }
 function review(r: Row, w = r.focusWeek) {
   const id = r.user.id
@@ -227,7 +247,9 @@ function review(r: Row, w = r.focusWeek) {
           x.canViewDetail &&
           x.weeks.some(
             (cell) =>
-              cell.weekStart === w.weekStart && !cell.isFuture && cell.participating === w.participating,
+              cell.weekStart === w.weekStart &&
+              !cell.isFuture &&
+              cell.participating === w.participating,
           ),
       ),
   )
@@ -269,7 +291,17 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
         {{ name }}
       </button>
     </div>
+    <div v-if="view !== 'support'" class="actions text-xs">
+      <label
+        >统计名单范围
+        <select class="btn" v-model="scope">
+          <option value="history">完整历史参训名单</option>
+          <option value="active">仅当前在班学员</option>
+        </select></label
+      ><span v-if="data">截至 {{ data.asOfDate }} · {{ data.notice }}</span>
+    </div>
     <GrowthReport
+      :scope="scope"
       v-if="data && focus && view !== 'action' && (view !== 'support' || s.inspect)"
       :view="view"
       :key="view"
@@ -379,7 +411,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
             <span v-if="!data.term.isCurrent">非当前学期，只读</span
             ><span v-else-if="focus.sealedAt">本周已封存，请在工作台查看历史</span>
             <template v-else-if="s.director && people.length">
-              <button class="primary" @click="control = true">手动锁定 / 开放学员修改 / 恢复默认</button>
+              <button class="primary" @click="control = true">
+                手动锁定 / 开放学员修改 / 恢复默认
+              </button>
               <template v-if="data.rows.some((r) => r.focusWeek.canUnlock)">
                 <select
                   class="field !w-auto max-w-full"
@@ -440,7 +474,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                 </p>
                 <div class="flex flex-wrap gap-1">
                   <button class="btn" @click="review(r)">
-                    {{ s.director || s.user?.isCoach ? '💬 写评语 / 查看复盘' : '💬 查看评语 / 复盘' }}
+                    {{
+                      s.director || s.user?.isCoach ? '💬 写评语 / 查看复盘' : '💬 查看评语 / 复盘'
+                    }}
                   </button>
                   <button class="btn" @click="open(r, r.focusWeek)">进入工作台 →</button>
                   <button
@@ -456,14 +492,17 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
           </details>
           <p v-else>✅ 当前暂无待跟进异常学员</p>
         </section>
-        <button v-if="group" class="badge" @click="filter()">清除筛选 · {{ groups[group] }} ✕</button>
+        <button v-if="group" class="badge" @click="filter()">
+          清除筛选 · {{ groups[group] }} ✕
+        </button>
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
           <div
             class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between"
           >
             <div class="flex items-center justify-between">
               <h2 class="text-xs font-semibold text-slate-500">学期整体累计完成度</h2>
-              <span class="text-[11px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold"
+              <span
+                class="text-[11px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold"
                 >共{{ data.weekRules.length }}周 (已封{{
                   data.weekRules.filter((w) => w.sealedAt).length
                 }}周)</span
@@ -521,7 +560,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                   }
                 "
               >
-                <div class="text-[11px] font-semibold text-slate-600 flex items-center justify-between">
+                <div
+                  class="text-[11px] font-semibold text-slate-600 flex items-center justify-between"
+                >
                   <span>{{ month(m.yearMonth) }}</span><span class="text-[10px] text-slate-400"
                     >{{ m.weeks.length }}周</span
                   >
@@ -569,7 +610,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                 </div>
               </div>
               <div class="border-l border-slate-100 pl-3">
-                <div class="text-[11px] text-slate-500">按时提交率 ({{ k.onTime }}/{{ k.due }})</div>
+                <div class="text-[11px] text-slate-500">
+                  按时提交率 ({{ k.onTime }}/{{ k.due }})
+                </div>
                 <div class="text-xl font-bold text-indigo-600 tabular-nums mt-0.5">
                   {{ pct(k.onTimeRate) }}
                 </div>
@@ -615,7 +658,10 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                 </div>
               </button>
             </div>
-            <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]" v-if="!focus.sealedAt">
+            <div
+              class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]"
+              v-if="!focus.sealedAt"
+            >
               <span class="text-slate-400">红灯细分:</span
               ><button
                 v-for="(n, r) in reasons"
@@ -699,7 +745,8 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                     :key="w.weekStart"
                     :value="w.weekStart"
                   >
-                    {{ w.weekLabel }} ({{ range(w.weekStart) }}) {{ w.sealedAt ? '历史快照' : '实时' }}
+                    {{ w.weekLabel }} ({{ range(w.weekStart) }})
+                    {{ w.sealedAt ? '历史快照' : '实时' }}
                   </option>
                 </select></label
               >
@@ -758,9 +805,8 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                         <div class="flex items-center gap-1.5">
                           <span class="font-bold text-xs">📅 {{ yearMonth(m.yearMonth) }}</span
                           ><span class="text-[11px] font-medium text-indigo-700"
-                            >(第{{ m.weeks[0].monthWeekNo }}~{{ m.weeks.at(-1)?.monthWeekNo }}周 · 共{{
-                              m.weeks.length
-                            }}周)</span
+                            >(第{{ m.weeks[0].monthWeekNo }}~{{ m.weeks.at(-1)?.monthWeekNo }}周 ·
+                            共{{ m.weeks.length }}周)</span
                           >
                         </div>
                         <button
@@ -781,7 +827,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                           <div class="font-bold text-slate-800">
                             {{ yearMonth(m.yearMonth) }}
                             <span class="text-[10px] text-slate-500 font-normal"
-                              >(第{{ m.weeks[0].monthWeekNo }}~{{ m.weeks.at(-1)?.monthWeekNo }}周)</span
+                              >(第{{ m.weeks[0].monthWeekNo }}~{{
+                                m.weeks.at(-1)?.monthWeekNo
+                              }}周)</span
                             >
                           </div>
                           <div class="text-[10px] font-normal text-slate-400">
@@ -842,7 +890,11 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-200 bg-white">
-                <tr v-for="r in rows" :key="r.user.id" class="hover:bg-slate-50/90 transition group">
+                <tr
+                  v-for="r in rows"
+                  :key="r.user.id"
+                  class="hover:bg-slate-50/90 transition group"
+                >
                   <td class="matrix-sticky-col py-3 px-4 border-r border-slate-200">
                     <div class="flex items-start gap-2.5">
                       <div
@@ -864,7 +916,24 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                             >总监兼学员</span
                           >
                         </div>
-                        <div class="text-[11px] text-slate-500 truncate">{{ r.user.title }}</div>
+                        <div class="text-[11px] text-slate-500 truncate">
+                          {{ r.user.title }}
+                          <span
+                            v-if="
+                              r.user.memberStatus !== 'ACTIVE' ||
+                              r.user.accountStatus === 'DISABLED'
+                            "
+                            class="badge"
+                            >{{
+                              r.user.memberStatus === 'EXITED'
+                                ? '已退班'
+                                : r.user.memberStatus === 'GRADUATED'
+                                  ? '已毕业'
+                                  : ''
+                            }}
+                            {{ r.user.accountStatus === 'DISABLED' ? '已停用' : '' }}</span
+                          >
+                        </div>
                         <div class="mt-1">
                           <Light :light="r.focusWeek.light" :label="r.focusWeek.label" />
                         </div>
@@ -906,7 +975,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                         v-for="w in r.weeks.filter((w) => w.yearMonth === m.yearMonth)"
                         :key="w.weekStart"
                         class="py-2.5 px-1.5 text-center border-l border-indigo-100/70"
-                        :class="w.weekStart === focus.weekStart ? 'bg-indigo-50/30' : 'bg-indigo-50/5'"
+                        :class="
+                          w.weekStart === focus.weekStart ? 'bg-indigo-50/30' : 'bg-indigo-50/5'
+                        "
                       >
                         <button
                           class="w-full py-1 px-1.5 rounded-lg border transition"
@@ -920,7 +991,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                           @click="open(r, w)"
                         >
                           <span class="badge" v-if="w.revisionNo">已修订 v{{ w.revisionNo }}</span>
-                          <div class="font-bold tabular-nums text-xs">{{ pct(w.weekProgress) }}</div>
+                          <div class="font-bold tabular-nums text-xs">
+                            {{ pct(w.weekProgress) }}
+                          </div>
                           <div class="mt-0.5 tabular-nums text-[10px]">
                             {{
                               !w.participating
@@ -965,7 +1038,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                             >{{ month(m.yearMonth) }}总计
                             {{ m.isFuture ? '待开' : pct(m.progress) }}</span
                           >
-                          <div class="w-12 bg-slate-200/80 h-1.5 rounded-full overflow-hidden shrink-0">
+                          <div
+                            class="w-12 bg-slate-200/80 h-1.5 rounded-full overflow-hidden shrink-0"
+                          >
                             <div
                               class="h-full rounded-full"
                               :class="bar(m.progress)"
@@ -989,7 +1064,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                             "
                             @click="open(r, w)"
                           >
-                            <span class="badge" v-if="w.revisionNo">已修订 v{{ w.revisionNo }}</span>
+                            <span class="badge" v-if="w.revisionNo"
+                              >已修订 v{{ w.revisionNo }}</span
+                            >
                             <div class="font-semibold opacity-80">W{{ w.monthWeekNo }}</div>
                             <div class="font-bold">
                               {{
@@ -1008,7 +1085,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                   <td class="py-3 px-3 text-right border-l border-slate-200 whitespace-nowrap">
                     <div class="flex flex-col items-end gap-1">
                       <button
-                        v-for="w in r.weeks.filter((w) => history(w) && !expanded.includes(w.yearMonth))"
+                        v-for="w in r.weeks.filter(
+                          (w) => history(w) && !expanded.includes(w.yearMonth),
+                        )"
                         :key="w.weekStart"
                         class="badge"
                         @click="review(r, w)"
@@ -1027,7 +1106,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                         class="px-2.5 py-1 rounded-md text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition"
                         @click="open(r, r.focusWeek)"
                       >
-                        {{ s.user?.id === r.user.id ? '进入我的工作台' : '查看维护/复盘 →' }}</button
+                        {{
+                          s.user?.id === r.user.id ? '进入我的工作台' : '查看维护/复盘 →'
+                        }}</button
                       ><span v-else class="text-[11px] text-slate-400">明细受限</span
                       ><button
                         v-if="s.director && r.focusWeek.canUnlock"
@@ -1061,8 +1142,12 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                     {{ weekday(d) }}
                     <div class="text-[10px] font-normal text-slate-400">{{ d.slice(5) }}</div>
                   </th>
-                  <th class="py-3 px-3 font-semibold text-center border-l border-slate-200">本周进度</th>
-                  <th class="py-3 px-3 font-semibold text-center">{{ month(focus.yearMonth) }}进度</th>
+                  <th class="py-3 px-3 font-semibold text-center border-l border-slate-200">
+                    本周进度
+                  </th>
+                  <th class="py-3 px-3 font-semibold text-center">
+                    {{ month(focus.yearMonth) }}进度
+                  </th>
                   <th class="py-3 px-3 font-semibold text-center">学期累计</th>
                   <th class="py-3 px-4 font-semibold text-right">操作</th>
                 </tr>
@@ -1073,7 +1158,23 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                     class="py-3 px-4 font-bold text-slate-900 max-sm:sticky max-sm:left-0 max-sm:z-10 max-sm:bg-white max-sm:max-w-[120px] max-sm:shadow-sm"
                   >
                     {{ r.user.displayName }}
-                    <div class="text-[11px] font-normal text-slate-500">{{ r.user.title }}</div>
+                    <div class="text-[11px] font-normal text-slate-500">
+                      {{ r.user.title }}
+                      <span
+                        v-if="
+                          r.user.memberStatus !== 'ACTIVE' || r.user.accountStatus === 'DISABLED'
+                        "
+                        class="badge"
+                        >{{
+                          r.user.memberStatus === 'EXITED'
+                            ? '已退班'
+                            : r.user.memberStatus === 'GRADUATED'
+                              ? '已毕业'
+                              : ''
+                        }}
+                        {{ r.user.accountStatus === 'DISABLED' ? '已停用' : '' }}</span
+                      >
+                    </div>
                   </td>
                   <td class="py-3 px-3">
                     <Light :light="r.focusWeek.light" :label="r.focusWeek.label" />
@@ -1151,7 +1252,9 @@ function labels(q: QueueCardDTO, w: ReportWeekDTO) {
                       }}</span
                     >
                   </td>
-                  <td class="py-3 px-3 text-center font-bold tabular-nums border-l border-slate-200">
+                  <td
+                    class="py-3 px-3 text-center font-bold tabular-nums border-l border-slate-200"
+                  >
                     {{ pct(r.focusWeek.weekProgress) }}
                     <p class="text-[11px] font-normal text-slate-500">{{ due(r.focusWeek) }}</p>
                   </td>

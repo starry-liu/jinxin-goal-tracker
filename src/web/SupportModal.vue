@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
-import type { CommunityMember, SupportListItem, SupportRequestDTO, ResponseKind } from '../shared/types'
+import type {
+  CommunityMember,
+  SupportListItem,
+  SupportRequestDTO,
+  ResponseKind,
+} from '../shared/types'
 import { request, useSession, dateTime, warn, toast, problem } from './session'
 import { states, responses } from './growth'
 import Modal from './Modal.vue'
@@ -124,7 +129,9 @@ async function send(action: string) {
         >
         <label class="block"
           >需要的支持<textarea class="field" rows="4" maxlength="1000" v-model="need" /></label
-        ><label class="block">期望沟通时间<input class="field" maxlength="200" v-model="time" /></label>
+        ><label class="block"
+          >期望沟通时间<input class="field" maxlength="200" v-model="time"
+        /></label>
         <button
           type="button"
           class="primary"
@@ -176,7 +183,12 @@ async function send(action: string) {
         >
       </template>
       <template v-else>
-        <button v-if="s.user?.isStudent" type="button" class="primary" @click="creating = true">
+        <button
+          v-if="s.features?.supportEnabled && s.user?.isStudent"
+          type="button"
+          class="primary"
+          @click="creating = true"
+        >
           申请支持
         </button>
         <p v-if="!rows.length && !busy">暂无支持请求</p>

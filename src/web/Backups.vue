@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { request, download, toast, warn, dateTime } from './session'
+import { request, download, toast, warn, dateTime, useSession } from './session'
 import type { AuditLogDTO, BackupDTO } from '../shared/types'
 import Modal from './Modal.vue'
 const emit = defineEmits<{ health: [] }>()
@@ -9,10 +9,26 @@ const backups = ref<BackupDTO[]>([]),
   busy = ref(false),
   selected = ref(''),
   pass = ref('')
+const s = useSession(),
+  filters = ref({ termId: '', action: '', operatorId: '', from: '', to: '' })
+let serial = 0
+async function audit() {
+  const id = ++serial
+  try {
+    const rows = await request<AuditLogDTO[]>(
+      '/admin/audit-logs',
+      'GET',
+      Object.fromEntries(Object.entries(filters.value).filter(([, v]) => v)),
+    )
+    if (id === serial) logs.value = rows
+  } catch (e) {
+    warn(e)
+  }
+}
 async function load() {
   try {
     backups.value = await request('/admin/backups')
-    logs.value = await request('/admin/audit-logs')
+    await audit()
   } catch (e) {
     warn(e)
   }
@@ -73,7 +89,11 @@ async function save() {
             <div class="text-[11px] text-slate-500">
               {{ dateTime(b.createdAt) }} ·
               {{
-                b.type === 'MANUAL' ? '管理员手动热备' : b.type === 'SCHEDULED' ? '定时热备' : '历史备份'
+                b.type === 'MANUAL'
+                  ? '管理员手动热备'
+                  : b.type === 'SCHEDULED'
+                    ? '定时热备'
+                    : '历史备份'
               }}
               · {{ (b.size / 1024).toFixed(1) }} KB
             </div>
@@ -83,18 +103,37 @@ async function save() {
             class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[11px] font-semibold"
             :title="dateTime(b.verifiedAt)"
             >完整性校验通过</span
-          ><span v-else>待校验</span><button class="btn" @click="selected = b.filename">下载 .db</button>
+          ><span v-else>待校验</span
+          ><button class="btn" @click="selected = b.filename">下载 .db</button>
         </div>
         <p v-if="!backups.length" class="text-xs text-slate-500">暂无热备文件</p>
       </div>
     </section>
     <section class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
-      <h2 class="text-sm font-bold text-slate-900">关键业务与后台操作审计日志</h2>
+      <h2 class="font-bold">按班审计日志</h2>
+      <form class="grid gap-2 grid-cols-2 text-xs" @submit.prevent="audit">
+        <select class="field" v-model="filters.termId">
+          <option value="">全部班级</option>
+          <option value="global">全局或未绑定</option>
+          <option v-for="t in s.terms" :value="t.id">{{ t.name }}</option></select
+        ><input class="field" placeholder="动作类型" v-model.trim="filters.action" /><input
+          type="number"
+          min="1"
+          class="field"
+          placeholder="操作人 ID"
+          v-model="filters.operatorId"
+        /><button class="primary">筛选日志</button
+        ><label>起日<input type="date" class="field" v-model="filters.from" /></label
+        ><label>止日<input type="date" class="field" v-model="filters.to" /></label>
+      </form>
       <div class="divide-y divide-slate-200 text-xs max-h-72 overflow-y-auto">
         <div v-for="l in logs" :key="l.id" class="py-2.5 space-y-0.5">
+          <span class="badge">{{ l.termName || '全局或未绑定' }}</span>
           <div class="flex items-center justify-between">
             <span class="font-bold text-slate-800">{{ l.action }} · {{ l.actor || '系统' }}</span
-            ><span class="text-[11px] text-slate-400 tabular-nums">{{ dateTime(l.createdAt) }}</span>
+            ><span class="text-[11px] text-slate-400 tabular-nums">{{
+              dateTime(l.createdAt)
+            }}</span>
           </div>
           <div class="text-slate-600">{{ l.detail }}</div>
         </div>

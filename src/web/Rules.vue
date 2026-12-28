@@ -69,7 +69,7 @@ const s = useSession(),
   busy = ref(false)
 const exact = ref<Record<string, string>>({}),
   initial = ref<Record<string, string>>({})
-const periods = computed(() => (s.current ? ['', ...s.current.months] : []))
+const periods = computed(() => (s.term ? ['', ...s.term.months] : []))
 const upper = [
   { label: 'L1 学期总目标', key: 'term' },
   { label: 'L2 月目标', key: 'month' },
@@ -89,7 +89,7 @@ const alerts = {
   enableWeeklyNotify: '周末封周战报',
 }
 const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-const url = '/admin/modules/'
+const url = '/admin/terms/' + s.termId + '/modules/'
 function describe(r: Rules): Record<string, string> {
   const yes = (on: boolean) => (on ? '开启' : '关闭')
   return {
@@ -100,7 +100,8 @@ function describe(r: Rules): Record<string, string> {
     计划催填: days[r.planRemindDay - 1] + ' ' + r.planRemindTime,
     'L1 学期总目标':
       '排期第' + r.termLockWeekNo + '周 ' + days[r.termLockDay - 1] + ' ' + r.termLockTime,
-    'L2 月目标': '排期第' + r.monthLockWeekNo + '周 ' + days[r.monthLockDay - 1] + ' ' + r.monthLockTime,
+    'L2 月目标':
+      '排期第' + r.monthLockWeekNo + '周 ' + days[r.monthLockDay - 1] + ' ' + r.monthLockTime,
     'L3 周目标': days[r.weekGoalLockDay - 1] + ' ' + r.weekGoalLockTime,
     计划截止: days[r.planDeadlineDay - 1] + ' ' + r.planDeadlineTime,
     每日检核: r.dailyCutoffTime,
@@ -117,7 +118,11 @@ const comparison = computed(() => {
   if (!p) return []
   if (p.deadlineAt)
     return [
-      { label: '本周截止', before: dateTime(p.currentWeek?.deadlineAt), after: dateTime(p.deadlineAt) },
+      {
+        label: '本周截止',
+        before: dateTime(p.currentWeek?.deadlineAt),
+        after: dateTime(p.deadlineAt),
+      },
     ]
   const before = describe(p.old)
   return Object.entries(describe(p.next)).map(([label, after]) => ({
@@ -137,7 +142,7 @@ async function load(m: string) {
     cfg.value = d
     initial.value = Object.fromEntries(
       periods.value.map((k) => {
-        const x = d.periodLocks.find((p) => p.termId === s.current?.id && p.periodKey === k)
+        const x = d.periodLocks.find((p) => p.termId === s.term?.id && p.periodKey === k)
         return [k, x ? local(x.lockAt) : '']
       }),
     )
@@ -227,7 +232,7 @@ async function trial(extension = false) {
         ...rules,
         clearTransitionLocks: clearTransitionLocks.value,
         syncUnsealedWeeks: syncUnsealedWeeks.value,
-        termId: s.current?.id,
+        termId: s.term?.id,
         termLockAt,
         monthLockOverrides,
         activeWeekdays: [...rules.activeWeekdays],
@@ -317,7 +322,9 @@ async function save() {
             {{ cfg.isEnabled ? '✓ 已启用 (点击关闭)' : '未启用 (点击开启)' }}
           </button>
         </div>
-        <div class="flex items-center justify-between sm:border-l sm:border-slate-200 sm:pl-3 flex-wrap">
+        <div
+          class="flex items-center justify-between sm:border-l sm:border-slate-200 sm:pl-3 flex-wrap"
+        >
           <div>
             <div class="font-bold text-slate-800">未启用时顶栏显示</div>
             <div class="text-[11px] text-slate-500">控制工作台与报表页顶栏 Tab</div>
@@ -355,7 +362,8 @@ async function save() {
           </div>
         </div>
         <div class="pt-1">
-          <label class="block font-bold text-slate-800 mb-1.5" for="strategy">2. 每日行动必填策略</label
+          <label class="block font-bold text-slate-800 mb-1.5" for="strategy"
+            >2. 每日行动必填策略</label
           ><select
             id="strategy"
             class="w-full sm:w-96 border border-slate-300 rounded-lg px-3 py-2 bg-white font-medium"
@@ -377,7 +385,7 @@ async function save() {
           </p>
           <strong class="text-sm">四级自动锁定 · 北京时间</strong>
           <div
-            v-if="cfg.periodLocks.some((p) => p.isTransition && p.termId === s.current?.id)"
+            v-if="cfg.periodLocks.some((p) => p.isTransition && p.termId === s.term?.id)"
             class="p-3 rounded-lg text-xs bg-amber-50 text-amber-900"
           >
             <p>发现旧版过渡锁，修改上方 L1/L2 默认时间也会自动清除对应过渡锁。</p>
@@ -432,16 +440,16 @@ async function save() {
               </p>
             </div>
           </div>
-          <details v-if="s.current">
+          <details v-if="s.term">
             <summary class="text-xs cursor-pointer font-semibold text-indigo-700">
-              {{ s.current.name }} · 精确覆盖（清空恢复默认）
+              {{ s.term.name }} · 精确覆盖（清空恢复默认）
             </summary>
             <label v-for="k in periods" :key="k" class="flex items-center gap-2 flex-wrap mt-2"
               >{{ k || '本学期' }}
               <span
                 v-if="
                   cfg.periodLocks.some(
-                    (p) => p.periodKey === k && p.termId === s.current?.id && p.isTransition,
+                    (p) => p.periodKey === k && p.termId === s.term?.id && p.isTransition,
                   )
                 "
                 class="badge"
@@ -521,7 +529,9 @@ async function save() {
                   v-model.number="cfg.dailyWarnLeadMinutes"
                 /><span class="text-slate-500">分钟亮黄灯</span>
               </div>
-              <div class="text-[11px] text-slate-400">过日截止亮红灯并生成日报，封周前仍可补勾。</div>
+              <div class="text-[11px] text-slate-400">
+                过日截止亮红灯并生成日报，封周前仍可补勾。
+              </div>
             </div>
             <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-1.5">
               <div class="font-bold text-slate-800">🔒 周末终态封周快照时间</div>
@@ -546,14 +556,19 @@ async function save() {
                   <option value="23:00" />
                 </datalist>
               </div>
-              <div class="text-[11px] text-slate-400">固化 weekly_snapshots，封周后不可修改或补勾。</div>
+              <div class="text-[11px] text-slate-400">
+                固化 weekly_snapshots，封周后不可修改或补勾。
+              </div>
             </div>
           </div>
         </div>
         <div class="pt-2">
           <div class="block font-bold text-slate-800 mb-1.5">4. 企微自动化推送事件开关</div>
           <div class="flex flex-wrap gap-3">
-            <label v-for="(label, key) in alerts" :key="key" class="inline-flex items-center gap-1.5"
+            <label
+              v-for="(label, key) in alerts"
+              :key="key"
+              class="inline-flex items-center gap-1.5"
               ><input type="checkbox" v-model="cfg[key]" />{{ label }}</label
             >
           </div>
@@ -581,7 +596,9 @@ async function save() {
             class="text-[11px] px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold"
             >当周应急特例 (§2.5)</span
           >
-          <h2 class="text-sm font-bold text-slate-900 mt-1.5">{{ cfg.moduleName }} · 本周统一延期</h2>
+          <h2 class="text-sm font-bold text-slate-900 mt-1.5">
+            {{ cfg.moduleName }} · 本周统一延期
+          </h2>
           <p class="text-xs text-slate-500 mt-1 leading-relaxed">
             仅开放未交者。已提交者的原截止、定稿时间、打卡与按时/补交结论保持不变。
           </p>
@@ -600,7 +617,9 @@ async function save() {
           </div>
         </div>
         <p class="hint" v-else>暂无当前执行周</p>
-        <p class="text-xs text-amber-800" v-if="cfg.currentWeek?.sealedAt">本周已封存，无法延期。</p>
+        <p class="text-xs text-amber-800" v-if="cfg.currentWeek?.sealedAt">
+          本周已封存，无法延期。
+        </p>
         <label v-if="cfg.currentWeek" class="block"
           >推迟后的截止时间 (北京时间)<input
             type="datetime-local"
@@ -627,14 +646,18 @@ async function save() {
     <Modal
       v-if="preview"
       :title="
-        preview.deadlineAt ? '周中延期影响试算预览' : '时间规则变更试算预览 · ' + preview.next.moduleName
+        preview.deadlineAt
+          ? '周中延期影响试算预览'
+          : '时间规则变更试算预览 · ' + preview.next.moduleName
       "
       :ok="preview.deadlineAt ? '确认应用周中延期并热更新调度' : '确认保存并热更新定时调度'"
       :save="save"
       @close="preview = undefined"
     >
       <div class="hint">
-        {{ preview.next.moduleName }} · 规则 v{{ preview.old.revision }} → v{{ preview.next.revision }}
+        {{ preview.next.moduleName }} · 规则 v{{ preview.old.revision }} → v{{
+          preview.next.revision
+        }}
         <p v-if="preview.deadlineAt">
           仅延期{{ preview.currentWeek?.weekLabel }}（周一
           {{ preview.currentWeek?.weekStart }}），保留入学豁免与更长的宽限。
@@ -729,8 +752,10 @@ async function save() {
         </p>
         <div v-for="u in preview.people.filter((u) => !u.submitted)" :key="u.userId">
           {{ u.displayName }} ·
-          {{ u.status === 'UNLOCKED' ? '已解锁' : u.status === 'LATE_LOCKED' ? '逾期锁定' : '待提交' }} ·
-          截止 {{ dateTime(u.unlockExpiresAt ?? u.deadlineAt) }}
+          {{
+            u.status === 'UNLOCKED' ? '已解锁' : u.status === 'LATE_LOCKED' ? '逾期锁定' : '待提交'
+          }}
+          · 截止 {{ dateTime(u.unlockExpiresAt ?? u.deadlineAt) }}
           <template v-if="preview.deadlineAt">
             → {{ dateTime(u.personalDeadlineAt) }}
             <span v-if="u.blockedLevels.length" class="text-rose-700"

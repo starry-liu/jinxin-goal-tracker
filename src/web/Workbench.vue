@@ -61,15 +61,20 @@ const months = computed(() =>
       return { ...m, weeks, days }
     })
     .sort((a, b) =>
-      first.value ? Number(b.yearMonth === current.value) - Number(a.yearMonth === current.value) : 0,
+      first.value
+        ? Number(b.yearMonth === current.value) - Number(a.yearMonth === current.value)
+        : 0,
     ),
 )
 const all = computed(() => months.value.every((m) => expanded.value.includes(m.yearMonth)))
-const active = computed(() => board.value?.weeks.filter((w) => w.participating && !w.isSealed) || [])
+const active = computed(
+  () => board.value?.weeks.filter((w) => w.participating && !w.isSealed) || [],
+)
 const termLock = computed(() => active.value[0]?.locks.L1 || focus.value?.locks.L1)
 function monthLock(key: string) {
   return (
-    active.value.find((w) => w.yearMonth === key) ?? board.value?.weeks.find((w) => w.yearMonth === key)
+    active.value.find((w) => w.yearMonth === key) ??
+    board.value?.weeks.find((w) => w.yearMonth === key)
   )?.locks.L2
 }
 const editable = computed(
@@ -159,7 +164,9 @@ async function load(userId?: number) {
     const init = !board.value
     if (target.value?.id !== userId) highlight.value = undefined
     board.value = data
-    const w = data.weeks.find((w) => w.weekStart === (route.query.weekStart || route.query.focusWeek))
+    const w = data.weeks.find(
+      (w) => w.weekStart === (route.query.weekStart || route.query.focusWeek),
+    )
     if (init) expanded.value = [w?.yearMonth || current.value]
     await nextTick()
     if (init && w) locate(w.weekStart)
@@ -168,8 +175,10 @@ async function load(userId?: number) {
       pill.parentElement.scrollLeft = pill.offsetLeft - pill.parentElement.offsetLeft - 16
   } catch (e) {
     if (id === seq) {
-      if (userId == null && !board.value && axios.isAxiosError(e) && e.response?.status === 404) return
-      if (axios.isAxiosError(e) && [403, 404].includes(e.response?.status ?? 0)) unavailable.value = true
+      if (userId == null && !board.value && axios.isAxiosError(e) && e.response?.status === 404)
+        return
+      if (axios.isAxiosError(e) && [403, 404].includes(e.response?.status ?? 0))
+        unavailable.value = true
       error.value = problem(e)
       warn(e)
     }
@@ -259,9 +268,8 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-xs font-bold text-indigo-950 flex items-center gap-1.5"
-            ><span class="w-2 h-2 rounded-full bg-indigo-600"></span>督导视角 · 学员维护页快速切换 ({{
-              visible.length
-            }}人)</span
+            ><span class="w-2 h-2 rounded-full bg-indigo-600"></span>督导视角 · 学员维护页快速切换
+            ({{ visible.length }}人)</span
           >
           <Roster @saved="load(target.id)" /><button class="btn" @click="warning = !warning">
             排序：{{ warning ? '预警优先' : '自定义序' }} ⇅
@@ -396,7 +404,9 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
             <span
               class="px-2.5 py-1 rounded-lg"
               :class="
-                self ? 'bg-indigo-50 border border-indigo-200 text-indigo-900' : 'bg-white/10 text-white'
+                self
+                  ? 'bg-indigo-50 border border-indigo-200 text-indigo-900'
+                  : 'bg-white/10 text-white'
               "
               >{{ month(current) }}
               <b>{{ pct(board.months.find((m) => m.yearMonth === current)?.progress) }}</b></span
@@ -429,7 +439,15 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
       </div>
       <div class="px-4 py-2.5 bg-white flex flex-wrap items-center justify-between gap-2.5">
         <ArchivedOutcomes :key="target.id" :user-id="target.id" />
-        <Vision v-if="self && s.personal" :term-id="termId" />
+        <RouterLink
+          v-if="s.features?.journeyEnabled"
+          class="btn inline-block"
+          :to="{
+            path: '/reviews',
+            query: { termId, moduleCode: s.code, userId: target.id, view: 'journey' },
+          }"
+          >查看{{ self ? '我的' : target.displayName + '的' }}成长历程 →</RouterLink
+        ><Vision v-if="self && s.personal" :term-id="termId" />
         <div class="flex-1 min-w-[260px]">
           <div class="flex items-center gap-2 mb-1.5">
             <span class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900"
@@ -450,8 +468,7 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
                 >总目标 {{ i + 1 }}</span
               >
               <div class="min-w-0">
-                <span class="font-medium leading-relaxed">{{ g.content }}</span
-                ><OutcomeButton
+                <span class="font-medium leading-relaxed">{{ g.content }}</span><OutcomeButton
                   level="L1"
                   :goal="g"
                   :user-id="target.id"
@@ -518,7 +535,8 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
           "
           @click="toggle(m.yearMonth)"
         >
-          {{ month(m.yearMonth) }}{{ m.yearMonth === current ? '(当月)' : m.isFuture ? '(未到)' : '' }}
+          {{ month(m.yearMonth)
+          }}{{ m.yearMonth === current ? '(当月)' : m.isFuture ? '(未到)' : '' }}
           <span class="text-[10px]">{{ expanded.includes(m.yearMonth) ? '▼' : '▶' }}</span>
         </button>
         <button
@@ -704,7 +722,13 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
         </div>
       </section>
     </div>
-    <LockPanel v-if="records" :week="focus.rule" :users="[target]" read-only @close="records = false" />
+    <LockPanel
+      v-if="records"
+      :week="focus.rule"
+      :users="[target]"
+      read-only
+      @close="records = false"
+    />
     <GoalListModal
       v-if="upper && owner"
       :target="owner"

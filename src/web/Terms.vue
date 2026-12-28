@@ -2,13 +2,50 @@
 import { ref, watch, onUnmounted } from 'vue'
 import { request, useSession, toast, warn, yearMonth, range, problem, type Term } from './session'
 import Modal from './Modal.vue'
-defineEmits<{ culture: [] }>()
+import { boards, type Account } from './classes'
+const emit = defineEmits<{ culture: []; select: [id: number] }>()
+const templateId = ref(0),
+  accounts = ref<Account[]>([]),
+  issues = ref<{ termId: number; userId: number; issueCode: string; detail: string }[]>([])
+function counts(id: number) {
+  const list = accounts.value.flatMap((x) =>
+    x.memberships.filter((m) => m.termId === id && m.memberStatus === 'ACTIVE'),
+  )
+  return (
+    '学员 ' +
+    list.filter((x) => x.isStudent).length +
+    ' · 教练 ' +
+    list.filter((x) => x.isCoach).length +
+    ' · 总监 ' +
+    list.filter((x) => x.directorModules.length).length
+  )
+}
+const person = (x: { displayName: string }) => x.displayName
 const s = useSession(),
   terms = ref<Term[]>([]),
   settings = ref({ systemTitle: '', appBaseUrl: '' })
 const draft = ref({ id: 0, name: '', startDate: '', endDate: '', hasData: false }),
   preview = ref<
     Term & {
+      previewVersion: string
+      readiness: {
+        students: { displayName: string }[]
+        studentCount: number
+        graduatingCount: number
+        graduatingStudents: { displayName: string }[]
+        firstWeekExemptCount: number
+        hasManifesto: boolean
+        warnings: string[]
+        oldUnsealedWeeks: unknown[]
+        enabledModules: {
+          moduleCode: string
+          directorIds: number[]
+          firstWeekDates: string[]
+          studentWebhookConfigured: boolean
+          directorWebhookConfigured: boolean
+          firstWeekExemptCount: number
+        }[]
+      }
       affectedTasks?: {
         id: number
         moduleCode: string
@@ -26,6 +63,8 @@ const action = ref(''),
 const url = '/admin/terms'
 async function load() {
   try {
+    accounts.value = await request('/admin/accounts')
+    issues.value = await request('/admin/migration-issues')
     terms.value = await request(url)
     settings.value = await request('/admin/settings')
   } catch (e) {
@@ -43,6 +82,7 @@ async function system() {
   }
 }
 function edit(a: string, t?: Term) {
+  templateId.value = 0
   draft.value = t
     ? { id: t.id, name: t.name, startDate: t.startDate, endDate: t.endDate, hasData: t.hasData }
     : { id: 0, name: '', startDate: s.today, endDate: s.today, hasData: false }
@@ -52,6 +92,7 @@ function payload() {
   const { id, name, startDate, endDate } = draft.value
   return {
     id: id || undefined,
+    templateTermId: (!id && templateId.value) || undefined,
     name: name.trim() || '排期预览',
     startDate,
     endDate,
@@ -66,7 +107,7 @@ function payload() {
 }
 let version = 0
 watch(
-  [draft, action],
+  [draft, action, templateId],
   async () => {
     const v = ++version
     preview.value = undefined
@@ -89,15 +130,24 @@ onUnmounted(() => version++)
 async function save() {
   if (!draft.value.name.trim()) throw Error('请输入学期名称')
   if (!preview.value) throw Error('请先完成排期预览')
-  await request(url, draft.value.id ? 'PUT' : 'POST', payload())
-  await s.refresh()
-  s.termId = s.current?.id || 0
+  const saved = await request<Term>(url, draft.value.id ? 'PUT' : 'POST', {
+    ...payload(),
+    previewVersion: preview.value.previewVersion,
+  })
+  await s.refresh(saved.id)
+  emit('select', saved.id)
   await load()
   toast('学期设定已保存')
 }
 </script>
 <template>
   <div class="space-y-4">
+    <details v-if="issues.length" class="p-3 bg-amber-50 text-amber-950 text-sm rounded-xl">
+      <summary>历史迁移待核实提示 · {{ issues.length }} 条</summary>
+      <p v-for="x in issues">
+        班 #{{ x.termId }} · 账号 #{{ x.userId || '—' }} · {{ x.issueCode }} {{ x.detail }}
+      </p>
+    </details>
     <section class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -111,7 +161,7 @@ async function save() {
           class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm"
           @click="edit('新建学期时间周期')"
         >
-          + 新建 / 试算学期时间周期
+          + 新建班级
         </button>
       </div>
       <div class="overflow-x-auto">
@@ -132,7 +182,10 @@ async function save() {
               :key="t.id"
               :class="t.isCurrent ? 'bg-emerald-50/30' : 'hover:bg-slate-50'"
             >
-              <td class="py-3 px-3 font-bold text-slate-900">{{ t.name }}</td>
+              <td class="py-3 px-3 font-bold text-slate-900">
+                <button class="text-indigo-700" @click="emit('select', t.id)">{{ t.name }}</button>
+                <p class="font-normal">{{ counts(t.id) }}</p>
+              </td>
               <td class="py-3 px-3 tabular-nums font-mono text-slate-700">
                 {{ t.startDate }} ~ {{ t.endDate }}
               </td>
@@ -142,7 +195,7 @@ async function save() {
                 <span
                   v-if="t.isCurrent"
                   class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px]"
-                  >当前活跃学期</span
+                  >当前执行中</span
                 ><span
                   v-else-if="t.isArchived"
                   class="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 font-semibold text-[11px]"
@@ -150,7 +203,7 @@ async function save() {
                 ><span
                   v-else-if="t.isConfirmed"
                   class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 font-semibold text-[11px]"
-                  >已确认待切换</span
+                  >{{ t.activatedAt ? '已切走' : '已确认待开班' }}</span
                 ><span
                   v-else
                   class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold text-[11px]"
@@ -178,7 +231,7 @@ async function save() {
                     class="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 font-semibold"
                     @click="edit('切换当前学期', t)"
                   >
-                    切换为当前学期
+                    设为当前班级
                   </button>
                   <button v-if="t.isConfirmed" class="btn" @click="edit('归档学期', t)">
                     归档学期
@@ -263,6 +316,14 @@ async function save() {
       :save="save"
       @close="action = ''"
     >
+      <label v-if="!draft.id"
+        >配置模板<select class="field" v-model="templateId">
+          <option :value="0">空白新建</option>
+          <option v-for="t in terms" :value="t.id">{{ t.name }}</option></select
+        ><small
+          >复制板块、时间规则、提示、功能开关、主题和伙伴称谓。不复制成员、总监、机器人地址、专属宣言、里程碑或成绩。</small
+        ></label
+      >
       <template v-if="action.startsWith('新建') || action.startsWith('编辑')"
         ><p class="hint">
           {{
@@ -297,7 +358,7 @@ async function save() {
           action === '归档学期'
             ? '归档后将永久只读，尚有执行周时不能归档。'
             : action === '确认排期'
-              ? '确认后可切换为当前学期。'
+              ? '确认后可设为当前班级。'
               : '切换后原学期停止写入。'
         }}
       </p>
@@ -313,9 +374,39 @@ async function save() {
             · {{ t.taskDate }} 行动 #{{ t.id }} {{ t.isCompleted ? '已完成' : '未完成' }}
           </p>
         </div>
+        <div v-if="action === '归档学期'">
+          自动结业 {{ preview.readiness.graduatingCount }} 人 ·
+          {{ preview.readiness.graduatingStudents.map(person).join('、') }}
+        </div>
+        <div v-if="action === '切换当前学期'" class="space-y-2">
+          <h3 class="font-bold">开班准备度</h3>
+          <p>
+            考核学员 {{ preview.readiness.studentCount }} 人 ·
+            {{ preview.readiness.students.map(person).join('、') }} · 首周免考
+            {{ preview.readiness.firstWeekExemptCount }} 人
+          </p>
+          <p>
+            宣言{{ preview.readiness.hasManifesto ? '已配置' : '未配置' }} · 旧班待补封
+            {{ preview.readiness.oldUnsealedWeeks.length }} 周
+          </p>
+          <p v-for="m in preview.readiness.enabledModules">
+            {{ boards[m.moduleCode] }} · 总监
+            {{
+              m.directorIds
+                .map((id) => accounts.find((x) => x.id === id)?.displayName)
+                .join('、') || '未指派'
+            }}
+            · 首周 {{ m.firstWeekDates.join('、') }} · 免考 {{ m.firstWeekExemptCount }} 人 ·
+            学员群{{ m.studentWebhookConfigured ? '就绪' : '未配置' }} / 督导群{{
+              m.directorWebhookConfigured ? '就绪' : '未配置'
+            }}
+          </p>
+          <p v-for="warning in preview.readiness.warnings" class="text-amber-900">{{ warning }}</p>
+        </div>
         <p v-if="preview.warning">{{ preview.warning }}</p>
         <p v-for="w in preview.affected" :key="w.moduleCode + w.weekStartDate">
-          {{ s.modules.find((m) => m.moduleCode === w.moduleCode)?.moduleName }} {{ w.weekStartDate }}
+          {{ s.modules.find((m) => m.moduleCode === w.moduleCode)?.moduleName }}
+          {{ w.weekStartDate }}
         </p>
       </div>
       <p v-else>{{ error || '试算中…' }}</p>

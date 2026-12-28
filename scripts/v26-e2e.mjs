@@ -9,7 +9,8 @@ import { issueAdmin } from '../dist/server/db/migrate.js'
 const browser = await chromium.launch({
   headless: true,
   channel:
-    process.env.PLAYWRIGHT_CHANNEL || (existsSync(chromium.executablePath()) ? 'chromium' : 'chrome'),
+    process.env.PLAYWRIGHT_CHANNEL ||
+    (existsSync(chromium.executablePath()) ? 'chromium' : 'chrome'),
 })
 
 try {
@@ -52,7 +53,8 @@ async function run(width) {
           (faultTabs.has(t) && r.status() === 503 && r.url().endsWith('/auth/bootstrap')) ||
           (r.status() === 409 && r.url().endsWith('/tasks')) ||
           (r.status() === 429 && r.url().endsWith('/login')) ||
-          (r.status() === 401 && /\/(bootstrap|change-password|download)$/.test(r.url())) ||
+          (r.status() === 401 &&
+            /\/(bootstrap|change-password|download)$/.test(new URL(r.url()).pathname)) ||
           (r.status() === 404 && r.url().includes('career/panorama'))
         )
       )
@@ -101,6 +103,8 @@ async function run(width) {
     async function member(username, extra = {}) {
       const initial = 'Initial-260!'
       const { id } = await api(admin, '/admin/users', {
+        termId: 1,
+        isStudent: true,
         username,
         displayName: username,
         password: initial,
@@ -161,7 +165,8 @@ async function run(width) {
     ].entries()) {
       console.log(width, key)
       await click(btn, i === 2 ? row : page)
-      const inputs = panel.locator('input')
+      const inputs = panel.locator('input:not([type=checkbox])')
+      assert.equal(await panel.getByLabel(/成果型承诺/).count(), i === 2 ? 1 : 0)
       assert.equal(await panel.locator('select,textarea').count(), 0)
       assert.equal(await inputs.count(), 1)
       await inputs.first().fill(long + i)
@@ -321,6 +326,7 @@ async function run(width) {
     await row.getByLabel('打卡任务 远端阅读').check()
     await page.getByText('打卡成功').first().waitFor()
     await go('/today')
+    await click(/已完成 1 项/)
     await page
       .getByText(/远端阅读/)
       .first()
@@ -374,7 +380,10 @@ async function run(width) {
     await alert.waitFor()
     assert(await button('登录').isDisabled())
     const before = await alert.innerText()
-    await page.waitForFunction((t) => document.querySelector('[role=alert]')?.innerText !== t, before)
+    await page.waitForFunction(
+      (t) => document.querySelector('[role=alert]')?.innerText !== t,
+      before,
+    )
     console.log(width, 'P1-03 同一表单切换账号')
     await user.fill('Director')
     assert(await button('登录').isEnabled())
@@ -387,7 +396,9 @@ async function run(width) {
     await exhaust('*')
     await user.fill('*')
     assert(await button('登录').isEnabled())
-    const limited = page.waitForResponse((r) => r.url().endsWith('/auth/login') && r.status() === 429)
+    const limited = page.waitForResponse(
+      (r) => r.url().endsWith('/auth/login') && r.status() === 429,
+    )
     await click('登录')
     await limited
     await alert.waitFor()
@@ -408,15 +419,25 @@ async function run(width) {
     await click('保存本周每日行动', panel)
     await button('确认清除并保存', panel).waitFor()
     const path = '/admin/users/' + alice.id
-    const { roleVersion } = await api(admin, path, { previewOnly: true, isCoach: true }, 'PATCH')
-    await api(admin, path, { isCoach: true, confirmRoleChange: true, roleVersion }, 'PATCH')
+    const { roleVersion } = await api(
+      admin,
+      path,
+      { termId: 1, previewOnly: true, isCoach: true },
+      'PATCH',
+    )
+    await api(
+      admin,
+      path,
+      { termId: 1, isCoach: true, confirmRoleChange: true, roleVersion },
+      'PATCH',
+    )
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
     await panel.getByText(/原学员已不可操作/).waitFor()
     assert.match(await panel.locator('textarea[readonly]').inputValue(), /保留未存原稿/)
     assert.equal(await panel.locator('input[readonly]').inputValue(), '留档原因')
     assert(await button('确认清除并保存', panel).isDisabled())
     await save('取消')
-    await api(admin, path, { isCoach: false, isStudent: true }, 'PATCH')
+    await api(admin, path, { termId: 1, isCoach: false, isStudent: true }, 'PATCH')
     await api(director.token, '/locks/career', {
       termId: 1,
       targetUserId: alice.id,
@@ -454,7 +475,7 @@ async function run(width) {
     const gate = new Promise((resolve) => (release = resolve))
     const held = new Promise((resolve) =>
       stale.route(
-        '**/auth/bootstrap',
+        '**/auth/bootstrap*',
         async (route) => {
           resolve()
           await gate
@@ -474,7 +495,9 @@ async function run(width) {
     await button('退出登录').waitFor()
     const jwt = await page.evaluate(() => localStorage.jwt)
     await stale.locator('header').getByText('Carol', { exact: true }).waitFor()
-    const response = stale.waitForResponse((r) => r.status() === 401 && r.url().endsWith('/bootstrap'))
+    const response = stale.waitForResponse(
+      (r) => r.status() === 401 && new URL(r.url()).pathname.endsWith('/bootstrap'),
+    )
     release()
     await response
     await stale.reload()
@@ -487,14 +510,14 @@ async function run(width) {
     let respond
     const pending = new Promise((resolve) => (respond = resolve))
     await stale.route(
-      '**/auth/bootstrap',
+      '**/auth/bootstrap*',
       async (route) => {
         await pending
         await route.fulfill({ status: 503, json: { code: 'UNAVAILABLE' } })
       },
       { times: 1 },
     )
-    const passive = stale.waitForRequest('**/auth/bootstrap')
+    const passive = stale.waitForRequest('**/auth/bootstrap*')
     await user.fill('Bob')
     await pwd.fill(pass)
     await click('登录')
@@ -509,7 +532,7 @@ async function run(width) {
     respond()
     for (const startup of [false, true]) {
       if (startup) {
-        await stale.route('**/auth/bootstrap', (route) => route.abort('connectionreset'), {
+        await stale.route('**/auth/bootstrap*', (route) => route.abort('connectionreset'), {
           times: 1,
         })
         await stale.goto(url + '/workbench')

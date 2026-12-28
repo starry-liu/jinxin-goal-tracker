@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { defineStore } from 'pinia'
 import { ref, computed, onScopeDispose } from 'vue'
-import type { Actor, TermDTO } from '../shared/types'
+import type { Actor, TermDTO, TermAccess, ClassFeatures, CultureContext } from '../shared/types'
 export interface Mod {
   moduleCode: string
   moduleName: string
@@ -35,7 +35,11 @@ api.interceptors.request.use((c) => {
   if (t) c.headers.Authorization = 'Bearer ' + t
   return c
 })
-export async function request<T = unknown>(url: string, method = 'GET', body?: unknown): Promise<T> {
+export async function request<T = unknown>(
+  url: string,
+  method = 'GET',
+  body?: unknown,
+): Promise<T> {
   const { data } = await api.request({
     url,
     method,
@@ -129,11 +133,28 @@ export const useSession = defineStore('session', () => {
     title = ref('尽心致胜'),
     code = ref(''),
     termId = ref(0)
+  const account = ref<
+    Pick<User, 'id' | 'displayName' | 'isAdmin'> & { username: string; status: string }
+  >()
+  const termAccess = ref<TermAccess>()
+  const features = ref<ClassFeatures>()
+  const culture = ref<CultureContext['culture']>(),
+    journey = ref<CultureContext['journey']>(),
+    brand = ref<CultureContext['brand']>()
+  const switching = ref(false)
+  const isReadOnly = computed(() => !!termAccess.value?.isReadOnly)
+  const archiveOnly = computed(
+    () =>
+      !user.value?.isAdmin &&
+      ['EXITED', 'GRADUATED'].includes(termAccess.value?.memberStatus || ''),
+  )
   const current = computed(() => terms.value.find((t) => t.isCurrent)),
     term = computed(() => terms.value.find((t) => t.id === termId.value))
   const mod = computed(() => modules.value.find((m) => m.moduleCode === code.value))
   const director = computed(() => !!user.value?.enabledDirectorModules?.includes(code.value))
-  const canSort = computed(() => !!(user.value?.isAdmin || user.value?.enabledDirectorModules?.length))
+  const canSort = computed(
+    () => !!(user.value?.isAdmin || user.value?.enabledDirectorModules?.length),
+  )
   const inspect = computed(() => !!(user.value?.isAdmin || user.value?.isCoach || director.value))
   const canEnter = computed(() => inspect.value || user.value?.isStudent)
   const now = ref(Date.now()),
@@ -142,13 +163,18 @@ export const useSession = defineStore('session', () => {
   const timer = setInterval(() => (now.value = Date.now() + diff), 1000)
   onScopeDispose(() => clearInterval(timer))
   function select(q: Record<string, unknown>) {
+    const allowed = modules.value.filter(
+      (m) =>
+        m.isEnabled &&
+        (user.value?.isAdmin ||
+          user.value?.isStudent ||
+          user.value?.isCoach ||
+          user.value?.enabledDirectorModules?.includes(m.moduleCode)),
+    )
     code.value =
-      modules.value.find((m) => m.isEnabled && m.moduleCode === (q.moduleCode || code.value))
-        ?.moduleCode ||
-      modules.value.find((m) => m.isEnabled)?.moduleCode ||
+      allowed.find((m) => m.moduleCode === (q.moduleCode || code.value))?.moduleCode ||
+      allowed[0]?.moduleCode ||
       ''
-    termId.value =
-      terms.value.find((t) => t.id === Number(q.termId || termId.value))?.id || current.value?.id || 0
   }
   const partnerLabel = ref('成长伙伴')
   const supervising = ref(false)
@@ -160,16 +186,35 @@ export const useSession = defineStore('session', () => {
       ),
   )
   const personal = computed(() => !!user.value?.isStudent && !(mixed.value && supervising.value))
-  const home = computed(() => (user.value?.isStudent ? '/today' : '/reports'))
+  const home = computed(() =>
+    user.value?.isStudent ? (isReadOnly.value ? '/workbench' : '/today') : '/reports',
+  )
   const bootstrapFailed = ref(false),
     syncKey = ref(0),
     syncing = ref(false)
   let generation = 0
   async function calibrate() {
-    if (!user.value || user.value.mustChangePassword || !navigator.onLine || syncing.value) return
+    if (
+      !user.value ||
+      user.value.mustChangePassword ||
+      !navigator.onLine ||
+      syncing.value ||
+      switching.value
+    )
+      return
     syncing.value = true
     try {
-      await refresh()
+      try {
+        if (!(await refresh())) return
+      } catch (error) {
+        if (
+          !axios.isAxiosError(error) ||
+          ![403, 404].includes(error.response?.status || 0) ||
+          switching.value
+        )
+          return warn(error)
+        if (!(await refresh(0))) return
+      }
       syncKey.value++
     } catch (e) {
       warn(e)
@@ -177,33 +222,60 @@ export const useSession = defineStore('session', () => {
       syncing.value = false
     }
   }
-  async function refresh() {
-    const seq = ++generation
-    const t = token.value
-    const b = await request<{
+  async function refresh(target = termId.value) {
+    const seq = ++generation,
+      t = token.value
+    type Bootstrap = CultureContext & {
+      account: NonNullable<typeof account.value>
+      termAccess: TermAccess
+      features: ClassFeatures
+      selectedTermId: number | null
+      availableTerms: Term[]
       currentUser: User
       modules: Mod[]
-      terms: Term[]
-      culture?: { partnerLabel: string }
       systemTitle: string
       serverTime: number
-    }>('/auth/bootstrap').catch((error) => {
-      // Only the response interceptor can revoke a failed bootstrap's shared credential.
+    }
+    const read = (id?: number) =>
+      request<Bootstrap>('/auth/bootstrap', 'GET', id ? { termId: id } : {})
+    let b: Bootstrap
+    try {
+      b = await read(target)
+      if (
+        !target &&
+        !b.currentUser.mustChangePassword &&
+        !b.selectedTermId &&
+        b.availableTerms.length
+      )
+        b = await read(b.availableTerms[0].id)
+    } catch (error) {
       if (seq === generation && t === token.value && !user.value) bootstrapFailed.value = true
       throw error
-    })
-    if (seq !== generation || t !== token.value) return
+    }
+    if (seq !== generation || t !== token.value) return false
     bootstrapFailed.value = false
     user.value = b.currentUser
-    if (b.currentUser.mustChangePassword) return
+    if (b.currentUser.mustChangePassword) return true
+    if (termId.value !== b.selectedTermId) {
+      supervising.value = false
+      code.value = ''
+    }
+    account.value = b.account
+    termAccess.value = b.termAccess
+    features.value = b.features
+    culture.value = b.culture
+    journey.value = b.journey
+    brand.value = b.brand
+    termId.value = b.selectedTermId || 0
     diff = b.serverTime - Date.now()
     now.value = b.serverTime
     modules.value = b.modules
-    terms.value = b.terms
+    terms.value = b.availableTerms
     partnerLabel.value = b.culture?.partnerLabel || '成长伙伴'
     title.value = b.systemTitle
     document.title = title.value
     select({})
+    return true
   }
   function clear(expectedToken = token.value) {
     if (token.value !== expectedToken) return
@@ -213,6 +285,13 @@ export const useSession = defineStore('session', () => {
     messages.value = []
     token.value = ''
     user.value = undefined
+    account.value = undefined
+    termAccess.value = undefined
+    features.value = undefined
+    culture.value = null
+    journey.value = null
+    brand.value = undefined
+    switching.value = false
     if (localStorage.getItem('jwt') === expectedToken) localStorage.removeItem('jwt')
     sessionStorage.removeItem('jwt')
     modules.value = []
@@ -230,6 +309,19 @@ export const useSession = defineStore('session', () => {
     await refresh()
   }
   return {
+    account,
+    termAccess,
+    features,
+    culture,
+    journey,
+    brand,
+    switching,
+    isReadOnly,
+    archiveOnly,
+    selectedTermId: computed(() => termId.value || null),
+    availableTerms: computed(() => terms.value),
+    activeTerm: current,
+    activeTermId: computed(() => current.value?.id ?? null),
     token,
     personal,
     mixed,

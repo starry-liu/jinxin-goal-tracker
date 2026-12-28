@@ -9,6 +9,7 @@ const p = defineProps<{
   invalid?: boolean
   correct?: boolean
   disabled?: boolean
+  preset?: number
   day?: string
   focusId?: number
 }>()
@@ -16,7 +17,11 @@ const emit = defineEmits<{ close: []; saved: [] }>()
 const w = p.week,
   dates = w.participation.editableDates
 const rows = ref<Record<string, TaskInput[]>>({})
-function blank(taskDate: string, content = '', weekGoalId: number | null = w.weekGoals[0]?.id ?? null) {
+function blank(
+  taskDate: string,
+  content = '',
+  weekGoalId: number | null = p.preset ?? w.weekGoals[0]?.id ?? null,
+) {
   return { taskDate, content, weekGoalId }
 }
 for (const d of dates)
@@ -40,11 +45,15 @@ function add(d: string, i = rows.value[d].length) {
 }
 const start = p.day || dates[0]
 const index = start ? rows.value[start]?.findIndex((t) => t.id === p.focusId) : -1
-if (start && rows.value[start] && (!rows.value[start].length || (p.day && index < 0 && !p.focusId)))
+if (
+  start &&
+  rows.value[start] &&
+  (p.preset || !rows.value[start].length || (p.day && index < 0 && !p.focusId))
+)
   rows.value[start].push(blank(start))
 onMounted(() => {
   if (start && rows.value[start])
-    focus(start, index >= 0 ? index : p.day ? rows.value[start].length - 1 : 0)
+    focus(start, index >= 0 ? index : p.day || p.preset ? rows.value[start].length - 1 : 0)
 })
 function paste(e: ClipboardEvent, d: string, i: number) {
   const text = e.clipboardData?.getData('text') || ''
@@ -63,7 +72,8 @@ function paste(e: ClipboardEvent, d: string, i: number) {
 function spread(t: TaskInput) {
   let n = 0
   for (const d of dates) {
-    if (t.taskDate === d || rows.value[d].some((x) => x.content.trim() === t.content.trim())) continue
+    if (t.taskDate === d || rows.value[d].some((x) => x.content.trim() === t.content.trim()))
+      continue
     rows.value[d].push(blank(d, t.content.trim(), t.weekGoalId))
     n++
   }
@@ -126,12 +136,19 @@ function spread(t: TaskInput) {
                 @click="spread(t)"
               >
                 ⇄ 铺满其余天</button
-              ><button type="button" class="btn" aria-label="删除行动" @click="rows[d].splice(i, 1)">
+              ><button
+                type="button"
+                class="btn"
+                aria-label="删除行动"
+                @click="rows[d].splice(i, 1)"
+              >
                 ✕
               </button>
             </div>
           </div>
-          <button type="button" class="btn" @click="add(d)">+ 添加{{ weekday(d) }}行动</button></template
+          <button type="button" class="btn" @click="add(d)">
+            + 添加{{ weekday(d) }}行动
+          </button></template
         >
       </section>
     </div>

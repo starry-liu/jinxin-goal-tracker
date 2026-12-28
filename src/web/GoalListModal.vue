@@ -7,7 +7,9 @@ import { month, toast, request, useSession, warn } from './session'
 import LayerState from './LayerState.vue'
 import PlanModal from './PlanModal.vue'
 const prompts = ref<ModulePromptDTO>()
-request<ModulePromptDTO>('/modules/' + useSession().code + '/prompts')
+request<ModulePromptDTO>('/modules/' + useSession().code + '/prompts', 'GET', {
+  termId: useSession().termId,
+})
   .then((x) => (prompts.value = x))
   .catch(warn)
 const p = defineProps<{
@@ -35,7 +37,8 @@ const name =
       : '周目标内容'
 const rows = ref<GoalInput[]>(
   p.items.length
-    ? p.items.map(({ id, content, successCriteria, targetValue, targetUnit }) => ({
+    ? p.items.map(({ id, content, successCriteria, targetValue, targetUnit, noActionNeeded }) => ({
+        ...(level === 'L3' ? { noActionNeeded: !!noActionNeeded } : {}),
         id,
         content,
         successCriteria,
@@ -144,11 +147,18 @@ function protectedRow(id?: number) {
             ✕
           </button>
         </div>
-        <Criteria :goal="g" />
+        <label v-if="level === 'L3'" class="flex gap-2 items-center text-xs text-slate-600"
+          ><input v-model="g.noActionNeeded" type="checkbox" />成果型承诺（无需拆每日行动）</label
+        ><Criteria :goal="g" />
         <p v-if="protectedRow(g.id)" class="text-xs text-amber-700">已关联每日行动且 L4 已锁</p>
       </div>
     </div>
-    <button type="button" class="btn" :disabled="rows.length >= limit" @click="add(rows.length - 1)">
+    <button
+      type="button"
+      class="btn"
+      :disabled="rows.length >= limit"
+      @click="add(rows.length - 1)"
+    >
       + 再加一条
     </button>
     <span class="text-xs text-slate-500">支持粘贴多行，最多 {{ limit }} 条</span>

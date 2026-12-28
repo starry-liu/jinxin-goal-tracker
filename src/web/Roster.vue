@@ -9,7 +9,7 @@ const s = useSession(),
 let from = -1
 async function open() {
   try {
-    roster.value = await request('/roster')
+    roster.value = await request('/roster', 'GET', { termId: s.termId })
   } catch (e) {
     warn(e)
   }
@@ -22,16 +22,17 @@ function move(i: number, j: number) {
 async function save() {
   const r = roster.value!
   await request('/roster/order', 'PUT', {
+    termId: s.termId,
     rosterVersion: r.rosterVersion,
     userIds: r.students.map((x) => x.id),
   })
-  toast('已更新全站学员顺序')
+  toast('已更新本班学员顺序')
   emit('saved')
 }
 </script>
 <template>
-  <button v-if="s.canSort" class="btn" @click="open">⇅ 学员排序</button>
-  <Modal v-if="roster" title="全站学员排序" ok="保存顺序" :save="save" @close="roster = undefined">
+  <button v-if="s.canSort && !s.term?.isArchived" class="btn" @click="open">⇅ 学员排序</button>
+  <Modal v-if="roster" title="本班学员排序" ok="保存顺序" :save="save" @close="roster = undefined">
     <p class="hint">本次调整影响全部板块。可拖动学员或输入序号后移出输入框。</p>
     <div
       v-for="(u, i) in roster.students"

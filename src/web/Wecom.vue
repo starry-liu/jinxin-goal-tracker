@@ -7,12 +7,22 @@ const s = useSession(),
   code = ref(s.code || 'career'),
   logs = ref<Log[]>([])
 const hooks = ref({ studentWebhookUrl: '', directorWebhookUrl: '' })
-const info = ref<{
-  revision: number
-  studentWebhookMasked: string | null
-  directorWebhookMasked: string | null
-}>()
-const url = () => '/admin/modules/' + code.value
+const alerts = {
+  enableRemindNotify: '计划催填',
+  enableDeadlineNotify: '截止通报',
+  enableDailyNotify: '每日检核',
+  enableWeeklyNotify: '封周战报',
+}
+const filters = ref({ moduleCode: '', channel: '', status: '' })
+let logSeq = 0
+const info = ref<
+  Record<keyof typeof alerts, boolean> & {
+    revision: number
+    studentWebhookMasked: string | null
+    directorWebhookMasked: string | null
+  }
+>()
+const url = () => '/admin/terms/' + s.termId + '/modules/' + code.value
 const review = ref<Log>(),
   conclusion = ref(''),
   channel = ref('')
@@ -30,16 +40,26 @@ async function load() {
 }
 async function refresh() {
   try {
-    logs.value = await request('/admin/notifications')
+    const n = ++logSeq
+    const rows = await request<Log[]>('/admin/notifications', 'GET', {
+      termId: s.termId,
+      ...filters.value,
+    })
+    if (n === logSeq) logs.value = rows
   } catch (e) {
     warn(e)
   }
 }
 watch(code, load, { immediate: true })
-void refresh()
+watch(filters, refresh, { deep: true, immediate: true })
 async function save() {
-  const body = Object.fromEntries(Object.entries(hooks.value).filter(([, v]) => v))
-  if (!Object.keys(body).length) return toast('请至少填写一个新地址', 'warn')
+  if (!info.value) return
+  const body = {
+    ...Object.fromEntries(Object.entries(hooks.value).filter(([, v]) => v)),
+    ...Object.fromEntries(
+      (Object.keys(alerts) as (keyof typeof alerts)[]).map((k) => [k, info.value![k]]),
+    ),
+  }
   const path = url()
   try {
     const p = await request<{ previewVersion: string }>(path + '/preview', 'POST', body)
@@ -59,7 +79,9 @@ async function test() {
   await request(url() + '/test-webhook', 'POST', {
     channel: channel.value,
     webhookUrl:
-      channel.value === 'STUDENT_GROUP' ? hooks.value.studentWebhookUrl : hooks.value.directorWebhookUrl,
+      channel.value === 'STUDENT_GROUP'
+        ? hooks.value.studentWebhookUrl
+        : hooks.value.directorWebhookUrl,
   })
   toast('测试卡片已入队')
   await refresh()
@@ -106,7 +128,7 @@ async function retry() {
         <div class="p-3 rounded-lg bg-slate-50 border border-slate-200">
           <label class="font-bold text-slate-700"
             >学员大群 Webhook<input
-              type="url"
+              type="password"
               autocomplete="off"
               v-model.trim="hooks.studentWebhookUrl"
               class="field"
@@ -119,7 +141,7 @@ async function retry() {
         <div class="p-3 rounded-lg bg-slate-50 border border-slate-200">
           <label class="font-bold text-slate-700"
             >总监督导群 Webhook<input
-              type="url"
+              type="password"
               autocomplete="off"
               class="field"
               v-model.trim="hooks.directorWebhookUrl"
@@ -130,11 +152,34 @@ async function retry() {
           </div>
         </div>
       </div>
+      <div class="actions mt-3" v-if="info">
+        <label v-for="(name, k) in alerts"
+          ><input type="checkbox" v-model="info[k]" /> {{ name }}</label
+        >
+      </div>
       <div class="flex justify-between pt-3">
         <button class="primary" :disabled="!info">保存双群配置</button
         ><button class="btn" type="button" @click="refresh">刷新投递日志</button>
       </div>
     </form>
+    <div class="actions">
+      投递日志 · {{ s.term?.name
+      }}<select class="btn" v-model="filters.moduleCode">
+        <option value="">全部板块</option>
+        <option v-for="m in s.modules" :value="m.moduleCode">{{ m.moduleName }}</option></select
+      ><select class="btn" v-model="filters.channel">
+        <option value="">全部渠道</option>
+        <option value="STUDENT_GROUP">学员群</option>
+        <option value="DIRECTOR_GROUP">督导群</option></select
+      ><select class="btn" v-model="filters.status">
+        <option value="">全部状态</option>
+        <option
+          v-for="x in ['PENDING', 'SENDING', 'SUCCESS', 'FAILED', 'UNKNOWN', 'REVIEW', 'SKIPPED']"
+        >
+          {{ x }}
+        </option>
+      </select>
+    </div>
     <div class="overflow-x-auto">
       <table class="w-full text-left border-collapse text-xs min-w-[950px]">
         <thead>
@@ -154,9 +199,12 @@ async function retry() {
               {{ dateTime(r.attempts.at(-1) || r.createdAt) }}
             </td>
             <td class="py-2.5 px-3 font-semibold">
-              {{ s.modules.find((m) => m.moduleCode === r.moduleCode)?.moduleName }} · {{ r.notifyType }}
+              {{ s.modules.find((m) => m.moduleCode === r.moduleCode)?.moduleName }} ·
+              {{ r.notifyType }}
             </td>
-            <td class="py-2.5 px-3">{{ r.channel === 'STUDENT_GROUP' ? '学员大群' : '总监督导群' }}</td>
+            <td class="py-2.5 px-3">
+              {{ r.channel === 'STUDENT_GROUP' ? '学员大群' : '总监督导群' }}
+            </td>
             <td class="py-2.5 px-3 tabular-nums">
               {{ r.messageKind === 'MENTION' ? '提醒' : r.partNo + '/' + r.partTotal }}
             </td>
@@ -179,7 +227,9 @@ async function retry() {
             </td>
             <td class="py-2.5 px-3 text-slate-600">
               <button
-                v-if="r.status === 'FAILED' && !r.invalidatedAt && (!r.expiresAt || r.expiresAt > s.now)"
+                v-if="
+                  r.status === 'FAILED' && !r.invalidatedAt && (!r.expiresAt || r.expiresAt > s.now)
+                "
                 class="btn"
                 @click="
                   () => {
@@ -214,7 +264,8 @@ async function retry() {
       </table>
     </div>
     <Modal v-if="channel" title="确认发送测试卡片" :save="test" ok="确认发送" @close="channel = ''"
-      >将真实发送至{{
+      >将真实发送至 {{ s.term?.name }} ·
+      {{
         channel === 'STUDENT_GROUP' ? '学员大群' : '总监督导群'
       }}。优先使用当前填写的地址，留空则使用已保存地址。</Modal
     >
@@ -227,9 +278,12 @@ async function retry() {
       <p>{{ review.detail }}</p>
       <template v-if="review.status !== 'FAILED'"
         ><label class="block"
-          ><input required type="radio" v-model="conclusion" value="DELIVERED" /> 已送达 DELIVERED</label
+          ><input required type="radio" v-model="conclusion" value="DELIVERED" /> 已送达
+          DELIVERED</label
         >
-        <label v-if="review.invalidatedAt || !review.expiresAt || review.expiresAt > s.now" class="block"
+        <label
+          v-if="review.invalidatedAt || !review.expiresAt || review.expiresAt > s.now"
+          class="block"
           ><input type="radio" required v-model="conclusion" value="NOT_DELIVERED" />
           {{ review.invalidatedAt ? '未送达，仅登记' : '未送达补发' }} NOT_DELIVERED</label
         >

@@ -72,7 +72,8 @@ try {
   page.on('response', (r) => {
     if (r.status() >= 400) console.log('HTTP', r.status(), new URL(r.url()).pathname)
   })
-  const btn = (name, root = page) => root.getByRole('button', { name, exact: typeof name === 'string' })
+  const btn = (name, root = page) =>
+    root.getByRole('button', { name, exact: typeof name === 'string' })
   const click = async (name) => btn(name).click()
   const link = async (name) => page.getByRole('link', { name }).click()
   const text = async (name) =>
@@ -87,7 +88,9 @@ try {
   }
   const fill = (label, value) =>
     page
-      .getByLabel(label, { exact: ['第一级：本学期总目标', '周目标内容', '月目标'].includes(label) })
+      .getByLabel(label, {
+        exact: ['第一级：本学期总目标', '周目标内容', '月目标'].includes(label),
+      })
       .first()
       .fill(value)
   const pass = 'Test-Initial-92',
@@ -120,7 +123,10 @@ try {
     ['Android Chrome', 'HTTPS'],
     ['standalone', ''],
   ]) {
-    const mobilePage = await browser.newPage({ userAgent: ua, viewport: { width: 375, height: 812 } })
+    const mobilePage = await browser.newPage({
+      userAgent: ua,
+      viewport: { width: 375, height: 812 },
+    })
     mobilePage.setDefaultTimeout(5500)
     mobilePage.on('pageerror', (e) => errors.push(e.message))
     mobilePage.on('console', (m) => {
@@ -153,7 +159,9 @@ try {
   step('空库初始化、登录回跳、强制改密')
   await page.goto(base + '/login?redirect=' + encodeURIComponent('/reports?moduleCode=career'))
   await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated')
-  const active = await page.evaluate(async () => (await navigator.serviceWorker.ready).active?.scriptURL)
+  const active = await page.evaluate(
+    async () => (await navigator.serviceWorker.ready).active?.scriptURL,
+  )
   assert.equal(active, base + '/sw.js')
   for (const src of ['/apple-touch-icon.png', '/icons/icon-maskable-512.png']) {
     const valid = await page.evaluate(async (path) => {
@@ -197,7 +205,7 @@ try {
   assert.equal(await dialog.count(), 0)
   await login('admin', otp)
   assert.equal(new URL(page.url()).searchParams.get('moduleCode'), 'career')
-  await text(/当前尚无活跃学期/)
+  await text(/班级尚未开班/)
   await btn('安装应用', page.locator('header')).waitFor()
   await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')))
   await btn('安装应用').waitFor({ state: 'hidden' })
@@ -214,20 +222,20 @@ try {
   await btn('退出登录').waitFor()
   await page.waitForURL('**/workbench?moduleCode=career')
   await link(/总报表/)
-  await text(/当前尚无活跃学期/)
+  await text(/班级尚未开班/)
   await shot('empty')
-  await link(/前往系统设定后台/)
+  await link(/前往班级管理/)
   step('候选学期排期确认及切换')
   await click('✓ 确认排期')
   await confirm('确认排期')
-  await click('切换为当前学期')
+  await click('设为当前班级')
   await confirm('确认切换当前学期')
-  await text('当前活跃学期')
+  await text('当前执行中')
   await shot('terms')
   step('规则试算、确认保存')
   await click(/模块时间规则与周中延期/)
   await fill('黄灯预警提前分钟数', '45')
-  const endpoint = '**/api/v1/admin/modules/career'
+  const endpoint = '**/api/v1/admin/terms/1/modules/career'
   const trialUrl = endpoint + '/preview'
   let release
   const pause = new Promise((resolve) => {
@@ -268,10 +276,13 @@ try {
   for (const week of snapshot.affected)
     await dialog.getByText(week.weekStart, { exact: false }).first().waitFor()
   const put = page.waitForRequest(
-    (r) => r.method() === 'PUT' && r.url().endsWith('/admin/modules/career'),
+    (r) => r.method() === 'PUT' && r.url().endsWith('/admin/terms/1/modules/career'),
   )
   await confirm('确认保存并热更新定时调度')
-  assert.deepEqual((await put).postDataJSON(), { ...original, previewVersion: snapshot.previewVersion })
+  assert.deepEqual((await put).postDataJSON(), {
+    ...original,
+    previewVersion: snapshot.previewVersion,
+  })
   await text(/配置版本 v2/)
   assert.equal(await minutes.inputValue(), '45')
   await shot('rules')
@@ -294,25 +305,37 @@ try {
   )
   await mobile('rules')
   step('新增学员和兼任总监')
-  await click(/成员与各模块总监设定/)
+  async function addStudent(name, username) {
+    await click('人员账号库')
+    await click('新建账号')
+    await fill('姓名', name)
+    await fill('登录名', username)
+    await fill('岗位', username === 'lin' ? '客户经理' : '运营')
+    await fill('初始密码', pass)
+    await confirm('确认保存')
+    await text(name + ' · ' + username)
+    await click(/成员与角色/)
+    await click('从账号库选入本班')
+    await dialog.getByLabel(name + ' · ' + username).check()
+    if (username === 'chen') await dialog.getByLabel('事业总监').check()
+    await click('预览影响')
+    await confirm('确认变更')
+  }
+  async function assign(name, module) {
+    await btn('修改角色', page.locator('article').filter({ hasText: name })).click()
+    await dialog.getByLabel(module + '总监').check()
+    await click('预览影响')
+    await confirm('确认变更')
+    await text(new RegExp(module + '模块总监.*' + name))
+  }
   for (const [name, username] of [
     ['林舒', 'lin'],
     ['陈默', 'chen'],
     ['郑雅文', 'zheng'],
   ]) {
-    await click(/新增成员账号/)
-    await fill('姓名 (display_name)', name)
-    await fill('登录用户名', username)
-    await fill('岗位 / 职务说明', username === 'lin' ? '客户经理' : '运营')
-    await fill('初始密码', pass)
-    if (username === 'chen') await dialog.getByLabel('事业模块总监').check()
-    await confirm('创建成员并初始化参与区间')
-    await text(new RegExp(username + '\\)'))
+    await addStudent(name, username)
   }
-  await btn('指派模块总监 →').nth(1).click()
-  await dialog.getByText(/郑雅文/).click()
-  await confirm('保存总监授权')
-  await text('家庭模块总监')
+  await assign('郑雅文', '家庭')
   await shot('users')
   await mobile('users')
   await click(/企微双通道/)
@@ -331,17 +354,17 @@ try {
     await instance.scheduler.queue.drain()
   }
   await click('刷新投递日志')
-  await text('UNKNOWN')
-  await text('FAILED')
+  await page.locator('tbody').getByText('UNKNOWN', { exact: true }).first().waitFor()
+  await page.locator('tbody').getByText('FAILED', { exact: true }).first().waitFor()
   await click('人工核对')
   await dialog.getByLabel(/已送达 DELIVERED/).check()
   await confirm('确认')
-  await text('SUCCESS')
+  await page.locator('tbody').getByText('SUCCESS', { exact: true }).first().waitFor()
   await click('重试')
   await confirm('确认')
   await instance.scheduler.queue.drain()
   await click('刷新投递日志')
-  await page.getByText('SUCCESS', { exact: true }).nth(1).waitFor()
+  await page.locator('tbody').getByText('SUCCESS', { exact: true }).nth(1).waitFor()
   await click(/在线热备与审计/)
   await click(/立即创建在线热备/)
   await click('下载 .db')
@@ -462,7 +485,9 @@ try {
   await page.waitForFunction(
     () =>
       document.querySelectorAll('canvas').length === 2 &&
-      [...document.querySelectorAll('canvas')].every((c) => c.width > 0 && c.toDataURL().length > 5000),
+      [...document.querySelectorAll('canvas')].every(
+        (c) => c.width > 0 && c.toDataURL().length > 5000,
+      ),
   )
   await shot('reports')
   await click('收起为月内紧凑卡 ◀')
@@ -605,9 +630,7 @@ try {
   assert.equal(await btn(/授权解锁补交/).count(), 0)
   step('兼任学员打卡后巡检栏周月进度与切换一致')
   await link(/系统设定后台/)
-  await btn('指派模块总监 →').first().click()
-  await dialog.getByText(/林舒/).click()
-  await confirm('保存总监授权')
+  await assign('林舒', '事业')
   await click('退出登录')
   await fill('登录账号', 'lin')
   await fill('密码', fresh)
@@ -616,10 +639,14 @@ try {
   await link(/个人维护与督导巡检/)
   const mine = page.locator('button[id^=student-]').filter({ hasText: '林舒' })
   async function inspectProgress(week, month) {
-    await mine.filter({ hasText: new RegExp('本周\\s*' + week + '%.*1月\\s*' + month + '%') }).waitFor()
+    await mine
+      .filter({ hasText: new RegExp('本周\\s*' + week + '%.*1月\\s*' + month + '%') })
+      .waitFor()
     await page.keyboard.press('ArrowRight')
     await page.locator('.bg-indigo-950.text-white').waitFor()
-    assert((await mine.innerText()).replace(/\s/g, '').includes('本周' + week + '%·1月' + month + '%'))
+    assert(
+      (await mine.innerText()).replace(/\s/g, '').includes('本周' + week + '%·1月' + month + '%'),
+    )
     await mine.click()
     await text(/林舒 · 个人目标/)
   }
@@ -635,11 +662,7 @@ try {
   await fill('密码', fresh)
   await click('登录')
   await link(/系统设定后台/)
-  await click(/新增成员账号/)
-  await fill('姓名 (display_name)', '新学员')
-  await fill('登录用户名', 'onboard')
-  await fill('初始密码', pass)
-  await confirm('创建成员并初始化参与区间')
+  await addStudent('新学员', 'onboard')
   await link(/总报表/)
   await btn('新学员 2027年1月第2周').getByText('宽限待填').waitFor()
   await click(/单周每日打卡督导明细/)

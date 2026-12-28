@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { computed, ref, onMounted } from 'vue'
 import { futureStatus } from './planFeedback'
 
 import CopyWeekModal from './CopyWeekModal.vue'
@@ -55,6 +56,7 @@ const id = ref<number>(),
   day = ref(''),
   baseWeek = ref<Week>()
 function edit(kind: string, t?: Action, date?: string, goalId?: number) {
+  preset.value = undefined
   id.value = t?.id ?? goalId
   day.value = t?.taskDate || date || ''
   baseWeek.value = JSON.parse(JSON.stringify(props.w))
@@ -63,25 +65,39 @@ function edit(kind: string, t?: Action, date?: string, goalId?: number) {
 const invalidEditor = computed(
   () => props.invalid || props.w.weekStart !== baseWeek.value?.weekStart || !props.w.participating,
 )
-const goalEdit = computed(() => (correct.value ? props.w.locks.L3.canCorrect : props.w.locks.L3.canEdit))
-const taskEdit = computed(() => (correct.value ? props.w.locks.L4.canCorrect : props.w.locks.L4.canEdit))
+const goalEdit = computed(() =>
+  correct.value ? props.w.locks.L3.canCorrect : props.w.locks.L3.canEdit,
+)
+const taskEdit = computed(() =>
+  correct.value ? props.w.locks.L4.canCorrect : props.w.locks.L4.canEdit,
+)
 const editable = computed(() => goalEdit.value || taskEdit.value)
 const allowed = computed(() => props.w.participation.editableDates)
-const goals = computed(() =>
-  props.w.weekGoals.map((g, i) => {
-    const tasks = props.w.dailyTasks.filter(
-      (t) => t.weekGoalId === g.id && props.w.participation.requiredDates.includes(t.taskDate),
-    )
-    return { ...g, num: i + 1, count: tasks.length, done: tasks.filter((t) => t.isCompleted).length }
-  }),
-)
+const goals = computed(() => props.w.weekGoals.map((g, i) => ({ ...g, num: i + 1 })))
+const route = useRoute(),
+  preset = ref<number>()
+function arrange(goal: number) {
+  if (
+    !props.self ||
+    !taskEdit.value ||
+    !goals.value.some((g) => g.id === goal && g.canArrangeAction)
+  )
+    return
+  edit('task')
+  preset.value = goal
+}
+onMounted(() => {
+  if (route.query.weekStart === props.w.weekStart && route.query.arrange)
+    arrange(Number(route.query.arrange))
+})
 const columns = computed(() =>
   props.days.map((n) => {
     const date = props.w.rule.dates.find((d) => (new Date(d).getUTCDay() || 7) === n) || ''
     const items = props.w.dailyTasks.filter((t) => t.taskDate === date)
     const tasks = items.filter(
       (t) =>
-        (!props.pending || !t.isCompleted) && (!highlight.value || t.weekGoalId === highlight.value),
+        (!props.pending || !t.isCompleted) &&
+        (!highlight.value || t.weekGoalId === highlight.value),
     )
     const due = Date.parse(date + 'T' + props.w.rule.dailyCutoffTime + ':00+08:00')
     return {
@@ -129,8 +145,10 @@ async function check(t: Action) {
   <tr v-if="!w.participating" :id="'week-' + w.weekStart" class="bg-slate-50/40 text-slate-400">
     <td class="p-3 border-r border-slate-200 align-top">
       <div class="flex items-center justify-between">
-        <span class="font-bold text-slate-500">第 {{ w.monthWeekNo }} 周 ({{ range(w.weekStart) }})</span
-        ><span class="px-2 py-0.5 rounded-full bg-slate-200/70 text-slate-500 text-[10px] font-semibold"
+        <span class="font-bold text-slate-500"
+          >第 {{ w.monthWeekNo }} 周 ({{ range(w.weekStart) }})</span
+        ><span
+          class="px-2 py-0.5 rounded-full bg-slate-200/70 text-slate-500 text-[10px] font-semibold"
           >未参与</span
         >
       </div>
@@ -186,7 +204,8 @@ async function check(t: Action) {
                     ? 'text-indigo-700'
                     : 'text-rose-600'
             "
-            >{{ pct(w.weekProgress) }}{{ w.submitted ? ' (' + w.done + '/' + w.total + ')' : '' }}</span
+            >{{ pct(w.weekProgress)
+            }}{{ w.submitted ? ' (' + w.done + '/' + w.total + ')' : '' }}</span
           >
         </div>
         <div class="w-full bg-slate-200/80 h-1.5 rounded-full overflow-hidden">
@@ -203,7 +222,13 @@ async function check(t: Action) {
           ></div>
         </div>
         <p class="text-[11px] text-slate-500">{{ due(w) }}</p>
-        <button class="btn" v-if="!w.isFuture" @click="review">
+        <button
+          class="btn"
+          v-if="
+            !w.isFuture && (s.features?.reflectionsEnabled || w.hasReflection || w.followupCount)
+          "
+          @click="review"
+        >
           📝 {{ w.hasReflection ? '已复盘' : '本周心得复盘' }} · 💬 {{ w.followupCount }}条评语
           <span
             class="badge"
@@ -240,7 +265,8 @@ async function check(t: Action) {
           <span v-if="w.isFuture" class="badge">待执行 · {{ futureStatus(w) }}</span>
           <span v-if="w.revisionNo" class="badge">已修订 v{{ w.revisionNo }}</span>
           <p>
-            个人截止 {{ dateTime(w.submission.deadlineAt) }} · 封周 {{ dateTime(w.rule.weekLockAt) }}
+            个人截止 {{ dateTime(w.submission.deadlineAt) }} · 封周
+            {{ dateTime(w.rule.weekLockAt) }}
           </p>
           <LayerState level="L3" :lock="w.locks.L3" /><LayerState level="L4" :lock="w.locks.L4" />
           <p v-if="w.permissions.blockedLevels.length && !w.isSealed" class="text-rose-700">
@@ -258,18 +284,27 @@ async function check(t: Action) {
             <button v-if="w.permissions.canSubmitForUser" class="btn" @click="edit('behalf')">
               确认代为提交
             </button>
-            <button v-if="w.permissions.canRevise && w.snapshotId" class="btn" @click="history = true">
+            <button
+              v-if="w.permissions.canRevise && w.snapshotId"
+              class="btn"
+              @click="history = true"
+            >
               历史修订
             </button>
             <p v-if="correct" class="hint">
-              {{ target.displayName }} · {{ s.mod?.moduleName }} · 总监仅修改已锁层级，保存内容不代交
+              {{ target.displayName }} · {{ s.mod?.moduleName }} ·
+              总监仅修改已锁层级，保存内容不代交
             </p>
           </div>
         </div>
         <details v-if="w.isSealed && w.snapshotId" class="text-xs">
           <summary class="cursor-pointer text-indigo-700">封存周的本期与本月承诺</summary>
           <template v-for="level in ['L1', 'L2'] as const" :key="level">
-            <div v-for="g in level === 'L1' ? w.termGoals : w.monthGoals" :key="g.id" class="inset-card">
+            <div
+              v-for="g in level === 'L1' ? w.termGoals : w.monthGoals"
+              :key="g.id"
+              class="inset-card"
+            >
               {{ level }} · {{ g.content }}
               <OutcomeButton
                 :level="level"
@@ -319,9 +354,17 @@ async function check(t: Action) {
               :invalid="invalid"
               @refresh="emit('refresh')"
             />
-            <div class="mt-1 flex items-center justify-between text-[10px] text-slate-500 tabular-nums">
-              <span>每日有效行动</span
-              ><span class="font-semibold">{{ g.done }}/{{ g.count }} 项完成</span>
+            <div
+              class="mt-1 flex items-center justify-between text-[10px] text-slate-500 tabular-nums"
+            >
+              <button
+                v-if="g.needsActionPlan && g.canArrangeAction && self"
+                class="btn text-indigo-700"
+                @click="arrange(g.id)"
+              >
+                尚未安排有效行动 · 去补排</button
+              ><span v-else>{{ g.actionLinkLabel }}</span
+              ><span v-if="g.nextStepNote">下一步 · {{ g.nextStepNote }}</span>
             </div>
           </div>
           <div
@@ -337,7 +380,9 @@ async function check(t: Action) {
             :key="level"
             class="badge"
             :disabled="!w.locks[level].canEdit && !w.locks[level].canCorrect"
-            @click="emit('upper', level === 'L2' ? w.yearMonth : undefined, w.locks[level].canCorrect)"
+            @click="
+              emit('upper', level === 'L2' ? w.yearMonth : undefined, w.locks[level].canCorrect)
+            "
           >
             {{ level === 'L1' ? '总目标' : Number(w.yearMonth.slice(5)) + '月目标' }}
             {{ (level === 'L1' ? month.termGoals : month.monthGoals).length ? '✓' : '待填' }}
@@ -346,7 +391,8 @@ async function check(t: Action) {
             周目标 {{ goals.length ? '✓' : '待填' }}
           </button>
           <button class="badge" :disabled="!taskEdit" @click="edit('task')">
-            每日行动 {{ allowed.filter((d) => w.dailyTasks.some((t) => t.taskDate === d)).length }}/{{
+            每日行动
+            {{ allowed.filter((d) => w.dailyTasks.some((t) => t.taskDate === d)).length }}/{{
               allowed.length
             }}天
           </button>
@@ -370,7 +416,13 @@ async function check(t: Action) {
           <button
             class="btn"
             v-if="
-              self && !w.submitted && !w.isSealed && !correct && goalEdit && taskEdit && w.weekNo > 1
+              self &&
+              !w.submitted &&
+              !w.isSealed &&
+              !correct &&
+              goalEdit &&
+              taskEdit &&
+              w.weekNo > 1
             "
             @click="copy = true"
           >
@@ -403,7 +455,9 @@ async function check(t: Action) {
         <span class="inline-block px-2 py-0.5 rounded bg-slate-200/60 text-slate-500 text-[10px]">{{
           !c.date ? '非执行日' : w.participating ? '免做日' : '未参与'
         }}</span>
-        <p v-for="t in c.items" :key="t.id" class="text-xs text-slate-400">{{ t.content }} · 免做</p>
+        <p v-for="t in c.items" :key="t.id" class="text-xs text-slate-400">
+          {{ t.content }} · 免做
+        </p>
       </td>
       <td
         v-else
@@ -412,7 +466,9 @@ async function check(t: Action) {
       >
         <div class="flex flex-col justify-between h-full space-y-1.5">
           <div class="space-y-1.5">
-            <div class="flex items-center justify-between text-[10px] pb-1 border-b border-slate-100">
+            <div
+              class="flex items-center justify-between text-[10px] pb-1 border-b border-slate-100"
+            >
               <span
                 class="font-semibold tabular-nums"
                 :class="c.today ? 'text-indigo-700 font-bold' : 'text-slate-500'"
@@ -461,7 +517,9 @@ async function check(t: Action) {
                 @change="onToggle($event, t)"
               /><span
                 class="min-w-0 flex-1 [overflow-wrap:anywhere]"
-                :class="t.isCompleted ? 'line-through text-slate-500' : 'text-slate-800 font-medium'"
+                :class="
+                  t.isCompleted ? 'line-through text-slate-500' : 'text-slate-800 font-medium'
+                "
                 >{{ t.content }}</span
               >
             </div>
@@ -562,6 +620,7 @@ async function check(t: Action) {
       :correct="correct"
       :disabled="!taskEdit"
       :invalid="invalidEditor"
+      :preset="preset"
       :day="day"
       :focus-id="id"
       @close="mode = ''"
@@ -577,7 +636,10 @@ async function check(t: Action) {
       :title="mode === 'behalf' ? '确认代为提交' : '正式提交本周计划'"
       :ok="mode === 'behalf' ? '确认代为提交' : '确认正式提交'"
       :endpoint="'/week/' + baseWeek.weekStart + '/submit'"
-      :payload="{ revision: baseWeek.revision, ...(mode === 'behalf' ? { confirmSubmit: true } : {}) }"
+      :payload="{
+        revision: baseWeek.revision,
+        ...(mode === 'behalf' ? { confirmSubmit: true } : {}),
+      }"
       @close="mode = ''"
       @saved="emit('refresh')"
     >

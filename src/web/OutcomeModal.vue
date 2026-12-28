@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import axios from 'axios'
-import type { GoalDTO, GoalLocator, OutcomeDTO, WeeklyReviewDTO, GoalOutcomeDTO } from '../shared/types'
+import type {
+  GoalDTO,
+  GoalLocator,
+  OutcomeDTO,
+  WeeklyReviewDTO,
+  GoalOutcomeDTO,
+} from '../shared/types'
 import Modal from './Modal.vue'
 import { results } from './growth'
 import { dateTime, useSession, request, toast, warn } from './session'
@@ -20,7 +26,9 @@ const s = useSession(),
 const base = '/workbench/' + code,
   loc = { termId, goalId: p.goal.id, goalLevel: p.level, periodKey: p.period },
   query = { ...loc, userId }
-const can = computed(() => s.current?.id === termId && (self ? s.user?.isStudent : s.director))
+const can = computed(
+  () => !s.isReadOnly && s.current?.id === termId && (self ? s.user?.isStudent : s.director),
+)
 const item = ref<GoalOutcomeDTO>(),
   draft = ref<OutcomeDTO>(),
   reason = ref(''),
@@ -54,7 +62,9 @@ async function share(kind: 'GOAL' | 'OUTCOME') {
     toast('共享授权已更新')
   } catch (e) {
     warn(e)
-    item.value = await request<GoalOutcomeDTO>(base + '/outcomes', 'GET', query).catch(() => undefined)
+    item.value = await request<GoalOutcomeDTO>(base + '/outcomes', 'GET', query).catch(
+      () => undefined,
+    )
   } finally {
     busy.value = false
   }
@@ -124,8 +134,15 @@ async function save() {
           v-for="k in ['GOAL', 'OUTCOME'] as const"
           :key="k"
           class="btn"
-          :disabled="busy || (k === 'OUTCOME' && !draft.revision)"
-          :aria-pressed="k === 'GOAL' ? item.sharedWithPartner : item.currentOutcome.sharedWithPartner"
+          :disabled="
+            (!s.features?.partnersEnabled &&
+              !(k === 'GOAL' ? item.sharedWithPartner : item.currentOutcome.sharedWithPartner)) ||
+            busy ||
+            (k === 'OUTCOME' && !draft.revision)
+          "
+          :aria-pressed="
+            k === 'GOAL' ? item.sharedWithPartner : item.currentOutcome.sharedWithPartner
+          "
           @click="share(k)"
         >
           {{
@@ -183,14 +200,18 @@ async function save() {
             </option>
           </select></label
         >
-        <label v-if="!self && can">总监修订原因<input class="field" required v-model="reason" /></label>
+        <label v-if="!self && can"
+          >总监修订原因<input class="field" required v-model="reason"
+        /></label>
       </fieldset>
       <div v-if="latest" class="hint">
         服务器最新成果 · {{ results[latest.outcomeStatus] }} {{ latest.actualOutcome }}
         {{ latest.actualValue ?? '' }}{{ latest.actualUnit }} {{ latest.occurredDate }}
         {{ latest.evidenceNote }} {{ latest.nextStepNote }} {{ latest.reflectionWeekStart }}
       </div>
-      <button type="button" class="btn" v-if="draft.revision" @click="logs">查看成果历史流水</button>
+      <button type="button" class="btn" v-if="draft.revision" @click="logs">
+        查看成果历史流水
+      </button>
       <p v-for="v in history" :key="v.revision" class="inset-card">
         v{{ v.revision }} · {{ dateTime(v.recordedAt) }} · #{{ v.recordedBy }}
         {{ v.timing === 'POST_SEAL' ? '封存后补充' : '' }} {{ results[v.outcomeStatus] }}

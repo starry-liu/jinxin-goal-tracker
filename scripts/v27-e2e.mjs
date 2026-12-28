@@ -9,7 +9,8 @@ import { issueAdmin } from '../dist/server/db/migrate.js'
 const browser = await chromium.launch({
   headless: true,
   channel:
-    process.env.PLAYWRIGHT_CHANNEL || (existsSync(chromium.executablePath()) ? 'chromium' : 'chrome'),
+    process.env.PLAYWRIGHT_CHANNEL ||
+    (existsSync(chromium.executablePath()) ? 'chromium' : 'chrome'),
 })
 try {
   for (const [width, height] of [
@@ -102,6 +103,8 @@ async function run(viewport) {
     async function create(username, extra = {}) {
       const password = 'Initial-270!'
       const { id } = await api(admin, '/admin/users', {
+        termId: 1,
+        isStudent: !extra.isCoach,
         username,
         displayName: username,
         password,
@@ -123,7 +126,10 @@ async function run(viewport) {
       p.on('pageerror', (e) => errors.push(e.message))
       p.on('console', (m) => {
         if (m.type() === 'error') {
-          if (m.location().url.endsWith('/term-goals') && /Failed to load resource:.*409/.test(m.text()))
+          if (
+            m.location().url.endsWith('/term-goals') &&
+            /Failed to load resource:.*409/.test(m.text())
+          )
             conflicts.push(m.text())
           else errors.push(m.text())
         }
@@ -162,19 +168,24 @@ async function run(viewport) {
     step('默认落点、首页、愿景与双向配对')
     const a = await enter('Alice'),
       b = await enter('Bob')
+    await click(a, /展开文化/)
+    await a.locator('summary').filter({ hasText: '本期承诺与个人愿景' }).click()
     for (const title of [
       '同行计划',
       '用行动支持彼此',
-      '旅程第 1 / 28 天',
-      '我的本期成果承诺',
+      '旅程第 1/28 天',
+      '本期承诺与个人愿景',
       '今日有效行动',
-      '本周行动进度',
-      '需要支持',
+      '本周承诺 · 行动进度与真实成果',
+      '我的成长 · 支持与回应',
       '本周成长复盘',
     ])
       await seen(a, title)
     if (viewport.width < 768)
-      assert.equal(await a.getByRole('navigation', { name: '学员导航' }).getByRole('link').count(), 4)
+      assert.equal(
+        await a.getByRole('navigation', { name: '学员导航' }).getByRole('link').count(),
+        4,
+      )
     await layout(a)
     await click(a, '编辑成长愿景')
     await fill(dialog(a), '我想成为怎样的领袖', '私密愿景')
@@ -234,7 +245,9 @@ async function run(viewport) {
     await seen(a, '查看成果')
     await click(a, '✎ 编辑学期总目标')
     await click(modal, '删除第2条')
-    const challenge = a.waitForResponse((r) => r.url().endsWith('/term-goals') && r.status() === 409)
+    const challenge = a.waitForResponse(
+      (r) => r.url().endsWith('/term-goals') && r.status() === 409,
+    )
     await click(modal, '保存（共 1 条）')
     assert.equal((await (await challenge).json()).code, 'OUTCOME_CHANGE_CONFIRMATION_REQUIRED')
     await seen(modal, '保留历史记录')

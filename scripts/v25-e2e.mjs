@@ -9,7 +9,8 @@ import { issueAdmin } from '../dist/server/db/migrate.js'
 const browser = await chromium.launch({
   headless: true,
   channel:
-    process.env.PLAYWRIGHT_CHANNEL || (existsSync(chromium.executablePath()) ? 'chromium' : 'chrome'),
+    process.env.PLAYWRIGHT_CHANNEL ||
+    (existsSync(chromium.executablePath()) ? 'chromium' : 'chrome'),
 })
 try {
   for (const width of [1440, 375]) {
@@ -93,6 +94,8 @@ async function verify(width, gate) {
         now - time(startDay) >= 86400000 ? await token('admin') : admin,
         '/admin/users',
         {
+          termId: 1,
+          isStudent: !extra.isCoach,
           username,
           displayName: username,
           password: pass,
@@ -181,7 +184,7 @@ async function verify(width, gate) {
       await seen('缺失日期', family)
       await layout()
       const tick = async (name) => {
-        const updated = page.waitForResponse('**/api/v1/today')
+        const updated = page.waitForResponse('**/api/v1/today*')
         await career.getByLabel('打卡 ' + name).click()
         assert((await updated).ok())
       }
@@ -206,9 +209,9 @@ async function verify(width, gate) {
         assert.equal(await dialog.getByLabel('跟进评语').count(), 0)
         await close()
       }
-      await click(/周心得/, career)
+      await click(/事业模块 · 写复盘/)
       await reflect('当周心得')
-      await seen('已复盘', career)
+      await seen(/事业模块 · 已复盘/)
       const snapshot = () =>
         db.one(
           "select * from weekly_snapshots where user_id=? and week_start_date=? and module_code='career'",
@@ -333,9 +336,11 @@ async function verify(width, gate) {
           await click(/企微失败/, health)
           await seen('企业微信双群机器人 Webhook')
           await click(/缺任总监/, health)
-          await seen('全量成员账号')
-          await click(/新增成员账号/)
-          await seen('教练（不参与考核，可巡检并撰写跟进评语，无后台管理权限）', dialog)
+          await seen(/成员与角色 ·/)
+          await click('从账号库选入本班')
+          await dialog.getByLabel('教练', { exact: true }).check()
+          assert(await dialog.getByLabel('考核学员').isDisabled())
+          await seen('本班教练不能兼任学员或总监', dialog)
           await click('取消', dialog)
         } else {
           const status = name === 'owner' ? 'FOLLOWING' : 'RESOLVED'
@@ -394,7 +399,7 @@ async function verify(width, gate) {
           )
           for (const tab of [page, second]) {
             await enter(tab, auth, '/today')
-            await click(/周心得/, tab.locator('[data-module=career]'))
+            await click(/事业模块 · 已复盘/, tab)
             const input = tab.getByLabel('本周我创造了什么成果？')
             await input.waitFor()
             assert.equal(await input.inputValue(), '初稿')
@@ -420,7 +425,10 @@ async function verify(width, gate) {
           assert.equal((await response.json()).code, 'VERSION_CONFLICT')
           await seen('VERSION_CONFLICT', dialog)
           await seen('B 的最新心得', dialog)
-          assert.equal(await dialog.getByLabel('本周我创造了什么成果？').inputValue(), 'A 的未保存心得')
+          assert.equal(
+            await dialog.getByLabel('本周我创造了什么成果？').inputValue(),
+            'A 的未保存心得',
+          )
           assert(await button('保存心得复盘', dialog).isDisabled())
           const currentValue = (await api(auth, reviewUrl)).reflection
           assert.equal(currentValue.summary, 'B 的最新心得')

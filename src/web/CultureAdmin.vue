@@ -12,7 +12,7 @@ import type {
 } from '../shared/types'
 const s = useSession(),
   terms = ref<Term[]>([]),
-  termId = ref(s.current?.id),
+  termId = ref(s.termId),
   code = ref(s.code || 'career'),
   brand = ref<BrandDTO>(),
   culture = ref<CultureDTO>(),
@@ -22,6 +22,14 @@ const candidates = ref<CommunityMember[]>([]),
   a = ref<number>(),
   b = ref<number>(),
   busy = ref(false)
+const flags = ref({ ...s.features! })
+const switches = {
+  partnersEnabled: '成长伙伴',
+  supportEnabled: '请求支持',
+  momentsEnabled: '成长瞬间与贡献',
+  reflectionsEnabled: '每周复盘与反馈',
+  journeyEnabled: '个人成长历程',
+}
 const labels = {
   termCode: '班级编号',
   teamNickname: '团队昵称',
@@ -30,7 +38,7 @@ const labels = {
   partnerLabel: '伙伴展示别名',
 }
 async function roster() {
-  if (!s.current) return
+  if (!s.features?.partnersEnabled || !s.current || s.current.id !== termId.value) return
   const params = { termId: s.current.id }
   ;[candidates.value, records.value] = await Promise.all([
     request<CommunityMember[]>('/partner-pairs/candidates', 'GET', params),
@@ -63,7 +71,9 @@ watch(
   async (m) => {
     prompt.value = undefined
     try {
-      const d = await request<ModulePromptDTO>('/modules/' + m + '/prompts')
+      const d = await request<ModulePromptDTO>(
+        '/admin/terms/' + termId.value + '/modules/' + m + '/prompts',
+      )
       if (m === code.value) prompt.value = d
     } catch (e) {
       warn(e)
@@ -74,7 +84,15 @@ watch(
 async function save(area: string) {
   busy.value = true
   try {
-    if (area === 'brand') brand.value = await request('/admin/brand', 'PUT', brand.value)
+    if (area === 'brand') {
+      brand.value = await request('/admin/brand', 'PUT', brand.value)
+      await s.refresh()
+    }
+    if (area === 'features') {
+      flags.value = await request('/admin/terms/' + termId.value + '/features', 'PUT', flags.value)
+      await s.refresh()
+      await roster()
+    }
     if (area === 'culture') {
       const { termId: t, milestones, ...fields } = culture.value!
       const d = await request<CultureContext>('/admin/terms/' + t + '/culture', 'PUT', {
@@ -91,7 +109,11 @@ async function save(area: string) {
     }
     if (area === 'prompt') {
       const { moduleCode, ...fields } = prompt.value!
-      prompt.value = await request('/admin/modules/' + moduleCode + '/prompts', 'PUT', fields)
+      prompt.value = await request(
+        '/admin/terms/' + termId.value + '/modules/' + moduleCode + '/prompts',
+        'PUT',
+        fields,
+      )
     }
     if (area === 'pairs') {
       await request('/admin/partner-pairs', 'POST', {
@@ -117,6 +139,23 @@ function move(i: number, delta: number) {
 <template>
   <fieldset class="growth grid md:grid-cols-2 gap-4 items-start min-w-0" :disabled="busy">
     <div class="space-y-4 min-w-0">
+      <form class="panel" @submit.prevent="save('features')">
+        <h2>班级主题与成长开关</h2>
+        <label
+          >主题色<select class="field" v-model="flags.themeKey">
+            <option value="INDIGO">靛蓝</option>
+            <option value="TEAL">青绿</option>
+            <option value="AMBER">暖琥珀</option>
+          </select></label
+        >
+        <label v-for="(label, key) in switches" class="block"
+          ><input type="checkbox" v-model="flags[key]" /> {{ label }}</label
+        >
+        <p class="hint">
+          关闭后禁止新增并隐藏相关公开内容。保留已有记录、撤回与在途收尾，不影响考核成绩。
+        </p>
+        <button class="primary">保存班级开关</button>
+      </form>
       <form class="panel" v-if="brand" @submit.prevent="save('brand')">
         <h2>全局品牌</h2>
         <label class="block"
@@ -143,16 +182,20 @@ function move(i: number, delta: number) {
             开启提示（不影响板块启用和必填项）</label
           >
           <label
-            v-for="(v, k) in { goalPrompt: '目标提示', criteriaPrompt: '达成标准提示', example: '示例' }"
+            v-for="(v, k) in {
+              goalPrompt: '目标提示',
+              criteriaPrompt: '达成标准提示',
+              example: '示例',
+            }"
             :key="k"
             class="block"
             >{{ v }}<textarea class="field" maxlength="5000" v-model="prompt[k]" /></label
           ><button class="primary">保存提示模板</button></template
         >
       </form>
-      <form class="panel" @submit.prevent="save('pairs')">
+      <form v-if="s.term?.isCurrent" class="panel" @submit.prevent="save('pairs')">
         <h2>伙伴协调 · {{ s.current?.name || '暂无活跃学期' }}</h2>
-        <template v-if="s.current"
+        <template v-if="s.term?.isCurrent && s.features?.partnersEnabled"
           ><p class="hint">仅发出邀请，双方学员各自同意后才配对。</p>
           <select class="field" v-model="a" aria-label="第一位学员" required>
             <option :value="undefined">第一位学员</option>
@@ -181,9 +224,6 @@ function move(i: number, delta: number) {
     </div>
     <form class="panel" @submit.prevent="save('culture')">
       <h2>班级文化与旅程</h2>
-      <select class="field" v-model="termId" aria-label="文化所属学期">
-        <option v-for="t in terms" :key="t.id" :value="t.id">{{ t.name }}</option>
-      </select>
       <template v-if="culture"
         ><label v-for="(v, k) in labels" :key="k" class="block"
           >{{ v
@@ -196,11 +236,17 @@ function move(i: number, delta: number) {
         <h2>阶段里程碑</h2>
         <p class="text-xs">按列表顺序展示，不改变学期排期和成绩。</p>
         <div v-for="(m, i) in culture.milestones" :key="m.id || -i" class="inset-card">
-          <label>里程碑标题<input class="field" maxlength="200" v-model="m.title" required /></label>
+          <label
+            >里程碑标题<input class="field" maxlength="200" v-model="m.title" required
+          /></label>
           <div class="grid sm:grid-cols-2 gap-2">
             <label>开始日期<input class="field" type="date" v-model="m.startDate" required /></label
             ><label
-              >结束日期（可选）<input type="date" class="field" :min="m.startDate" v-model="m.endDate"
+              >结束日期（可选）<input
+                type="date"
+                class="field"
+                :min="m.startDate"
+                v-model="m.endDate"
             /></label>
           </div>
           <label class="block"

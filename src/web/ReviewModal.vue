@@ -13,7 +13,7 @@ const s = useSession(),
   { termId, moduleCode, weekStart, target } = c
 const base = '/workbench/' + moduleCode,
   week = base + '/week/' + weekStart
-const active = s.current?.id === termId
+const active = !s.isReadOnly && s.current?.id === termId
 const self = c.participating && active && actor.isStudent && actor.id === target.id
 const comment =
   c.participating && active && (actor.isCoach || actor.enabledDirectorModules?.includes(moduleCode))
@@ -48,6 +48,11 @@ const fields = ref({ observation: '', appreciation: '', question: '', suggestedN
 const written = computed(
   () => !!content.value.trim() || Object.values(fields.value).some((x) => x.trim()),
 )
+function finish(item: FollowupDTO) {
+  edit(item)
+  status.value = 'RESOLVED'
+  void run('comment')
+}
 function edit(item?: FollowupDTO) {
   editing.value = item
   content.value = item ? additional(item) : ''
@@ -98,7 +103,7 @@ async function run(action: 'read' | 'reflect' | 'comment') {
       }
       const response = item
         ? await request<ReviewDTO>(base + '/followups/' + item.id, 'PATCH', {
-            ...payload,
+            ...(s.features?.reflectionsEnabled ? payload : { termId, followupStatus: 'RESOLVED' }),
             revision: item.revision,
           })
         : await request<ReviewDTO>(week + '/followups', 'POST', { ...payload, userId: target.id })
@@ -150,7 +155,7 @@ void run('read')
             >更新于 {{ dateTime(data.reflection.updatedAt) }}</small
           >
         </h4>
-        <template v-if="self">
+        <template v-if="self && s.features?.reflectionsEnabled">
           <label class="block"
             >本周我创造了什么成果？<textarea
               v-model="summary"
@@ -196,7 +201,7 @@ void run('read')
           </button>
         </template>
         <div
-          v-if="!self || conflict"
+          v-if="!self || conflict || !s.features?.reflectionsEnabled"
           class="bg-slate-50 rounded-lg p-3 space-y-2 text-xs whitespace-pre-wrap"
         >
           <strong v-if="conflict">服务器最新保存的心得 · 请与上方草稿对比</strong>
@@ -204,7 +209,9 @@ void run('read')
             <p>本周我创造了什么成果？ · {{ data.reflection.summary }}</p>
             <p>我的行动与承诺还有什么差距？ · {{ data.reflection.blockers || '—' }}</p>
             <p>我发现了哪些可以改变的行为或方法？ {{ data.reflection.discoveries || '—' }}</p>
-            <p>下周我选择采取什么行动、需要哪些支持？ · {{ data.reflection.nextAdjustments || '—' }}</p>
+            <p>
+              下周我选择采取什么行动、需要哪些支持？ · {{ data.reflection.nextAdjustments || '—' }}
+            </p>
           </template>
           <p v-else>该学员本周暂未填写心得复盘</p>
         </div>
@@ -226,7 +233,7 @@ void run('read')
           >
           <button
             type="button"
-            v-if="f.canEdit && comment && !editing"
+            v-if="s.features?.reflectionsEnabled && f.canEdit && comment && !editing"
             :disabled="blocked || written || !!checkin"
             class="btn"
             @click="edit(f)"
@@ -234,15 +241,31 @@ void run('read')
             ✎ 编辑
           </button>
         </div>
-        <Feedback :item="f" />
+        <button
+          v-if="
+            !s.features?.reflectionsEnabled &&
+            comment &&
+            f.canEdit &&
+            f.followupStatus === 'FOLLOWING'
+          "
+          class="btn"
+          :disabled="blocked"
+          @click="finish(f)"
+        >
+          结束跟进</button
+        ><Feedback :item="f" />
         <p class="text-slate-500">
           {{ dateTime(f.createdAt) }}
           <span v-if="f.revision > 1">已编辑 · {{ dateTime(f.updatedAt) }}</span>
         </p>
         <div :id="'edit-followup-' + f.id" />
       </div>
-      <div v-if="comment" id="new-followup" />
-      <Teleport v-if="comment" :to="editing ? '#edit-followup-' + editing.id : '#new-followup'" defer>
+      <div v-if="comment && s.features?.reflectionsEnabled" id="new-followup" />
+      <Teleport
+        v-if="comment && s.features?.reflectionsEnabled"
+        :to="editing ? '#edit-followup-' + editing.id : '#new-followup'"
+        defer
+      >
         <div class="space-y-2 bg-indigo-50 rounded-lg p-3">
           <label
             >跟进状态<select class="field" v-model="status" :disabled="busy">
@@ -251,7 +274,13 @@ void run('read')
           >
           <label class="block" v-for="(label, k) in feedbackLabels" :key="k"
             >{{ label
-            }}<textarea class="field" maxlength="1000" rows="2" :readonly="busy" v-model="fields[k]" />
+            }}<textarea
+              class="field"
+              maxlength="1000"
+              rows="2"
+              :readonly="busy"
+              v-model="fields[k]"
+            />
           </label>
           <label class="block"
             >后续沟通日期<input class="field" type="date" v-model="checkin" :readonly="busy"
@@ -265,7 +294,12 @@ void run('read')
               placeholder="仅系统内可见，不推送企微群"
             />
           </label>
-          <button type="button" class="primary" :disabled="blocked || !written" @click="run('comment')">
+          <button
+            type="button"
+            class="primary"
+            :disabled="blocked || !written"
+            @click="run('comment')"
+          >
             {{ editing ? '保存评语修改' : '新增跟进评语' }}
           </button>
           <button type="button" v-if="editing" class="btn ml-2" :disabled="busy" @click="edit()">

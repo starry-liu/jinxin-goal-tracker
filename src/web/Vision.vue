@@ -11,7 +11,11 @@ const { data, load } = useRead(() => request<GrowthVisionDTO>(path, 'GET', { ter
 const edit = ref<GrowthVisionDTO>()
 async function save() {
   const d = edit.value!
-  data.value = await request(path, 'PUT', { termId: p.termId, revision: d.revision, content: d.content })
+  data.value = await request(path, 'PUT', {
+    termId: p.termId,
+    revision: d.revision,
+    content: d.content,
+  })
   toast('愿景已保存')
 }
 async function share() {
@@ -38,15 +42,24 @@ const sharing = ref(false)
       默认仅本人可见，不计入考核 ·
       {{ data.sharedWithPartner ? '已共享给' + s.partnerLabel : '仅本人可见' }}
     </p>
-    <div v-if="termId === s.current?.id" class="actions">
+    <div v-if="!s.isReadOnly && termId === s.current?.id" class="actions">
       <button class="btn" @click="edit = { ...data }">编辑成长愿景</button
-      ><button v-if="data.content || data.sharedWithPartner" class="btn" @click="sharing = true">
+      ><button
+        v-if="(s.features?.partnersEnabled && data.content) || data.sharedWithPartner"
+        class="btn"
+        @click="sharing = true"
+      >
         {{ data.sharedWithPartner ? '关闭愿景共享' : '共享愿景给' + s.partnerLabel }}
       </button>
     </div>
     <Modal v-if="edit" title="个人成长愿景" ok="保存愿景" :save="save" @close="edit = undefined"
       ><label
-        >我想成为怎样的领袖<textarea class="field" rows="5" maxlength="5000" v-model="edit.content" />
+        >我想成为怎样的领袖<textarea
+          class="field"
+          rows="5"
+          maxlength="5000"
+          v-model="edit.content"
+        />
       </label>
       <p class="hint">{{ data.sharedWithPartner ? '保存后当前伙伴可见' : '仅本人可见' }}</p></Modal
     >

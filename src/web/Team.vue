@@ -18,15 +18,26 @@ const s = useSession(),
   uid = s.user!.id,
   path = '/terms/' + termId,
   root = '/partner-pairs'
-const own = computed(() => s.personal && s.current?.id === termId)
+// When sharing is disabled the server hides even the author's posts.
+// Retain only withdrawal handles, scoped to the signed-in author and class.
+type Withdrawal = Pick<MomentDTO, 'id' | 'revision'>
+const key = 'withdrawals:' + uid + ':' + termId
+const handles = ref<Withdrawal[]>([])
+function remember(items: Withdrawal[]) {
+  handles.value = items.map(({ id, revision }) => ({ id, revision }))
+  localStorage.setItem(key, JSON.stringify(handles.value))
+}
+const own = computed(() => !s.isReadOnly && s.personal && s.current?.id === termId)
 const { data, load, loading } = useRead(async () => {
   if (!termId) return
   const team = await request<TeamDTO>(path + '/team')
+  if (s.features?.momentsEnabled) remember(team.moments.filter((x) => x.userId === uid))
+  else handles.value = JSON.parse(localStorage.getItem(key) || '[]')
   let shared: PartnerSharedDTO | undefined
   let invites: (PartnerPairDTO & { inviterName: string; inviteeName: string })[] = []
   if (own.value) {
     invites = await request(root, 'GET', { termId })
-    if (team.partner)
+    if (team.partner && s.features?.partnersEnabled)
       shared = await request(root + '/shared', 'GET', { termId, userId: team.partner.id })
   }
   return { team, shared, invites }
@@ -41,9 +52,9 @@ const invited = ref<CommunityMember[]>([]),
   busy = ref(false)
 async function candidates() {
   try {
-    invited.value = (await request<CommunityMember[]>(root + '/candidates', 'GET', { termId })).filter(
-      (x) => x.id !== uid,
-    )
+    invited.value = (
+      await request<CommunityMember[]>(root + '/candidates', 'GET', { termId })
+    ).filter((x) => x.id !== uid)
     if (!invited.value.length) toast('暂无可邀请同学', 'warn')
   } catch (e) {
     warn(e)
@@ -52,7 +63,8 @@ async function candidates() {
 async function act(action: string, pair?: PartnerPairDTO) {
   busy.value = true
   try {
-    if (pair) await request(root + '/' + pair.id, 'PATCH', { termId, action, revision: pair.revision })
+    if (pair)
+      await request(root + '/' + pair.id, 'PATCH', { termId, action, revision: pair.revision })
     else await request(root, 'POST', { termId, inviteeId: pick.value })
     pick.value = undefined
     invited.value = []
@@ -65,9 +77,10 @@ async function act(action: string, pair?: PartnerPairDTO) {
     busy.value = false
   }
 }
-async function withdraw(x: MomentDTO) {
+async function withdraw(x: Withdrawal) {
   try {
     await request(path + '/moments/' + x.id, 'PATCH', { revision: x.revision, withdraw: true })
+    remember(handles.value.filter((h) => h.id !== x.id))
     await load()
   } catch (e) {
     warn(e)
@@ -97,7 +110,8 @@ const moduleName = (code: string) => s.modules.find((x) => x.moduleCode === code
             </div>
             <div class="inset-card">
               <p>
-                集体行动完成率 · 已完成 {{ data.team.actions.done }} / {{ data.team.actions.total }} 项
+                集体行动完成率 · 已完成 {{ data.team.actions.done }} /
+                {{ data.team.actions.total }} 项
               </p>
               <strong class="text-teal-700 text-2xl">{{ pct(data.team.actions.progress) }}</strong>
             </div>
@@ -107,16 +121,22 @@ const moduleName = (code: string) => s.modules.find((x) => x.moduleCode === code
               >团队行动全景报表 →</RouterLink
             >
           </section>
-          <section v-if="own" class="panel">
+          <section
+            v-if="own && (s.features?.partnersEnabled || active || pending.length)"
+            class="panel"
+          >
             <h2>{{ s.partnerLabel }}</h2>
             <template v-if="active"
               ><div class="actions" v-if="data.team.partner">
                 <span
                   :class="data.team.partner.avatarBg"
                   class="text-white rounded-full grid place-items-center size-9"
-                  >{{ data.team.partner.displayName[0] }}</span><b>{{ data.team.partner.displayName }}</b
+                  >{{ data.team.partner.displayName[0] }}</span><b>{{
+                  data.team.partner.displayName
+                }}</b
                 >{{ data.team.partner.title }}
                 <button
+                  v-if="s.features?.supportEnabled"
                   class="primary"
                   @click="support = { create: true, recipient: data.team.partner.id }"
                 >
@@ -125,15 +145,20 @@ const moduleName = (code: string) => s.modules.find((x) => x.moduleCode === code
               </div>
               <p v-else>当前配对不可访问</p>
               <button class="btn" @click="end = active">解除伙伴关系</button>
-              <div v-if="data.shared" class="inset-card" aria-label="伙伴共享内容">
+              <div
+                v-if="s.features?.partnersEnabled && data.shared"
+                class="inset-card"
+                aria-label="伙伴共享内容"
+              >
                 <strong>对方主动共享的内容</strong>
                 <p v-if="data.shared.growthVision">愿景 · {{ data.shared.growthVision }}</p>
                 <p
                   v-for="g in data.shared.goals"
                   :key="g.moduleCode + g.goalLevel + g.periodKey + g.goalId"
                 >
-                  {{ moduleName(g.moduleCode) }} {{ g.goalLevel }} {{ g.periodKey }} · {{ g.content }}
-                  {{ g.successCriteria }} {{ g.targetValue ?? '' }}{{ g.targetUnit }}
+                  {{ moduleName(g.moduleCode) }} {{ g.goalLevel }} {{ g.periodKey }} ·
+                  {{ g.content }} {{ g.successCriteria }} {{ g.targetValue ?? ''
+                  }}{{ g.targetUnit }}
                 </p>
                 <p
                   v-for="x in data.shared.outcomes"
@@ -170,7 +195,12 @@ const moduleName = (code: string) => s.modules.find((x) => x.moduleCode === code
                   <template v-else
                     ><span v-if="x.inviterId === uid ? x.inviterAcceptedAt : x.inviteeAcceptedAt"
                       >等待对方确认</span
-                    ><button v-else class="primary" :disabled="busy" @click="act('ACCEPT', x)">
+                    ><button
+                      v-else-if="s.features?.partnersEnabled"
+                      class="primary"
+                      :disabled="busy"
+                      @click="act('ACCEPT', x)"
+                    >
                       同意配对
                     </button>
                     <button class="btn" :disabled="busy" @click="act('DECLINE', x)">
@@ -179,8 +209,10 @@ const moduleName = (code: string) => s.modules.find((x) => x.moduleCode === code
                   >
                 </div>
               </div>
-              <button class="btn" @click="candidates">浏览可邀请同学</button>
-              <div v-if="invited.length" class="actions">
+              <button class="btn" v-if="s.features?.partnersEnabled" @click="candidates">
+                浏览可邀请同学
+              </button>
+              <div v-if="invited.length && s.features?.partnersEnabled" class="actions">
                 <select class="field" aria-label="邀请同学" v-model="pick">
                   <option v-for="u in invited" :key="u.id" :value="u.id">
                     {{ u.displayName }} #{{ u.id }}
@@ -192,17 +224,33 @@ const moduleName = (code: string) => s.modules.find((x) => x.moduleCode === code
             >
           </section>
           <div class="panel actions" v-if="s.term?.isCurrent">
-            <button class="btn" v-if="own" @click="support = { create: true }">申请支持</button
+            <button
+              class="btn"
+              v-if="own && s.features?.supportEnabled"
+              @click="support = { create: true }"
+            >
+              申请支持</button
             ><button class="btn" @click="support = {}">支持请求收发</button>
           </div>
         </div>
         <section class="panel">
           <div class="actions justify-between">
             <h2>团队成长瞬间 · 我的贡献</h2>
-            <button v-if="own" class="primary" @click="edit = {}">发布成长瞬间</button>
+            <button v-if="own && s.features?.momentsEnabled" class="primary" @click="edit = {}">
+              发布成长瞬间
+            </button>
           </div>
-          <p v-if="!data.team.moments.length">暂无公开分享</p>
-          <article class="inset-card" v-for="m in data.team.moments" :key="m.id">
+          <p v-if="!s.features?.momentsEnabled">
+            本班已关闭公开分享。<button v-for="h in handles" class="btn" @click="withdraw(h)">
+              撤下我的分享 #{{ h.id }}
+            </button>
+          </p>
+          <p v-else-if="!data.team.moments.length">暂无公开分享</p>
+          <article
+            class="inset-card"
+            v-for="m in s.features?.momentsEnabled ? data.team.moments : []"
+            :key="m.id"
+          >
             <b>{{ m.displayName }}</b>
             <span class="badge">{{ m.kind === 'MOMENT' ? '成长瞬间' : '我的贡献' }}</span>
             <small>{{ dateTime(m.createdAt) }}</small>
@@ -210,7 +258,8 @@ const moduleName = (code: string) => s.modules.find((x) => x.moduleCode === code
             <p v-if="m.helpToOthers">实际帮助 · {{ m.helpToOthers }}</p>
             <p v-if="m.moduleCode">{{ moduleName(m.moduleCode) }} {{ m.goal?.content }}</p>
             <div v-if="m.userId === uid" class="actions">
-              <button class="btn" v-if="own" @click="edit = m">编辑分享</button
+              <button class="btn" v-if="own && s.features?.momentsEnabled" @click="edit = m">
+                编辑分享</button
               ><button class="btn" @click="withdraw(m)">撤下分享</button>
             </div>
           </article>

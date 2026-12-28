@@ -12,6 +12,7 @@ app.use(createPinia())
 const session = useSession()
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior: () => ({ top: 0 }),
   routes: [
     { path: '/login', component: Auth },
     { path: '/change-password', component: Auth },
@@ -27,7 +28,16 @@ const router = createRouter({
     { path: '/:pathMatch(.*)*', redirect: '/reports' },
   ],
 })
+let navigation = 0
+let switchingRoute: object | undefined
+router.afterEach((to, _from, failure) => {
+  if (!failure || to === switchingRoute) {
+    session.switching = false
+    switchingRoute = undefined
+  }
+})
 router.beforeEach(async (to) => {
+  const nav = ++navigation
   // A cached shell has no business data. Keep the session intact until bootstrap can reach the server.
   if (offlineStart) return false
   if (session.token && !session.user) {
@@ -38,7 +48,8 @@ router.beforeEach(async (to) => {
       return false
     }
   }
-  if (!session.token) return to.path === '/login' || { path: '/login', query: { redirect: to.fullPath } }
+  if (!session.token)
+    return to.path === '/login' || { path: '/login', query: { redirect: to.fullPath } }
   if (session.user?.mustChangePassword)
     return (
       to.path === '/change-password' || {
@@ -47,8 +58,34 @@ router.beforeEach(async (to) => {
       }
     )
   if (to.path === '/login' || to.path === '/') return session.home
-  session.select(to.path === '/today' ? { ...to.query, termId: session.current?.id } : to.query)
-  if (['/today', '/reviews'].includes(to.path)) session.supervising = false
+  const target = Number(to.query.termId || session.termId)
+  if (target && (target !== session.termId || (session.switching && !to.redirectedFrom))) {
+    if (!session.terms.some((t) => t.id === target)) {
+      toast('无权访问该班级', 'warn')
+      return session.home
+    }
+    switchingRoute = to
+    session.switching = true
+    try {
+      if (!(await session.refresh(target)) || nav !== navigation) return false
+    } catch {
+      toast('切班失败，请刷新班级名单', 'warn')
+      return false
+    }
+  }
+  session.select(to.query)
+  if (
+    to.path === '/reviews' &&
+    to.query.userId &&
+    Number(to.query.userId) !== session.user?.id &&
+    !session.inspect
+  )
+    return session.home
+  if (to.path === '/today' && session.isReadOnly) return session.home
+  if (session.archiveOnly && session.canEnter && ['/reports', '/team'].includes(to.path))
+    return '/workbench'
+  if (to.path === '/today' || (to.path === '/reviews' && !to.query.userId))
+    session.supervising = false
   if (
     session.mixed &&
     (to.path === '/reports' ||
@@ -60,12 +97,13 @@ router.beforeEach(async (to) => {
   )
     session.supervising = true
   if (
-    (['/today', '/reviews'].includes(to.path) && !session.user?.isStudent) ||
+    (to.path === '/today' && !session.user?.isStudent) ||
+    (to.path === '/reviews' && !session.user?.isStudent && !(to.query.userId && session.inspect)) ||
     (to.path === '/admin' && !session.user?.isAdmin) ||
     (to.path === '/workbench' && !session.canEnter)
   ) {
     toast('当前身份无权访问该页面', 'warn')
-    return '/reports'
+    return to.path === '/admin' ? '/reports' : session.home
   }
 })
 window.addEventListener('online', () => {
@@ -120,7 +158,8 @@ api.interceptors.response.use(
     if (!expected || e.config?.headers?.Authorization !== 'Bearer ' + expected) throw e
     if (status === 409 && e.config.method !== 'get') void session.calibrate()
     const body = e.response?.data
-    const code = status === 403 && body instanceof Blob ? JSON.parse(await body.text()).code : body?.code
+    const code =
+      status === 403 && body instanceof Blob ? JSON.parse(await body.text()).code : body?.code
     if (code === 'ACCOUNT_DISABLED') expire(expected)
     else if (status === 401) {
       const download = e.config.url.endsWith('/download')

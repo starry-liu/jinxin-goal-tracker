@@ -46,7 +46,8 @@ async function runScenario(browser, width, gateB) {
       disabledBoard(m.location().url)
     )
       return
-    if (m.type() === 'error' && !/^Failed to load resource:.*409/.test(m.text())) errors.push(m.text())
+    if (m.type() === 'error' && !/^Failed to load resource:.*409/.test(m.text()))
+      errors.push(m.text())
   })
   page.on('response', (r) => {
     if (r.status() === 404 && disabledBoard(r.url()))
@@ -89,7 +90,14 @@ async function runScenario(browser, width, gateB) {
       'PUT',
     )
     async function create(username, displayName, extra = {}) {
-      const x = await request(admin, '/admin/users', { username, displayName, password: pass, ...extra })
+      const x = await request(admin, '/admin/users', {
+        termId: 1,
+        isStudent: true,
+        username,
+        displayName,
+        password: pass,
+        ...extra,
+      })
       const session = await request(await token(username, pass), '/auth/change-password', {
         oldPassword: pass,
         newPassword: fresh,
@@ -100,7 +108,8 @@ async function runScenario(browser, width, gateB) {
     const { token: owner } = await create('owner', '小陈', { directorModules: ['career'] })
     const { id: late } = await create('late', '小周')
     await create('coach', '小马', { directorModules: ['family'] })
-    const b = (name, root = page) => root.getByRole('button', { name, exact: typeof name === 'string' })
+    const b = (name, root = page) =>
+      root.getByRole('button', { name, exact: typeof name === 'string' })
     const click = (name, root) => b(name, root).click()
     const dialog = page.getByRole('dialog')
     const label = (name, root = page) => root.getByLabel(name, { exact: typeof name === 'string' })
@@ -229,7 +238,10 @@ async function runScenario(browser, width, gateB) {
           const retry = post()
           await click('确认清除并保存', dialog)
           const stale = await retry
-          assert.equal(stale.request().postDataJSON().revision, first.request().postDataJSON().revision)
+          assert.equal(
+            stale.request().postDataJSON().revision,
+            first.request().postDataJSON().revision,
+          )
           assert.equal(stale.status(), 409)
           const res = await stale.json()
           assert.equal(res.code, 'VERSION_CONFLICT')
@@ -250,7 +262,7 @@ async function runScenario(browser, width, gateB) {
         const observer = await token('alice')
         const victim = await create('second', '小唐')
         now = Date.parse('2027-01-18T11:00:00+08:00')
-        await loginOther('admin', '/admin')
+        await loginOther('admin', '/admin?tab=accounts')
         // 首次读取名单未返回就切回前台，校准仍应打开链接指定的学员。
         let release
         const paused = new Promise((resolve) => {
@@ -298,11 +310,12 @@ async function runScenario(browser, width, gateB) {
           if (unlock) assert.equal(await dialog.getByText(/小唐/).count(), 1)
           const before = await read(observer)
           await other.bringToFront()
-          const member = other.locator('tbody tr').filter({ hasText: name })
+          const member = other.locator('article').filter({ hasText: name })
           disabledTargets.add(String(unlock ? victim.id : late))
-          await click('停用', member)
-          await click('确认', second)
-          await seen('DISABLED 已停用', member)
+          await click('停用账号', member)
+          await click('确认保存', second)
+          await seen('启用账号', member)
+          assert(await member.locator('strong.line-through').count())
           await page.bringToFront()
           await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
           await seen('原学员已不可操作，请重新选择', dialog)
@@ -319,6 +332,8 @@ async function runScenario(browser, width, gateB) {
         console.log(width, 'B03 宽限跨日免考')
         now = Date.parse('2027-01-22T14:00:00+08:00')
         const fri = await request(await token('admin'), '/admin/users', {
+          termId: 1,
+          isStudent: true,
           username: 'friday',
           displayName: '周五新人',
           password: pass,
@@ -351,12 +366,13 @@ async function runScenario(browser, width, gateB) {
     }
     console.log(width, 'V24-01/10/11 教练角色转换、管理员调序')
     await login('admin', '/admin')
-    await click(/编辑身份/, row('小马'))
+    const ma = page.locator('article').filter({ hasText: '小马' })
+    await click('修改角色', ma)
     await dialog.getByLabel(/教练/).check()
-    await click('保存成员修改', dialog)
-    await seen(/考核学员、家庭模块总监/, dialog)
-    await confirm('确认移除并转为教练')
-    await seen('教练', row('小马'))
+    await click('预览影响', dialog)
+    await seen(/学员、家庭总监.*教练/, dialog)
+    await confirm('确认变更')
+    await seen('教练', ma)
     await click(/学员排序/)
     await layout()
     await label('小周序号').fill('1')
@@ -476,7 +492,7 @@ async function runScenario(browser, width, gateB) {
     console.log(width, 'V24-02/07 总监排序、键盘、锁控和授权')
     await login('owner', '/workbench')
     await click(/督导视角/)
-    await page.getByRole('link',{name:/个人维护与督导巡检/}).click()
+    await page.getByRole('link', { name: /个人维护与督导巡检/ }).click()
     const pills = page.locator('button[id^="student-"]')
     await seen('小周', pills.first())
     await click(/排序：自定义序/)
@@ -557,7 +573,9 @@ async function runScenario(browser, width, gateB) {
     const saved = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes('/week/'))
     await confirm('确认清除并保存')
     const body = (await saved).postDataJSON()
-    assert(body.confirmationVersion && body.confirmedTaskIds.length === 1 && body.targetUserId === a)
+    assert(
+      body.confirmationVersion && body.confirmedTaskIds.length === 1 && body.targetUserId === a,
+    )
     await seen('修正回访', current)
     assert.equal(await current.locator('input[type=checkbox]').count(), 0)
     await pills.filter({ hasText: '小陈' }).click()
