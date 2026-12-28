@@ -16,6 +16,7 @@ import Light from './Light.vue'
 import { request, toast, warn, useSession, weekday, due, pct, dateTime, range } from './session'
 import type { WorkbenchWeekDTO as Week, UpperGoalsDTO } from '../shared/types'
 const props = defineProps<{
+  historyOnly?: boolean
   invalid?: boolean
   w: Week
   target: import('../shared/types').MemberDTO
@@ -33,7 +34,7 @@ function review() {
     week = props.w.weekStart
   show(
     props.target,
-    props.w,
+    { ...props.w, historyOnly: props.historyOnly },
     () =>
       !props.invalid &&
       props.target.id === id &&

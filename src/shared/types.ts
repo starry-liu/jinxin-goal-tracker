@@ -182,6 +182,8 @@ export interface TodayTaskDTO extends Task {
   lockReason: string | null
 }
 export interface TodayModuleDTO extends DueDTO {
+  graceDailyCutoffAt: number | null
+  confirmExemption: boolean
   weekCommitments: GoalDTO[]
   moduleCode: string
   moduleName: string
@@ -900,6 +902,8 @@ export interface TeamDTO extends CultureContext {
   termId: number
   termName: string
   actions: { total: number; done: number; progress: number | null }
+  isCurrent: boolean
+  myMoments: Pick<MomentDTO, 'id' | 'revision' | 'outcomeSummary'>[]
   moments: MomentDTO[]
   partner: MemberDTO | null
 }

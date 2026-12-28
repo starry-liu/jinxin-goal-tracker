@@ -68,6 +68,7 @@ export function todayActions(c: Ctx): TodayDTO {
         missingLevels.push('L4')
     }
     const grant = s.status === 'UNLOCKED' && s.unlockExpiresAt != null
+    const onboarding = !submitted && !w.isSealed && grant && s.unlockKind === 'ONBOARDING'
     const dailyNext =
       submitted && !w.isSealed
         ? [...p.requiredDates]
@@ -82,6 +83,10 @@ export function todayActions(c: Ctx): TodayDTO {
       : (dailyNext ?? d.weekLockAt)
     decorate(w.weekGoals, 'L3', w.weekStart)
     modules.push({
+      graceDailyCutoffAt: onboarding
+        ? (p.editableDates.map((day) => at(day, rule.dailyCutoffTime)).find((time) => time > now) ?? null)
+        : null,
+      confirmExemption: onboarding && !p.editableDates.length,
       weekCommitments: w.weekGoals,
       moduleCode,
       moduleName,

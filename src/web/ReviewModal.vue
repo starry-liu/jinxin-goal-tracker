@@ -5,7 +5,7 @@ import Modal from './Modal.vue'
 import Feedback from './Feedback.vue'
 import { feedbackLabels, additional, statuses, type ReviewContext } from './reviews'
 import { useSession, request, toast, problem, dateTime } from './session'
-import type { ReviewDTO, FollowupDTO, FollowupStatus } from '../shared/types'
+import type { WeeklyReviewDTO, ReviewDTO, FollowupDTO, FollowupStatus } from '../shared/types'
 const { context: c } = defineProps<{ context: ReviewContext }>()
 const emit = defineEmits<{ close: [] }>()
 const s = useSession(),
@@ -13,7 +13,8 @@ const s = useSession(),
   { termId, moduleCode, weekStart, target } = c
 const base = '/workbench/' + moduleCode,
   week = base + '/week/' + weekStart
-const active = !s.isReadOnly && s.current?.id === termId
+const historical = c.historyOnly || s.isReadOnly || s.current?.id !== termId
+const active = !historical
 const self = c.participating && active && actor.isStudent && actor.id === target.id
 const comment =
   c.participating && active && (actor.isCoach || actor.enabledDirectorModules?.includes(moduleCode))
@@ -71,7 +72,12 @@ function bindReflection(r: ReviewDTO) {
   nextAdjustments.value = r.reflection?.nextAdjustments ?? ''
 }
 async function read() {
-  const r = await request<ReviewDTO>(week + '/review', 'GET', { termId, userId: target.id })
+  const query = { termId, userId: target.id }
+  const r = historical
+    ? ((await request<WeeklyReviewDTO[]>(base + '/reviews', 'GET', query)).find(
+        (item) => item.weekStart === weekStart,
+      ) ?? { reflection: null, followups: [] })
+    : await request<ReviewDTO>(week + '/review', 'GET', query)
   data.value = r
   if (!conflict.value) bindReflection(r)
 }
@@ -146,7 +152,8 @@ void run('read')
       {{ s.modules.find((m) => m.moduleCode === moduleCode)?.moduleName }} · {{ weekStart }}
     </p>
     <p v-if="error" class="hint text-rose-700" role="alert">{{ error }}</p>
-    <p class="hint" v-if="!c.participating">未参与周 · 历史复盘与评语仅供查看</p>
+    <p class="hint" v-if="historical">历史复盘与评语仅供查看</p>
+    <p class="hint" v-else-if="!c.participating">未参与周 · 历史复盘与评语仅供查看</p>
     <template v-if="data">
       <section class="space-y-2">
         <h4 class="font-bold">

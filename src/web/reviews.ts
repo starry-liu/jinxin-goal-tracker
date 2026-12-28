@@ -7,7 +7,12 @@ export const statuses: Record<FollowupStatus, string> = {
   FOLLOWING: '待继续支持',
   RESOLVED: '已完成本次跟进',
 }
-type WeekRef = { participating?: boolean; weekStart: string; weekLabel: string }
+type WeekRef = {
+  historyOnly?: boolean
+  participating?: boolean
+  weekStart: string
+  weekLabel: string
+}
 export type ReviewContext = WeekRef & {
   termId: number
   moduleCode: string
@@ -21,14 +26,26 @@ export function useReview(refresh: () => void) {
   const s = useSession(),
     mounted = ref(true)
   onBeforeUnmount(() => (mounted.value = false))
-  return (user: MemberDTO, w: WeekRef, valid: () => boolean, moduleCode = s.code, termId = s.termId) => {
+  return (
+    user: MemberDTO,
+    w: WeekRef,
+    valid: () => boolean,
+    moduleCode = s.code,
+    termId = s.termId,
+  ) => {
     review.value = {
+      historyOnly: w.historyOnly,
       participating: w.participating ?? true,
       termId,
       moduleCode,
       weekStart: w.weekStart,
       weekLabel: w.weekLabel,
-      target: { id: user.id, title: user.title, displayName: user.displayName, avatarBg: user.avatarBg },
+      target: {
+        id: user.id,
+        title: user.title,
+        displayName: user.displayName,
+        avatarBg: user.avatarBg,
+      },
       valid: () => mounted.value && valid(),
       refresh,
     }

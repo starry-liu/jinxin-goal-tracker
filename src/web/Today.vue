@@ -3,7 +3,6 @@ import { ref, computed, watch } from 'vue'
 import { request, toast, warn, useSession, weekday, dateTime, pct, due, short } from './session'
 import type { TodayDTO, TodayModuleDTO, TodayTaskDTO } from '../shared/types'
 const completed = ref<string[]>([])
-const exempt = ref<string[]>([])
 const ordered = computed(() =>
   [...(data.value?.modules || [])].sort((a, b) => priority(a) - priority(b)),
 )
@@ -66,23 +65,6 @@ async function load() {
       failed.value = true
       return
     }
-    const empty = await Promise.all(
-      r.modules
-        .filter((m) => m.nextDeadline?.type === 'ONBOARDING')
-        .map(async (m) => {
-          if (m.weekCommitments.length)
-            return m.weekCommitments.every((g) => g.actionLinkState === 'INACTIVE')
-              ? m.moduleCode
-              : ''
-          const w = await request<{ participation: { editableDates: string[] } }>(
-            '/workbench/' + m.moduleCode,
-            'GET',
-            { termId, weekStart: m.weekStart },
-          )
-          return w.participation.editableDates.length ? '' : m.moduleCode
-        }),
-    )
-    if (id === seq) exempt.value = empty
     if (id === seq) {
       data.value = r
       failed.value = false
@@ -102,8 +84,10 @@ watch(
   () => s.now,
   (n, old) => {
     if (
-      data.value?.modules.some(
-        (m) => m.nextDeadline && m.nextDeadline.at > old && m.nextDeadline.at <= n,
+      data.value?.modules.some((m) =>
+        [m.nextDeadline?.at, m.graceDailyCutoffAt].some(
+          (time) => time != null && time > old && time <= n,
+        ),
       )
     )
       void load()
@@ -190,24 +174,24 @@ async function toggle(e: Event, m: TodayModuleDTO, t: TodayTaskDTO) {
           class="rounded-lg p-2 space-y-1"
           :class="m.submitted ? 'bg-slate-50' : 'bg-amber-50 text-amber-900'"
         >
-          <strong v-if="exempt.includes(m.moduleCode)">本周已无剩余执行日，确认后免考</strong
+          <strong v-if="m.confirmExemption">本周已无剩余执行日，确认后免考</strong
           ><strong v-else-if="!m.submitted">本周计划尚未正式提交</strong>
           <p>
             {{ nodes[m.nextDeadline.type] }} · {{ dateTime(m.nextDeadline.at).slice(5) }} ·
             {{ countdown(m.nextDeadline.at) }}
           </p>
-          <p v-if="!exempt.includes(m.moduleCode) && m.nextDeadline.missingLevels.length">
+          <p v-if="!m.confirmExemption && m.nextDeadline.missingLevels.length">
             缺少 {{ m.nextDeadline.missingLevels.map((l) => levels[l]).join('、') }}
           </p>
-          <p v-if="!exempt.includes(m.moduleCode) && m.nextDeadline.missingDates.length">
+          <p v-if="!m.confirmExemption && m.nextDeadline.missingDates.length">
             缺失日期 {{ m.nextDeadline.missingDates.map(short).join('、') }}
           </p>
           <RouterLink v-if="!m.submitted" class="primary inline-block" :to="link(m)">{{
-            exempt.includes(m.moduleCode) ? '去工作台确认免考' : '去工作台补齐并提交'
+            m.confirmExemption ? '去工作台确认免考' : '去工作台补齐并提交'
           }}</RouterLink>
         </div>
         <p v-else>本周已封存 · {{ m.submitted ? '只读' : '未提交' }}</p>
-        <p v-if="exempt.includes(m.moduleCode)">确认前保留草稿</p>
+        <p v-if="m.confirmExemption">确认前保留草稿</p>
         <p v-else-if="m.todayStats.status === 'EXEMPT'">今日免做</p>
         <p v-else-if="m.todayStats.status === 'NO_TASKS'">今日无排期行动</p>
         <p v-else-if="m.todayStats.status === 'MISSING'">待提交本周计划后开启打卡</p>
@@ -280,7 +264,7 @@ async function toggle(e: Event, m: TodayModuleDTO, t: TodayTaskDTO) {
               >{{
                 m.submitted
                   ? '已正式提交'
-                  : exempt.includes(m.moduleCode)
+                  : m.confirmExemption
                     ? '去确认免考 →'
                     : '去确认本周承诺 →'
               }}

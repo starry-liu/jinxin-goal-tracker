@@ -201,8 +201,8 @@ function print() {
           ><small>记录于 {{ dateTime(x.recordedAt) }}</small>
         </div>
         <div v-if="x.type === 'OUTCOME'" class="actions">
-          <strong>{{ x.goalTitle }}</strong
-          ><span class="badge">{{ results[x.outcomeStatus] }} · v{{ x.revision }}</span
+          <strong>{{ x.goalTitle }}</strong><span class="badge"
+            >{{ results[x.outcomeStatus] }} · v{{ x.revision }}</span
           >{{ x.sealPhase === 'POST_SEAL' ? '封存后补充' : '封存时已记录' }}
           <span v-if="x.occurredDate">发生日期 {{ x.occurredDate }}</span> {{ x.actualValue ?? ''
           }}{{ x.actualUnit }}
@@ -242,11 +242,18 @@ function print() {
 </template>
 <style>
 @media print {
-  header,
+  header {
+    display: none !important;
+  }
+  .learner-nav {
+    display: none !important;
+  }
+  .culture-bar {
+    display: none !important;
+  }
   nav,
   [role='status'],
-  .culture-bar,
-  .print\\:hidden {
+  [class~='print:hidden'] {
     display: none !important;
   }
   body,

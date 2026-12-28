@@ -456,6 +456,16 @@ function team(c: Ctx, t: number) {
   return {
     ...cultureContext(c, term),
     features: flags,
+    isCurrent: !!term.isCurrent && !term.isArchived,
+    myMoments:
+      !flags.momentsEnabled && term.isCurrent && !term.isArchived &&
+      students.some((student) => student.id === actor.id)
+        ? db.all(
+            'select id,revision,outcome_summary from team_moments where term_id=? and user_id=? and withdrawn_at is null order by id desc',
+            t,
+            actor.id,
+          )
+        : [],
     termId: t,
     termName: term.name,
     actions: { total, done, progress: total ? Math.round((done * 1000) / total) / 10 : null },

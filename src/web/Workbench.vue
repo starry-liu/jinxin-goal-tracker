@@ -381,7 +381,11 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
               ><span
                 v-else
                 class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[11px] font-semibold"
-                >★ 我的工作台 ({{ board.term.isCurrent ? '支持原位打卡与维护' : '历史只读' }})</span
+                >{{
+                  s.isReadOnly || s.termAccess?.memberStatus !== 'ACTIVE' || !board.term.isCurrent
+                    ? '本人历史档案 · 只读'
+                    : '★ 我的工作台 (支持原位打卡与维护)'
+                }}</span
               >
               <Light :light="focus.light" :label="focus.label" />
             </div>
@@ -708,6 +712,7 @@ const upperLock = computed(() => (upper.value?.ym ? monthLock(upper.value.ym) : 
                 :key="target.id + '-' + w.weekStart"
                 :w="w"
                 :target="target"
+                :history-only="!self && !board.switcher?.some((x) => x.id === target?.id)"
                 :invalid="unavailable"
                 :days="m.days"
                 :self="self"

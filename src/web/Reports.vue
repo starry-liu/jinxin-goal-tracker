@@ -239,7 +239,11 @@ function review(r: Row, w = r.focusWeek) {
   const id = r.user.id
   showReview(
     r.user,
-    w,
+    {
+      ...w,
+      historyOnly:
+        r.user.accountStatus !== 'ACTIVE' || r.user.memberStatus !== 'ACTIVE' || !r.user.isStudent,
+    },
     () =>
       !!data.value?.rows.some(
         (x) =>
