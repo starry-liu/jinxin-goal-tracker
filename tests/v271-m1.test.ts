@@ -622,3 +622,67 @@ test('R3 末周按各板块最晚实际封周点判定，缺少周规则才回�
   expect(rows.map((x: Row) => x.memberStatus)).toEqual(['GRADUATED', 'EXITED'])
   expect((await f.get(second))[0].memberStatus).toBe('EXITED')
 })
+
+test('P1-04 团队行动与两类公开分享在归档前、毕业后及重启后保持一致', async () => {
+  const { f, token, id } = await ready()
+  const coach = await f.student('Coach', { isCoach: true })
+  const left = await f.student('Left')
+  const moments = '/terms/1/moments'
+  const plan = await f.submit(token)
+  await f.submit(left.token)
+  f.set(start, '08:00')
+  await f.toggle(token, plan)
+  const post = { kind: 'MOMENT', outcomeSummary: '完成首次行动' }
+  const moment = await f.post(moments, post, token)
+  const contribution = await f.post(
+    moments,
+    {
+      kind: 'CONTRIBUTION',
+      moduleCode: 'career',
+      outcomeSummary: '分享行动方法',
+    },
+    token,
+  )
+  const withdrawn = await f.post(moments, post, token)
+  await f.patch(moments + '/' + withdrawn.id, { revision: 1, withdraw: true }, token)
+  await f.post(moments, post, left.token)
+
+  // 退班者保留真实首周快照，但不进入本次团队在册汇总。
+  f.set(plus(5))
+  await f.get(first)
+  expect(
+    f.db.all('select id from weekly_snapshots where term_id=1 and user_id=?', left.id),
+  ).toHaveLength(1)
+  await change(f, { userId: left.id, memberStatus: 'EXITED' })
+  f.set(plus(84))
+  async function checkTeam() {
+    for (const viewer of [coach.token, f.token]) {
+      const team = await f.get('/terms/1/team', viewer)
+      expect(team.actions).toEqual({ total: 5, done: 1, progress: 20 })
+      expect(team.moments.map((m: Row) => [m.id, m.kind, m.userId])).toEqual([
+        [contribution.id, 'CONTRIBUTION', id],
+        [moment.id, 'MOMENT', id],
+      ])
+    }
+  }
+  await checkTeam()
+  expect(f.db.all('select id from weekly_snapshots where term_id=1 and user_id=?', id)).toHaveLength(12)
+  const { previewVersion } = await f.put(terms, { ...archive, previewOnly: true })
+  await f.put(terms, { ...archive, previewVersion })
+  async function checkArchive() {
+    await checkTeam()
+    expect((await f.get(boot + '?termId=1', token)).termAccess).toMatchObject({
+      memberStatus: 'GRADUATED',
+      isReadOnly: true,
+    })
+    expect(await f.post(moments, post, token, 409)).toBe('TERM_READ_ONLY')
+    expect(await f.toggle(token, plan, 1, 409)).toBe('TERM_READ_ONLY')
+    expect(await f.get('/partner-pairs/shared?termId=1', token, 409)).toBe('TERM_READ_ONLY')
+    expect(f.db.all('select id from participation_periods where term_id=1 and ends_at is null')).toEqual(
+      [],
+    )
+  }
+  await checkArchive()
+  await f.restart()
+  await checkArchive()
+})

@@ -1,4 +1,4 @@
-import { audit, check, found, id, iso, str, type Ctx, type Row } from '../core.js'
+import { audit, check, found, id, iso, rosterStatus, str, type Ctx, type Row } from '../core.js'
 import { allowOnly, text, cultureContext } from './culture.service.js'
 import { activeTerm } from './participation.service.js'
 import { commitments, goalSummary, resultSummary } from './commitments.service.js'
@@ -382,7 +382,7 @@ function team(c: Ctx, t: number) {
   let done = 0,
     total = 0
   const students = db.all(
-    "select id from class_users where term_id=? and member_status='ACTIVE' and status='ACTIVE' and is_student=1",
+    `select id from class_users where term_id=? and ${rosterStatus()} and status='ACTIVE' and is_student=1`,
     t,
   )
   for (const { moduleCode: m } of db.all(
@@ -400,7 +400,7 @@ function team(c: Ctx, t: number) {
   }
   const moments = db
     .all(
-      `select x.*,u.display_name,u.avatar_bg from team_moments x join class_users u on x.user_id=u.id and x.term_id=u.term_id and u.member_status='ACTIVE'
+      `select x.*,u.display_name,u.avatar_bg from team_moments x join class_users u on x.user_id=u.id and x.term_id=u.term_id and ${rosterStatus('u.')}
  where x.term_id=? and x.withdrawn_at is null and u.status='ACTIVE' and u.is_student=1
  and (x.module_code is null or exists(select 1 from term_module_configs m where m.term_id=x.term_id and m.module_code=x.module_code and m.is_enabled=1)) order by x.id desc`,
       t,
